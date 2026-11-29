@@ -24,9 +24,50 @@ break verification, so the legacy location wins when it exists.
 from __future__ import annotations
 
 import os
+import time
 from typing import Optional
 
 ENGINE_TOKEN = "%ENGINE%"
+
+
+def lock_handle(fd: int) -> None:
+    """Take an exclusive, non-blocking lock on an open file."""
+    if os.name == "nt":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def unlock_handle(fd: int) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+def acquire_file_lock(path: str, timeout: float = 15.0) -> int:
+    """Return a locked descriptor. Keep the lock file so all writers contend on the same inode."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            lock_handle(fd)
+            return fd
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise TimeoutError(f"lock is held: {path}")
+            time.sleep(0.05)
 
 
 def _abs(path: str) -> str:

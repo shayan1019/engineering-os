@@ -181,6 +181,10 @@ workflow re-runs the gate on the exact commit, builds the Windows installer and
 portable archive, runs a silent install/doctor/uninstall smoke test, builds the
 macOS packages, and verifies the published hashes before upload.
 
+`cli/Cargo.toml` defines the package version. The CLI embeds it and packaging
+uses it for artifact names. A release tag or a manually supplied version must
+match it. Manual dispatch defaults to a dry run.
+
 ## Security
 
 EOS treats a repository as untrusted input and treats an agent as a potentially

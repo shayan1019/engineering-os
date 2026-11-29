@@ -13,12 +13,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, e.g. 0.2.6-alpha"
-        required: true
+        description: "Optional assertion of the version declared in cli/Cargo.toml"
+        required: false
       dry_run:
         description: "Build and verify everything, publish nothing"
         type: boolean
-        default: false
+        default: true
   push:
     tags:
       - "v*"
@@ -46,20 +46,35 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Resolve version
-        id: meta
-        shell: bash
-        run: |
-          raw="${{ inputs.version || github.ref_name }}"
-          echo "version=${raw#v}" >> "$GITHUB_OUTPUT"
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Build the CLI
-        run: cargo build --release --manifest-path cli/Cargo.toml
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Resolve version
+        id: meta
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path cli/Cargo.toml \
+            | python -c 'import json, sys; version, = (p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "eos"); print(version)')
+          requested="$REQUESTED_VERSION"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then requested="$GITHUB_REF_NAME"; fi
+          if [[ -n "$requested" && "${requested#v}" != "$version" ]]; then
+            echo "BLOCKED: requested version '$requested' differs from Cargo '$version'" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the CLI
+        run: cargo build --locked --release --manifest-path cli/Cargo.toml
+      - name: Verify the built CLI version
+        env:
+          EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
+          EOS_HOME: ${{ runner.temp }}/eos-version-check
+        run: test "$(./cli/target/release/eos --version)" = "eos $EXPECTED_VERSION"
       - name: Install OpenCode (for the agent dispatch proof)
         run: npm install -g @opencode/cli@2.1.4
       - name: Install EOS agents (global, for the dispatch proof)

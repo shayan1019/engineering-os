@@ -23,7 +23,7 @@
 !include "FileFunc.nsh"
 
 !ifndef VERSION
-  !define VERSION "0.2.6-alpha"
+  !error "VERSION must be supplied by installer/build.ps1"
 !endif
 !ifndef PRODUCTVERSION
   !define PRODUCTVERSION "0.2.6.0"

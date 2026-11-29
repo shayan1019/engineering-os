@@ -23,28 +23,23 @@ $root = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path $PSScriptRoot "stage"
 $out = Join-Path $PSScriptRoot "out"
 
-if (-not $Version) {
-    $cargoToml = Get-Content (Join-Path $root "cli\Cargo.toml") -Raw
-    if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
-        throw "cannot read version from cli/Cargo.toml"
-    }
-    $Version = $Matches[1]
-    # The product appends a release-channel suffix to the crate version
-    # (install.rs: VERSION = concat!(env!("CARGO_PKG_VERSION"), "-alpha")).
-    # The artifacts must carry the same string the program reports.
-    $installRs = Get-Content (Join-Path $root "cli\src\install.rs") -Raw
-    if ($installRs -match 'VERSION\s*:\s*&str\s*=\s*concat!\(env!\("CARGO_PKG_VERSION"\)\s*,\s*"([^"]+)"\)') {
-        $Version = $Version + $Matches[1]
-    }
+$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
+$metadata = cargo metadata --locked --no-deps --format-version 1 --manifest-path (Join-Path $root 'cli/Cargo.toml')
+if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed ($LASTEXITCODE)" }
+$packages = @((($metadata | ConvertFrom-Json).packages) | Where-Object name -eq 'eos')
+if ($packages.Count -ne 1) { throw 'Cannot identify the EOS Cargo package.' }
+$canonicalVersion = $packages[0].version
+if ($Version -and $Version -cne $canonicalVersion) {
+    throw "Requested installer version '$Version' does not match Cargo package version '$canonicalVersion'."
 }
+$Version = $canonicalVersion
 Write-Host "== EngineeringOS $Version =="
 
 # ---------------------------------------------------------------- 1. CLI build
 Write-Host "[1/5] cargo build --release"
-$env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 Push-Location (Join-Path $root "cli")
 try {
-    cargo build --release
+    cargo build --locked --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 } finally { Pop-Location }
 $eosExe = Join-Path $root "cli\target\release\eos.exe"
@@ -52,7 +47,14 @@ if (-not (Test-Path $eosExe)) { throw "missing $eosExe" }
 
 # ------------------------------------------------------------------- 2. stage
 Write-Host "[2/5] staging payload"
-if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+if (Test-Path -LiteralPath $stage) {
+    $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+    $expectedStage = Join-Path (Resolve-Path -LiteralPath $PSScriptRoot).Path 'stage'
+    if ($resolvedStage -ne $expectedStage -or (Get-Item -LiteralPath $stage).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw 'Installer staging directory resolves outside its expected location.'
+    }
+    Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+}
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item $eosExe (Join-Path $stage "eos.exe")
 
@@ -111,7 +113,7 @@ if (-not $SkipInstaller) {
     Push-Location $PSScriptRoot
     try {
         # The Windows version resource only accepts four numeric fields.
-        $numeric = ($Version -replace '[^0-9.]', '')
+        $numeric = ($Version -split '[-+]', 2)[0]
         $parts = $numeric.Split('.') | Where-Object { $_ -ne '' }
         while ($parts.Count -lt 4) { $parts += "0" }
         $productVersion = ($parts[0..3] -join ".")

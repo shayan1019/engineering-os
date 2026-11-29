@@ -144,23 +144,14 @@ def tree_diff(before: dict, after: dict) -> list:
 
 
 def product_version(engine: str):
-    """The version the built program reports: Cargo crate version + suffix."""
+    """Read the same Cargo package version the CLI embeds."""
+    import tomllib
+
     cargo = os.path.join(os.path.dirname(engine), "cli", "Cargo.toml")
-    install_rs = os.path.join(os.path.dirname(engine), "cli", "src", "install.rs")
     if not os.path.isfile(cargo):
         return None
-    text = open(cargo, encoding="utf-8").read()
-    match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
-    if not match:
-        return None
-    version = match.group(1)
-    if os.path.isfile(install_rs):
-        rs = open(install_rs, encoding="utf-8").read()
-        suffix = re.search(
-            r'VERSION\s*:\s*&str\s*=\s*concat!\(env!\("CARGO_PKG_VERSION"\)\s*,\s*"([^"]+)"\)', rs)
-        if suffix:
-            version += suffix.group(1)
-    return version
+    with open(cargo, "rb") as stream:
+        return tomllib.load(stream)["package"]["version"]
 
 
 def write_baseline(root: str, out_dir: str, label: str) -> dict:

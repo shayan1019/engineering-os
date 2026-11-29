@@ -26,7 +26,7 @@ import _eos_paths as ep  # noqa: E402
 ROOT = ep.resolve_workspace()
 
 EXPECTED = {
-    "chief-architect": {"mode": "primary", "edit": "deny", "shell": "deny"},
+    "chief-architect": {"mode": "subagent", "edit": "deny", "shell": "deny"},
     "architect": {"mode": "subagent", "edit": "deny", "shell": "deny"},
     "implementer": {"mode": "subagent", "edit": "allow", "shell": "deny"},
     "reviewer": {"mode": "subagent", "edit": "deny", "shell": "deny"},
@@ -97,7 +97,8 @@ def task_allowlist(agent: dict):
         return None
     allow = [r["resource"] for r in rules if r.get("effect") == "allow" and r.get("resource") != "*"]
     star_allow = any(r.get("resource") == "*" and r.get("effect") == "allow" for r in rules)
-    return {"allow": sorted(allow), "star_allow": star_allow}
+    star_deny = any(r.get("resource") == "*" and r.get("effect") == "deny" for r in rules)
+    return {"allow": sorted(allow), "star_allow": star_allow, "star_deny": star_deny}
 
 
 def main() -> int:
@@ -152,29 +153,14 @@ def main() -> int:
                 findings.append({"severity": "ERROR", "agent": "implementer",
                                  "detail": f"the writer may run '{needed}'; it must stay denied"})
 
-    chief = by_id.get("chief-architect")
-    if chief:
-        tasks = task_allowlist(chief)
-        if not tasks:
-            findings.append({"severity": "ERROR", "agent": "chief-architect",
-                             "detail": "no task permission block: any subagent can be invoked"})
-        else:
-            if tasks["star_allow"]:
-                findings.append({"severity": "ERROR", "agent": "chief-architect",
-                                 "detail": "task '*' is allowed; delegation is unbounded"})
-            missing = sorted(set(EXPECTED) - {"chief-architect"} - set(tasks["allow"]))
-            if missing:
-                findings.append({"severity": "ERROR", "agent": "chief-architect",
-                                 "detail": f"cannot delegate to: {', '.join(missing)}"})
-
     for name in EXPECTED:
         agent = by_id.get(name)
-        if not agent or name == "chief-architect":
+        if not agent:
             continue
         tasks = task_allowlist(agent)
-        if tasks and (tasks["star_allow"] or tasks["allow"]):
-            findings.append({"severity": "WARN", "agent": name,
-                             "detail": f"subagent can delegate: {tasks['allow'] or ['*']}"})
+        if not tasks or not tasks["star_deny"] or tasks["star_allow"] or tasks["allow"]:
+            findings.append({"severity": "ERROR", "agent": name,
+                             "detail": "the host owns coordination; agent delegation must be explicitly denied"})
 
     if "general" not in by_id:
         findings.append({"severity": "WARN", "agent": "general",

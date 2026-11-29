@@ -126,8 +126,14 @@ def check_specs(specs: dict) -> list:
             continue
         if not allows(spec, "external_directory", "*", "deny"):
             problems.append(f"{name}: external_directory is not denied")
+        researcher_web = name == "researcher" and spec.get("web_untrusted") is True
+        if spec.get("web_untrusted") and not researcher_web:
+            problems.append(f"{name}: only the researcher may declare untrusted web access")
         for web in ("webfetch", "websearch"):
-            if not allows(spec, web, "*", "deny"):
+            if researcher_web:
+                if not allows(spec, web, "*", "allow"):
+                    problems.append(f"{name}: untrusted web declaration does not enable {web}")
+            elif not allows(spec, web, "*", "deny") or allows(spec, web):
                 problems.append(f"{name}: {web} is not denied")
         writes = write_rules(spec)
         if name in ("implementer",):
@@ -144,20 +150,12 @@ def check_specs(specs: dict) -> list:
         else:
             if writes:
                 problems.append(f"{name}: a read-only role declares edit allow ({writes[0][0]})")
-        if name == "chief-architect":
-            if writes:
-                problems.append(f"{name}: the coordinator must not write")
-            allowed = [r for r, e in delegation_rules(spec) if e == "allow"]
-            if not allowed:
-                problems.append(f"{name}: the coordinator cannot delegate")
-            if "*" in allowed:
-                problems.append(f"{name}: the coordinator delegates to '*'; name the team")
-        else:
-            allowed = [r for r, e in delegation_rules(spec) if e == "allow"]
-            if allowed:
-                problems.append(f"{name}: delegation is allowed ({allowed[0]}); subagents are not a write bypass")
+        delegation = delegation_rules(spec)
+        if ("*", "deny") not in delegation or any(effect == "allow" for _, effect in delegation):
+            problems.append(f"{name}: delegation must be explicitly denied; the host owns coordination")
         if name in ("verifier", "reviewer", "architect", "evidence-analyst",
-                    "security-auditor", "performance-engineer") and ("*", "allow") in shell_rules(spec):
+                    "security-auditor", "performance-engineer", "chief-architect", "researcher",
+                    "dependency-analyst", "logic-reviewer", "bug-hunter") and ("*", "allow") in shell_rules(spec):
             problems.append(f"{name}: shell:* is allowed for a read-only role")
     return problems
 
@@ -509,8 +507,8 @@ def selftest() -> int:
                                            ("shell", "*", "deny"), ("shell", "python *", "allow"),
                                            ("subagent", "*", "deny")])
     good["test-engineer"]["permissions"] += [("edit", "tests/**", "allow")]
-    good["chief-architect"]["permissions"] += [("subagent", "implementer", "allow")]
-    if check_specs(good):
+    good["researcher"] = copy.deepcopy(agent_install.AGENTS["researcher"])
+    if check_specs(good) or check_specs(agent_install.AGENTS):
         failures.append("valid fixture contracts were rejected")
 
     def broken(mutate):
@@ -526,6 +524,10 @@ def selftest() -> int:
         ("reviewer_delegates", lambda s: s["reviewer"]["permissions"].append(("subagent", "implementer", "allow"))),
         ("implementer_delegates", lambda s: s["implementer"]["permissions"].append(("subagent", "reviewer", "allow"))),
         ("chief_writes", lambda s: s["chief-architect"]["permissions"].append(("edit", "*", "allow"))),
+        ("chief_delegates", lambda s: s["chief-architect"]["permissions"].append(("subagent", "implementer", "allow"))),
+        ("implicit_delegation", lambda s: s["reviewer"]["permissions"].remove(("subagent", "*", "deny"))),
+        ("unauthorized_web_role", lambda s: s["reviewer"].update(web_untrusted=True)),
+        ("conflicting_web_allow", lambda s: s["reviewer"]["permissions"].append(("webfetch", "*", "allow"))),
         ("test_writes_source", lambda s: s["test-engineer"]["permissions"].append(("edit", "src/**", "allow"))),
     ]
     for name, mutate in cases:
@@ -546,7 +548,7 @@ def selftest() -> int:
         for failure in failures:
             print(f"  - {failure}")
         return 1
-    print("PASS runtime-permissions selftest: 8 contract violations and "
+    print(f"PASS runtime-permissions selftest: {len(cases)} contract violations and "
           "1 stale dispatch expectation detected")
     return 0
 
