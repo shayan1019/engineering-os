@@ -107,8 +107,12 @@ def write_json(path: str, value) -> None:
     ep.replace(tmp, path)
 
 
+def stamp_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+
 def backup(path: str) -> str:
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = stamp_now()
     target = path + f".eos-bak-{stamp}"
     shutil.copyfile(path, target)
     return target
@@ -177,12 +181,36 @@ def adapter_path(root: str, host: str) -> str:
     return ""
 
 
+class AdapterError(Exception):
+    pass
+
+
+def read_adapter(path: str):
+    """(text with LF, newline, bom). A file EOS cannot reproduce is not edited."""
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    try:
+        text = raw[3 if bom else 0:].decode("utf-8")
+    except UnicodeDecodeError:
+        raise AdapterError(f"{path} is not UTF-8; it was left untouched")
+    newline = "\r\n" if text.count("\r\n") > text.count("\n") / 2 else "\n"
+    text = text.replace("\r\n", "\n")
+    begins, ends = text.count(MARKER_BEGIN), text.count(MARKER_END)
+    if (begins, ends) != (0, 0) and ((begins, ends) != (1, 1)
+                                     or text.index(MARKER_END) < text.index(MARKER_BEGIN)):
+        raise AdapterError(f"{path} has unpaired or repeated EOS markers; fix them by hand first")
+    return text, newline, bom
+
+
+def write_adapter(path: str, text: str, newline: str, bom: bool) -> None:
+    with open(path, "wb") as handle:
+        handle.write((b"\xef\xbb\xbf" if bom else b"") + text.replace("\n", newline).encode("utf-8"))
+
+
 def upsert_block(path: str) -> bool:
-    text = ""
-    if os.path.isfile(path):
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    if MARKER_BEGIN in text and MARKER_END in text:
+    text, newline, bom = read_adapter(path) if os.path.isfile(path) else ("", "\n", False)
+    if MARKER_BEGIN in text:
         start = text.index(MARKER_BEGIN)
         end = text.index(MARKER_END) + len(MARKER_END)
         updated = text[:start] + BLOCK.strip() + text[end:]
@@ -192,24 +220,21 @@ def upsert_block(path: str) -> bool:
         return False
     if os.path.isfile(path):
         backup(path)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(updated)
+    write_adapter(path, updated, newline, bom)
     return True
 
 
 def remove_block(path: str) -> bool:
     if not os.path.isfile(path):
         return False
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        text = handle.read()
-    if MARKER_BEGIN not in text or MARKER_END not in text:
+    text, newline, bom = read_adapter(path)
+    if MARKER_BEGIN not in text:
         return False
     start = text.index(MARKER_BEGIN)
     end = text.index(MARKER_END) + len(MARKER_END)
     updated = (text[:start] + text[end:]).strip() + "\n"
     backup(path)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(updated)
+    write_adapter(path, updated, newline, bom)
     return True
 
 
@@ -250,6 +275,9 @@ def plan(mode: str, root: str, hosts: list) -> dict:
                             actions.append({"host": host, "action": "retire_legacy_plugin",
                                             "target": target,
                                             "source": os.path.join(source, name)})
+        elif mode == "global":
+            actions.append({"host": host, "action": "report_only", "status": "WORKSPACE_ONLY",
+                            "detail": "this host reads no global file EOS writes; install per workspace"})
         else:
             actions.append({"host": host, "action": "upsert_block",
                             "target": adapter_path(root, host), "status": capability["status"]})
@@ -272,6 +300,14 @@ def apply_plan(value: dict, force: bool = False) -> int:
         "engine": ep.ENGINE_ROOT,
     }
     path = value["scope_file"]
+    for action in value["actions"]:
+        # Refuse before anything is written, not half way through.
+        if action["action"] == "upsert_block" and os.path.isfile(action["target"]):
+            try:
+                read_adapter(action["target"])
+            except AdapterError as exc:
+                print(f"BLOCKED: {exc}")
+                return 1
     if os.path.isfile(path) and not force:
         try:
             existing = read_json(path)
@@ -292,7 +328,7 @@ def apply_plan(value: dict, force: bool = False) -> int:
             if os.path.isfile(action["target"]):
                 # The host loads every .js file in this directory. A backup must
                 # live outside it or the replacement would be a second plugin.
-                stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                stamp = stamp_now()
                 backup_root = os.path.join(value["root"], ".eos", "backups",
                                            f"plugins-{stamp}")
                 os.makedirs(backup_root, exist_ok=True)
@@ -378,14 +414,17 @@ def cmd_uninstall(args) -> int:
     # The global scope lives under the host's config directory, never under the
     # workspace the command happens to run in.
     config_root = global_root()
+    mode = getattr(args, "mode", "workspace") or "workspace"
+    base = config_root if mode == "global" else workspace_root
+    saved = os.path.join(ep.EOS_HOME, "backups", f"uninstall-{stamp_now()}")
     removed = []
     for host in args.host or ["opencode"]:
         if host == "opencode":
             directories = []
-            for directory in (plugin_target(workspace_root, host, "workspace"),
-                              legacy_plugin_target(workspace_root, host, "workspace"),
-                              plugin_target(config_root, host, "global"),
-                              legacy_plugin_target(config_root, host, "global")):
+            # One scope only: removing a project's copy must leave the guard of
+            # every other project in place.
+            for directory in (plugin_target(base, host, mode),
+                              legacy_plugin_target(base, host, mode)):
                 if directory and directory not in directories:
                     directories.append(directory)
             for directory in directories:
@@ -393,15 +432,29 @@ def cmd_uninstall(args) -> int:
                     target = os.path.join(directory, name)
                     if os.path.isfile(target):
                         if args.apply:
+                            os.makedirs(saved, exist_ok=True)
+                            shutil.copyfile(target, os.path.join(saved, f"{len(removed)}-{name}"))
                             os.remove(target)
                         removed.append(target)
-        elif host in ("codex", "claude-code"):
+        elif host in ("codex", "claude-code") and mode == "workspace":
             target = adapter_path(workspace_root, host)
-            if os.path.isfile(target) and MARKER_BEGIN in open(target, encoding="utf-8",
-                                                               errors="replace").read():
-                if args.apply:
-                    remove_block(target)
-                removed.append(target)
+            if os.path.isfile(target):
+                try:
+                    present = MARKER_BEGIN in read_adapter(target)[0]
+                    if present and args.apply:
+                        remove_block(target)
+                except AdapterError as exc:
+                    print(f"BLOCKED: {exc}")
+                    return 1
+                if present:
+                    removed.append(target)
+    scope = scope_file(mode, base)
+    if removed and os.path.isfile(scope):
+        if args.apply:
+            os.makedirs(saved, exist_ok=True)
+            shutil.copyfile(scope, os.path.join(saved, "scope.json"))
+            os.remove(scope)
+        removed.append(scope)
     print(("REMOVED" if args.apply else "WOULD REMOVE") + f": {len(removed)} item(s)")
     for item in removed:
         print(f"  {item}")
@@ -499,6 +552,27 @@ def selftest() -> int:
         assert not os.path.isfile(os.path.join(root, ".opencode", "plugins", "eos-guard.js"))
         return "clean"
 
+    @case("a stray marker or a foreign encoding is never rewritten")
+    def _():
+        for content in (b"# mine\n<!-- quoted -->\n" + MARKER_BEGIN.encode() + b"\nkeep this\n",
+                        "# Türkçe kurallar\n".encode("cp1254")):
+            root = fixture()
+            path = os.path.join(root, "AGENTS.md")
+            with open(path, "wb") as handle:
+                handle.write(content)
+            assert apply_plan(plan("workspace", root, ["codex"])) == 1
+            with open(path, "rb") as handle:
+                assert handle.read() == content
+        root = fixture()
+        path = os.path.join(root, "AGENTS.md")
+        with open(path, "wb") as handle:
+            handle.write(b"\xef\xbb\xbf# rules\r\nline\r\n")
+        assert apply_plan(plan("workspace", root, ["codex"])) == 0
+        with open(path, "rb") as handle:
+            raw = handle.read()
+        assert raw.startswith(b"\xef\xbb\xbf# rules\r\nline\r\n") and b"\n" not in raw.replace(b"\r\n", b"")
+        return "preserved"
+
     @case("an unknown host is ADAPTER_ONLY, not a fake success")
     def _():
         root = fixture()
@@ -522,7 +596,11 @@ def selftest() -> int:
             assert not os.path.isdir(os.path.join(config_home, "plugin"))
             assert cmd_uninstall(argparse.Namespace(root=root, workspace="",
                                                     host=["opencode"], apply=True)) == 0
+            assert os.path.isfile(installed), "a workspace uninstall removed the global guard"
+            assert cmd_uninstall(argparse.Namespace(root=root, workspace="", mode="global",
+                                                    host=["opencode"], apply=True)) == 0
             assert not os.path.isfile(installed)
+            assert not os.path.isfile(os.path.join(home, "scope.json"))
         finally:
             ep.EOS_HOME = previous_home
             shutil.rmtree(home, ignore_errors=True)
@@ -575,6 +653,7 @@ def main() -> int:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_hosts)
     p = sub.add_parser("uninstall", parents=[common])
+    p.add_argument("--mode", choices=("workspace", "global"), default="workspace")
     p.add_argument("--root", default="")
     p.add_argument("--host", action="append", default=[])
     p.add_argument("--apply", action="store_true")

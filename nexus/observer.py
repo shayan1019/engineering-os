@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 MAX_LINE = 16384
 MAX_FILES = 64
-MAX_SCAN_ENTRIES = 256
+MAX_SCAN_ENTRIES = 4096
 MAX_EVENTS = 500
 MAX_SESSIONS = 256
 MAX_PROJECTS = 16
@@ -200,7 +200,7 @@ def registry_items(name: str, document: dict) -> list[str]:
         "ORCHESTRATORS": ("providers",),
         "PROJECT_PROFILES": ("profiles", "projects"),
         "ROUTING_MAP": ("clusters",),
-        "SKILL_INDEX": ("skills",),
+        "SKILL_INDEX": ("skills", "entries"),
     }
     items = set()
     for key in fields.get(name, ()):
@@ -244,6 +244,19 @@ def read_registry(engine: Path) -> dict:
                     and isinstance(row.get("execution"), dict) and row["execution"].get("protocol") is None})
         except (OSError, ValueError, RecursionError):
             result[name] = {"state": "unavailable"}
+    # An installed engine writes its skill index per workspace under the product
+    # home; the newest one describes what routing actually saw.
+    if engine.parent.parent.name == "versions":
+        for _, path, _ in list_candidates(engine.parent.parent.parent / "state" / "skill-index", ".json", Counter()):
+            try:
+                raw = bounded_bytes(path, MAX_REGISTRY)
+                value = json.loads(raw.decode("utf-8-sig"))
+                result["SKILL_INDEX"] = {"state": "discovered", "sha256": hashlib.sha256(raw).hexdigest(),
+                                         "counts": {"entries": len(value["entries"])},
+                                         "items": registry_items("SKILL_INDEX", value)}
+                break
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                continue
     policy_path = engine / "skills" / "fable-5-1" / "core" / "activation-discipline.md"
     result["DISCIPLINE"] = {"state": "unavailable"}
     try:

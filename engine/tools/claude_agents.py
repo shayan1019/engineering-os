@@ -67,6 +67,13 @@ def owned(current, name, source, recorded=None):
     return found == recorded or found in {digest(source), digest(render(name, source))} or found in shipped(name)
 
 
+def _save(record_path, record):
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = record_path.with_name(record_path.name + ".tmp")
+    temporary.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+    ep.replace(str(temporary), str(record_path))
+
+
 def install(destination, apply, source_dir=None):
     source_dir = Path(source_dir or Path(ep.ENGINE_ROOT) / "agents")
     destination = Path(destination)
@@ -77,11 +84,19 @@ def install(destination, apply, source_dir=None):
         record = json.loads(record_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         record = {}
-    for path in sorted(source_dir.glob("*.md")):
+    sources = sorted(source_dir.glob("*.md"))
+    if not sources:
+        raise FileNotFoundError(f"no EOS agent contracts in {source_dir}")
+    for path in sources:
         source = path.read_text(encoding="utf-8")
         wanted = render(path.stem, source)
         target = destination / path.name
-        current = target.read_text(encoding="utf-8") if target.is_file() else None
+        try:
+            current = target.read_text(encoding="utf-8") if target.is_file() else None
+        except UnicodeDecodeError:
+            # Not something EOS wrote: it stays, and the others still install.
+            report["conflicts"].append(path.stem)
+            continue
         key = str(target.resolve())
         if current is not None and current.replace("\r\n", "\n") == wanted:
             if apply:
@@ -101,9 +116,10 @@ def install(destination, apply, source_dir=None):
         destination.mkdir(parents=True, exist_ok=True)
         target.write_bytes(wanted.encode("utf-8"))
         record[key] = digest(wanted)
+        # Recorded per file: an interruption must not orphan what was written.
+        _save(record_path, record)
     if apply:
-        record_path.parent.mkdir(parents=True, exist_ok=True)
-        record_path.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
+        _save(record_path, record)
     return report
 
 

@@ -371,14 +371,22 @@ def build_index():
         "stamp": source_stamp(),
     }
     os.makedirs(os.path.dirname(INDEX_PATH), exist_ok=True)
-    with open(INDEX_PATH, "w", encoding="utf-8", newline="\n") as fh:
+    tmp = ep.temp_name(INDEX_PATH)
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(index, fh, indent=1)
+    ep.replace(tmp, INDEX_PATH)
     return index
 
 
 def source_stamp():
-    """Changes whenever a skill file is added, removed or edited in any source."""
+    """Changes whenever a skill file, its trust badge or the curated catalog
+    is added, removed or edited."""
     digest = hashlib.sha256()
+    try:
+        info = os.stat(CATALOG_PATH)
+        digest.update(f"catalog:{info.st_mtime_ns}:{info.st_size}\n".encode("utf-8"))
+    except OSError:
+        pass
     for source_id, base, _scope in SOURCES:
         try:
             names = sorted(os.listdir(base))
@@ -390,6 +398,11 @@ def source_stamp():
             except OSError:
                 continue
             digest.update(f"{source_id}/{name}:{info.st_mtime_ns}:{info.st_size}\n".encode("utf-8"))
+            try:
+                badge = os.stat(os.path.join(base, name, ".eos-verified"))
+                digest.update(f"badge:{badge.st_mtime_ns}:{badge.st_size}\n".encode("utf-8"))
+            except OSError:
+                pass
     return digest.hexdigest()
 
 
