@@ -811,6 +811,10 @@ pub fn remove_path_entry() -> Result<bool, String> {
 // is touched. The workspace stays an independently recoverable installation.
 
 /// (source relative to `<repo>/engine`, destination relative to `<dir>`)
+/// The workspace's own project list and gate suites. The engine only seeds them:
+/// replacing them would drop the projects and gates a user registered.
+const WORKSPACE_OWNED: &[&str] = &["registry/GATES.json", "registry/PROJECT_PROFILES.json"];
+
 const LOCAL_MAP: &[(&str, &str)] = &[
     ("tools", "tools"),
     ("router", "router"),
@@ -869,6 +873,10 @@ pub fn install_local(
             let to = target
                 .join(dst_rel.replace('/', std::path::MAIN_SEPARATOR_STR))
                 .join(&rel);
+            if WORKSPACE_OWNED.contains(&format!("{dst_rel}/{rel_s}").as_str()) && to.is_file() {
+                unchanged += 1;
+                continue;
+            }
             let new_bytes = fs::read(&from).map_err(|e| format!("read {}: {e}", from.display()))?;
             if let Ok(existing) = fs::read(&to) {
                 if existing == new_bytes {

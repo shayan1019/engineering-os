@@ -48,6 +48,15 @@ def _sha(path: str) -> str:
         return hashlib.sha256(handle.read()).hexdigest().upper()
 
 
+def _same_content(first: str, second: str) -> bool:
+    """Reformatting or line endings do not change what a registry authorises."""
+    try:
+        with open(first, encoding="utf-8-sig") as a, open(second, encoding="utf-8-sig") as b:
+            return json.load(a) == json.load(b)
+    except (OSError, ValueError):
+        return False
+
+
 def load() -> dict:
     """An unreadable record approves nothing."""
     try:
@@ -68,7 +77,7 @@ def record_for(workspace: str) -> dict:
 def registry_file(workspace: str, name: str, engine_registry: str = "") -> tuple:
     """(state, path) for a registry file the engine is about to rely on.
 
-    `engine`      no workspace file, or it is byte-identical to the engine's.
+    `engine`      no workspace file, or it says the same as the engine's.
     `approved`    the workspace file the human approved, unchanged.
     `unapproved`  a workspace file that carries no authority.
     """
@@ -76,7 +85,7 @@ def registry_file(workspace: str, name: str, engine_registry: str = "") -> tuple
     local = os.path.join(os.path.abspath(workspace), ".agents", "registry", name)
     if not os.path.isfile(local):
         return "engine", engine
-    if os.path.isfile(engine) and (os.path.samefile(engine, local) or _sha(engine) == _sha(local)):
+    if os.path.isfile(engine) and _same_content(engine, local):
         return "engine", local
     approved = (record_for(workspace).get("registry") or {}).get(name)
     return ("approved" if approved == _sha(local) else "unapproved"), local
