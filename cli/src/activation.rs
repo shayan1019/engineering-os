@@ -33,7 +33,7 @@ struct SavedFile {
     backup: Option<PathBuf>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 struct Move {
     from: PathBuf,
     to: PathBuf,
@@ -99,7 +99,7 @@ pub fn begin() -> Result<(Guard, bool), String> {
     if journal_path().exists() {
         let journal: Journal = paths::read_json(&journal_path())
             .map_err(|e| format!("RECOVERY REQUIRED: the activation journal is unreadable: {e}"))?;
-        restore(&journal)?;
+        restore(journal)?;
         recovered = true;
     }
     Ok((Guard { _lock: lock }, recovered))
@@ -118,26 +118,53 @@ pub fn strict_config() -> Result<Config, String> {
     Ok(cfg)
 }
 
-fn restore(journal: &Journal) -> Result<(), String> {
-    let mut problems = Vec::new();
-    for item in journal.moves.iter().rev() {
-        // Only undo a move that happened. Both existing would mean something
-        // else recreated the source; overwriting it is not a recovery.
+/// Undo the moves, newest first, recording each one as done. A restore that
+/// stops half way is replayed later, and must not judge an already undone move
+/// by what the other moves have put back since.
+fn undo_moves(journal: &mut Journal, problems: &mut Vec<String>) {
+    while let Some(item) = journal.moves.last().cloned() {
+        let earlier = &journal.moves[..journal.moves.len() - 1];
+        // The destination still holds what an earlier move was meant to take
+        // away: that earlier move never ran, so neither did this one.
+        let never_ran = earlier
+            .iter()
+            .any(|m| m.from == item.to && m.from.exists() && !m.to.exists());
+        // Only undo a move that happened. Otherwise both existing means
+        // something else recreated the source; overwriting it is not a recovery.
         match (item.from.exists(), item.to.exists()) {
             (false, true) => {
                 if let Err(e) = fs::rename(&item.to, &item.from) {
                     problems.push(format!("{} -> {}: {e}", item.to.display(), item.from.display()));
+                    return;
                 }
             }
             (true, false) => {}
-            (from, _) => problems.push(format!(
-                "{} {}",
-                item.from.display(),
-                if from { "and its new location both exist" } else { "is missing" }
-            )),
+            (true, true) if never_ran => {}
+            (from, _) => {
+                problems.push(format!(
+                    "{} {}",
+                    item.from.display(),
+                    if from { "and its new location both exist" } else { "is missing" }
+                ));
+                return;
+            }
+        }
+        journal.moves.pop();
+        if let Err(e) = paths::write_json(&journal_path(), journal) {
+            problems.push(format!("cannot update the journal: {e}"));
+            return;
         }
     }
+}
+
+fn restore(mut journal: Journal) -> Result<(), String> {
+    let mut problems = Vec::new();
+    undo_moves(&mut journal, &mut problems);
     for saved in journal.files.iter().rev() {
+        if let Err(e) = checkpoint("restore-file") {
+            problems.push(e);
+            break;
+        }
         let result = match &saved.backup {
             Some(backup) => match paths::sha256_file(backup) {
                 // Already holding the saved bytes: do not touch a file that may
@@ -351,7 +378,7 @@ thread_local! {
 /// Test-only fault injection; compiled out of every shipped binary.
 fn checkpoint(_name: &str) -> Result<(), String> {
     #[cfg(test)]
-    if FAIL_AT.with(|f| *f.borrow() == _name) {
+    if FAIL_AT.with(|f| f.borrow().split('+').any(|point| point == _name)) {
         return Err(format!("injected failure at {_name}"));
     }
     Ok(())
@@ -454,7 +481,7 @@ pub fn activate(_guard: &Guard, mut cfg: Config, version: &str, staged: Option<&
         if FAIL_AT.with(|f| f.borrow().starts_with("crash")) {
             return Err(cause);
         }
-        return match restore(&journal) {
+        return match restore(journal) {
             Ok(()) => Err(format!("{cause}. The previous version was restored.")),
             Err(e) => Err(format!("{cause}. {e}")),
         };
@@ -480,6 +507,7 @@ fn apply(
         if let Some(parent) = item.to.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        checkpoint("move-before")?;
         fs::rename(&item.from, &item.to).map_err(|e| {
             format!(
                 "cannot move {} (is a session still running from it?): {e}",
@@ -657,7 +685,10 @@ mod tests {
             cfg.versions.retain(|v| v.version != version);
             cfg.versions.push(record);
             let out = activate(&guard, cfg, version, Some(&staged));
-            let _ = fs::remove_dir_all(paths::eos_home().join("staging"));
+            // As `install` does: the staged copy is part of an open journal.
+            if !journal_path().exists() {
+                let _ = fs::remove_dir_all(paths::eos_home().join("staging"));
+            }
             out
         }
 
@@ -744,6 +775,35 @@ mod tests {
             install::rollback().unwrap_err();
             fail("");
             assert_eq!(h.snapshot(), before, "{at}");
+        }
+    }
+
+    #[test]
+    fn a_reinstall_whose_first_move_fails_does_not_wedge() {
+        let h = home();
+        let before = h.snapshot();
+        fail("move-before");
+        let error = h.stage("1.0.2").unwrap_err();
+        fail("");
+        assert!(error.contains("previous version was restored"), "{error}");
+        assert!(!journal_path().exists());
+        assert_eq!(h.snapshot(), before);
+    }
+
+    #[test]
+    fn a_failure_during_restore_can_still_be_recovered() {
+        for (version, at) in [("1.0.3", "plugin+restore-file"), ("1.0.2", "plugin+restore-file")] {
+            let h = home();
+            let before = h.snapshot();
+            fail(at);
+            let error = h.stage(version).unwrap_err();
+            assert!(error.contains("RECOVERY REQUIRED"), "{version}: {error}");
+            assert!(journal_path().exists());
+            fail("");
+            assert!(install::recover().unwrap(), "{version}");
+            assert!(!journal_path().exists(), "{version}");
+            let _ = fs::remove_dir_all(paths::eos_home().join("staging"));
+            assert_eq!(h.snapshot(), before, "{version}");
         }
     }
 
