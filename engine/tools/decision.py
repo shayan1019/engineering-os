@@ -1453,6 +1453,11 @@ def _fixture_gate(workspace: str, project: str = "eos", verdict: str = "PASS",
     import quality_gate as qg  # noqa: PLC0415
     previous, qg.WORKSPACE = qg.WORKSPACE, workspace
     try:
+        # A gate attests files; a fixture workspace needs one to bind.
+        marker = os.path.join(workspace, "fixture-project.txt")
+        if not os.path.exists(marker):
+            with open(marker, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write("fixture\n")
         qg.seal(artifact, qg.snapshot_tree(workspace), session)
     finally:
         qg.WORKSPACE = previous
