@@ -186,3 +186,8 @@ test("a comment after a separator hides what follows just the same", () => {
   }
   assert.equal(effect("echo a#b"), "allow")
 })
+
+test("an escaped delimiter or a comment after a closing bracket is not plain", () => {
+  assert.notEqual(effect("sed 's/a\/b/c/' a.txt"), "allow")
+  assert.notEqual(effect("(true)# it's\nrm y\n(true)# can't"), "allow")
+})

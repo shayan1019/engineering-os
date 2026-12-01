@@ -809,7 +809,7 @@ function ambiguousQuoting(text) {
       if (ch === '"') quote = ""
       continue
     }
-    if (ch === "#" && (index === 0 || /[\s;&|({<>]/.test(source[index - 1]))) return true
+    if (ch === "#" && (index === 0 || /[\s;&|(){}<>]/.test(source[index - 1]))) return true
     if (ch === '"' || ch === "'") quote = ch
   }
   return quote !== ""
@@ -837,7 +837,7 @@ function sedReadOnly(args, allowInPlace = false) {
   }
   // With -e, every other word is a file; without it, the first is the script.
   if (!expressions && rest.length) scripts.push(rest.shift())
-  const strict = /^(\d+|\$|\/[^/\;{}]*\/)?(,(\d+|\$|\/[^/\;{}]*\/))?(p|s([/|#,])[^\/|#,;{}]*\5[^\/|#,;{}]*\5[gpiI0-9]*)$/
+  const strict = /^(\d+|\$|\/[^/\\;{}]*\/)?(,(\d+|\$|\/[^/\\;{}]*\/))?(p|s([/|#,])[^\\/|#,;{}]*\5[^\\/|#,;{}]*\5[gpiI0-9]*)$/
   return scripts.length > 0 && scripts.every((script) => strict.test(script.trim()))
 }
 
