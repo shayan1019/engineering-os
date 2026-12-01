@@ -29,7 +29,7 @@ test("read-only shell commands are allowed", () => {
     "python .agents/tools/workspace.py resolve --path .",
     "python .agents/tools/tool_evidence.py check --require test",
     "python .agents/tools/model_probe.py invoke --model opencode/claude-fable-5-2",
-    "eos install --local C:/proj/.agents --source C:/proj/engineering-os --force",
+    "eos install --local .agents --force",
     "rg --files",
     "Get-Content .agents/registry/GATES.json",
     "cargo test --offline",

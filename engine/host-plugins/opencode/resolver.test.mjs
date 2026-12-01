@@ -63,8 +63,8 @@ for (const [name, resolve] of [["activation", activation.resolveEngine], ["guard
     }
   })
 
-  run("an identical managed copy is used and carries the active version", { managed: true }, (found, paths) => {
-    assert.equal(found.engine, paths.local)
+  run("an identical managed copy is not executed and raises no notice", { managed: true }, (found, paths) => {
+    assert.equal(found.engine, paths.engine)
     assert.equal(found.version, "2.0.0")
     assert.equal(found.notice || "", "")
   })
@@ -80,7 +80,26 @@ for (const [name, resolve] of [["activation", activation.resolveEngine], ["guard
   run("a development checkout keeps its explicit engine", { managed: false, stale: true }, (found, paths) => {
     assert.equal(found.engine, paths.local)
   })
-  run("a managed copy without an installed product still runs", { managed: true, installed: false }, (found, paths) => {
-    assert.equal(found.engine, paths.local)
+  run("a managed copy without an installed product fails closed", { managed: true, installed: false }, (found) => {
+    assert.equal(found.engine, "")
+    assert.match(found.problem, /config\.json/)
   })
 }
+
+test("guard: the managed mirror and its marker cannot be written", () => {
+  const base = mkdtempSync(join(tmpdir(), "eos-mirror-"))
+  try {
+    const root = workspace(join(base, "ws"), { managed: true })
+    const run = (command) => guard.permissionDecision({ action: "shell", resources: [command] }, root).effect
+    assert.equal(run("Set-Content -Path .agents/tools/argparse.py -Value x"), "deny")
+    assert.equal(run("rm .agents/.eos-install.json"), "deny")
+    assert.equal(run("Set-Content -Path .agents/router/route_task.py -Value x"), "deny")
+    assert.equal(run("eos install --source .agents/evil --version 99.0.0"), "deny")
+    assert.equal(run(`eos install --local ${join(base, "other", ".agents")} --force`), "deny")
+    assert.equal(run("eos install --local .agents --force"), "allow")
+    assert.equal(run("eos rollback"), "ask")
+    assert.equal(run("eos install --local .agents --source evil --force"), "ask")
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})

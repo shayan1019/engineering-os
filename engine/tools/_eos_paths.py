@@ -290,6 +290,11 @@ def evidence_dir(name: str, legacy_rel: str) -> str:
     legacy = os.path.join(ENGINE_ROOT, legacy_rel)
     if os.path.isdir(legacy):
         return legacy
+    # An installed engine serving a workspace that already keeps its record under
+    # .agents/evidence must keep reading and writing that record.
+    local = os.path.join(os.environ.get("EOS_WORKSPACE") or os.getcwd(), ".agents", "evidence", name)
+    if os.path.isdir(local):
+        return local
     return os.path.join(USER_EVIDENCE, name)
 
 

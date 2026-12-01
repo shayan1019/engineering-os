@@ -209,7 +209,7 @@ pub fn install(
     add_to_path: bool,
     force: bool,
 ) -> Result<InstallReport, String> {
-    if !activation::valid_version(version) {
+    if !activation::valid_version(version) || !paths::valid_version_name(version) || version.ends_with('.') {
         return Err(format!("invalid version name: {version}"));
     }
     let (guard, _) = activation::begin()?;
@@ -241,8 +241,10 @@ pub fn install(
     fs::create_dir_all(&version_dir)
         .map_err(|e| format!("cannot create {}: {e}", version_dir.display()))?;
     let outcome = build_and_activate(source, version, add_to_path, &version_dir, &final_dir, cfg, &guard);
-    let _ = fs::remove_dir_all(&version_dir);
-    let _ = fs::remove_dir(paths::eos_home().join("staging"));
+    if !paths::eos_home().join("state").join("activation-txn.json").exists() {
+        let _ = fs::remove_dir_all(&version_dir);
+        let _ = fs::remove_dir(paths::eos_home().join("staging"));
+    }
     outcome
 }
 

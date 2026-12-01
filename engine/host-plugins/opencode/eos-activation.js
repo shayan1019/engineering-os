@@ -50,12 +50,11 @@ const CACHE_LIMIT = 32
 // directory as a plugin, so a shared helper module cannot live there.
 //
 // Order, and nothing else:
-//   1. <workspace>/.agents     a development control plane, or a managed mirror
-//                              that is byte-identical to the active engine
+//   1. <workspace>/.agents     a development control plane (no .eos-install.json)
 //   2. EOS_ENGINE              explicit operator override
 //   3. EOS_HOME/config.json    active_version, verified against its manifest
-// A managed mirror (.eos-install.json) that differs is never run: the verified
-// active engine runs instead and `notice` says so. Anything invalid returns
+// A managed mirror (.eos-install.json) is never run: the verified active
+// engine runs, and `notice` reports a stale mirror. Anything invalid returns
 // `problem` and an empty engine. There is no fallback to another installed
 // version: running an engine nobody activated is worse than refusing to run.
 const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/
@@ -83,7 +82,8 @@ function systemPython() {
   const candidates = configured ? [configured] : []
   if (process.platform === "win32") {
     try {
-      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8" })
+      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8",
+        cwd: process.env.SystemRoot || "C:\\Windows" })
       candidates.push(...String(located.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
     } catch {}
   }
@@ -129,7 +129,7 @@ function activeEngine(home, verifyTools = true) {
   }
   if (!verifyTools) return { engine: join(dir, "engine"), entries }
   for (const item of entries) {
-    if (!/^engine\/tools\/[^/]+\.py$/.test(item.rel)) continue
+    if (!/^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel)) continue
     if (digest(readFileSync(join(dir, item.rel))) !== item.sha256) {
       throw new Error(`installed engine file was changed: ${item.rel}`)
     }
@@ -142,17 +142,19 @@ function activeEngine(home, verifyTools = true) {
   return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
+// A mirror is never executed: Python would import any file planted beside the
+// verified ones. Its engine files are only compared, to report staleness.
 function managedCopy(local, home) {
-  if (!existsSync(join(local, ".eos-install.json")) || !existsSync(join(home, "config.json"))) return null
+  if (!existsSync(join(local, ".eos-install.json"))) return null
   const active = activeEngine(home)
   const differs = active.entries
     .filter((item) => /^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel))
     .find((item) => {
       try { return digest(readFileSync(join(local, item.rel.slice(7)))) !== item.sha256 } catch { return true }
     })
-  if (!differs) return { ...active, engine: local, source: "workspace-mirror" }
+  if (!differs) return active
   return { ...active, notice: `workspace engine copy is stale (${differs.rel.slice(7)} differs from ` +
-    `${active.version}); the active engine is used. Run: eos install --local ${local}` }
+    `${active.version}); the active engine is used. Run: eos install --local ${local} --force` }
 }
 
 function locateEngine(workspace) {

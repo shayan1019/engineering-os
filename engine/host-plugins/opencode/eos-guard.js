@@ -138,12 +138,11 @@ function workspaceOf(ctx, fallback) {
 // directory as a plugin, so a shared helper module cannot live there.
 //
 // Order, and nothing else:
-//   1. <workspace>/.agents     a development control plane, or a managed mirror
-//                              that is byte-identical to the active engine
+//   1. <workspace>/.agents     a development control plane (no .eos-install.json)
 //   2. EOS_ENGINE              explicit operator override
 //   3. EOS_HOME/config.json    active_version, verified against its manifest
-// A managed mirror (.eos-install.json) that differs is never run: the verified
-// active engine runs instead and `notice` says so. Anything invalid returns
+// A managed mirror (.eos-install.json) is never run: the verified active
+// engine runs, and `notice` reports a stale mirror. Anything invalid returns
 // `problem` and an empty engine. There is no fallback to another installed
 // version: running an engine nobody activated is worse than refusing to run.
 const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/
@@ -171,7 +170,8 @@ function systemPython() {
   const candidates = configured ? [configured] : []
   if (process.platform === "win32") {
     try {
-      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8" })
+      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8",
+        cwd: process.env.SystemRoot || "C:\\Windows" })
       candidates.push(...String(located.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
     } catch {}
   }
@@ -217,7 +217,7 @@ function activeEngine(home, verifyTools = true) {
   }
   if (!verifyTools) return { engine: join(dir, "engine"), entries }
   for (const item of entries) {
-    if (!/^engine\/tools\/[^/]+\.py$/.test(item.rel)) continue
+    if (!/^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel)) continue
     if (digest(readFileSync(join(dir, item.rel))) !== item.sha256) {
       throw new Error(`installed engine file was changed: ${item.rel}`)
     }
@@ -230,17 +230,19 @@ function activeEngine(home, verifyTools = true) {
   return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
+// A mirror is never executed: Python would import any file planted beside the
+// verified ones. Its engine files are only compared, to report staleness.
 function managedCopy(local, home) {
-  if (!existsSync(join(local, ".eos-install.json")) || !existsSync(join(home, "config.json"))) return null
+  if (!existsSync(join(local, ".eos-install.json"))) return null
   const active = activeEngine(home)
   const differs = active.entries
     .filter((item) => /^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel))
     .find((item) => {
       try { return digest(readFileSync(join(local, item.rel.slice(7)))) !== item.sha256 } catch { return true }
     })
-  if (!differs) return { ...active, engine: local, source: "workspace-mirror" }
+  if (!differs) return active
   return { ...active, notice: `workspace engine copy is stale (${differs.rel.slice(7)} differs from ` +
-    `${active.version}); the active engine is used. Run: eos install --local ${local}` }
+    `${active.version}); the active engine is used. Run: eos install --local ${local} --force` }
 }
 
 function locateEngine(workspace) {
@@ -702,7 +704,7 @@ const NETWORK_VERBS = new Set([
 const EXECUTABLE_RE = /\.(?:exe|bat|cmd|ps1|com)$/i
 
 const PROTECTED_RE =
-  /(^|[/\\])(?:\.opencode[/\\](?:plugin|plugins)|\.agents[/\\](?:tools|registry|core)|eos-guard\.js|eos-activation\.js|GATES\.json|PROJECT_PROFILES\.json|write_gate\.py|post_write\.py|work_state\.py|decision\.py|auto_decision\.py|ship\.py|plugin_install\.py|scope_install\.py)/i
+  /(^|[/\\])(?:\.opencode[/\\](?:plugin|plugins)|\.agents[/\\](?:tools|registry|core)|eos-guard\.js|eos-activation\.js|GATES\.json|PROJECT_PROFILES\.json|write_gate\.py|post_write\.py|work_state\.py|decision\.py|auto_decision\.py|ship\.py|plugin_install\.py|scope_install\.py|\.eos-install\.json)/i
 
 function shellVerdict(effect, reason, targets = [], extra = {}) {
   return {
@@ -850,6 +852,27 @@ function findRedirection(text) {
   return match && match[3] ? unquote(match[3]) : ""
 }
 
+// In a managed workspace the engine mirror and its marker are written only by
+// `eos install --local`: an agent that could edit them could change what runs.
+function mirrorSurface(workspace, target) {
+  if (!workspace || !target) return false
+  if (!existsSync(join(workspace, ".agents", ".eos-install.json"))) return false
+  const full = resolve(workspace, String(target)).replace(/\\/g, "/").toLowerCase()
+  const mirror = resolve(workspace, ".agents").replace(/\\/g, "/").toLowerCase() + "/"
+  return full.startsWith(mirror) && /^(tools\/|router\/|\.eos-install\.json$)/.test(full.slice(mirror.length))
+}
+
+const MIRROR_REASON = "the managed engine mirror is updated only by: eos install --local .agents --force"
+
+function localInstallOnly(workspace, words) {
+  const rest = words.slice(2)
+  const at = rest.indexOf("--local")
+  if (at < 0 || rest.includes("--add-to-path") || !rest[at + 1]) return false
+  const target = resolve(workspace || ".", unquote(rest[at + 1])).replace(/\\/g, "/").toLowerCase()
+  if (!workspace) return target.endsWith("/.agents")
+  return target === resolve(workspace, ".agents").replace(/\\/g, "/").toLowerCase()
+}
+
 function protectedPath(target) {
   return PROTECTED_RE.test(String(target || "").replace(/\\/g, "/"))
 }
@@ -913,6 +936,9 @@ function targetsForVerb(verb, args) {
 }
 
 function targetVerdict(targets, workspace, reason, destructive = false) {
+  if ((targets || []).some((target) => mirrorSurface(workspace, target))) {
+    return shellVerdict("deny", MIRROR_REASON)
+  }
   const list = [...new Set((targets || []).filter(Boolean))]
   for (const target of list) {
     if (protectedPath(target)) {
@@ -1179,12 +1205,18 @@ function analyzeSegment(segment, workspace) {
     if (redirect) return targetVerdict([redirect], workspace, "redirection")
     return shellVerdict("allow", `read-only prefix: ${trusted}`)
   }
-  if (lower.startsWith("eos install") && lower.includes(".agents")) {
-    if (redirect) return targetVerdict([redirect], workspace, "redirection")
-    return shellVerdict("allow", "trusted local installer into .agents")
-  }
   if (lower.startsWith("eos install")) {
-    return shellVerdict("deny", "installer target must be .agents")
+    if (!localInstallOnly(workspace, words)) {
+      return shellVerdict("deny", "installer target must be this workspace's .agents (--local)")
+    }
+    if (redirect) return targetVerdict([redirect], workspace, "redirection")
+    // A mirror's tools can be run by allow-listed commands, so a caller-chosen
+    // source needs a person.
+    if (lower.includes("--source")) return shellVerdict("ask", "installs a mirror from a chosen source")
+    return shellVerdict("allow", "local installer into this workspace's .agents")
+  }
+  if (/^eos (update|repair|uninstall|rollback|recover)\b/.test(lower)) {
+    return shellVerdict("ask", "changes the installed EOS product")
   }
   const block = scriptBlockVerdict(text, workspace)
   if (block) return block
@@ -1538,6 +1570,10 @@ async function install(ctx, options) {
     }
     if (WRITE_TOOLS.has(tool)) {
       const path = writeTarget(tool, args)
+      if (path && mirrorSurface(workspace, path)) {
+        record(workspace, sessionID, { ...summary, verdict: "DENY", reason: MIRROR_REASON })
+        throw new Error(`EOS BLOCKED: ${path}. ${MIRROR_REASON}`)
+      }
       if (!path) {
         // Measured on OpenCode 2.2.5: execute.before carries no args for write
         // either. The permission hook exposes {action:"write", resources:[path]}.
@@ -1699,6 +1735,14 @@ async function install(ctx, options) {
     }
     if (verdict.kind === "write") {
       const path = verdict.resource
+      if (path && mirrorSurface(workspace, path)) {
+        input.effect = "deny"
+        input.message = `EOS BLOCKED: ${path}. ${MIRROR_REASON}`
+        record(workspace, input.sessionID, {
+          kind: "permission", action: "write", resource: path, verdict: "DENY", reason: MIRROR_REASON,
+        })
+        return
+      }
       if (!path) {
         input.effect = "deny"
         record(workspace, input.sessionID, {
