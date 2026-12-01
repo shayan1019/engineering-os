@@ -146,3 +146,23 @@ test("the host hook sees through spliced eos commands, sed writes and opaque aut
   assert.equal(verdict("python -c \"open('.claude/settings.json','w')\""), "ask")
   assert.equal(verdict("git checkout -- .agents/registry/GATES.json"), "ask")
 })
+
+// Security audit round 6.
+test("sed is read-only only for plain print and substitution", async () => {
+  const { guardedShell } = await import("./eos-guard.js")
+  for (const command of ["sed -n '1w out.txt' a", "sed -n '$w out.txt' a", "sed '2,3w out.txt' a", "sed '1e id' a",
+    "sed -n 'r x' a", "sed -f script a", "sed 's/a/b/w out.txt' a"]) {
+    assert.notEqual(effect(command), "allow", command)
+    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "ask", command)
+  }
+  for (const command of ["sed -n 1,5p a.txt", "sed -n '$p' a.txt", "sed 's/a/b/g' a.txt", "sed -e 's/a/b/' a.txt", "sed -n '/x/p' a.txt"]) {
+    assert.equal(effect(command), "allow", command)
+  }
+})
+
+test("a comment never hides the line it ends, and a hidden part covers no approved target", () => {
+  assert.notEqual(effect("echo ok # it's\nrm x\n# can't"), "allow")
+  const verdict = classifyShell("echo x > f.txt ; echo \\' ; rm -rf ~ ; echo \\'", ws)
+  assert.notEqual(verdict.effect, "allow")
+  assert.deepEqual(verdict.targets, [])
+})

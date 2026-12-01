@@ -809,9 +809,30 @@ function ambiguousQuoting(text) {
       if (ch === '"') quote = ""
       continue
     }
+    if (ch === "#" && (index === 0 || /\s/.test(source[index - 1]))) return true
     if (ch === '"' || ch === "'") quote = ch
   }
   return quote !== ""
+}
+
+/**
+ * A sed command that can only print or substitute. An address or a command
+ * letter (w, e, r ...) can write a file or run a program, so anything outside
+ * these two shapes is not read-only.
+ */
+function sedReadOnly(args) {
+  const values = args.map(bare)
+  const scripts = []
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index]
+    if (/^-(n|E|r|s|u|z)+$/.test(value) || /^--(quiet|silent|regexp-extended)$/.test(value)) continue
+    if (value === "-e" || value === "--expression") { scripts.push(values[index + 1] || "\0"); index += 1; continue }
+    if (value.startsWith("-")) return false
+    if (!scripts.length) { scripts.push(value); scripts.explicit = false }
+    else break
+  }
+  const strict = /^(\d+|\$|\/[^/\\;{}]*\/)?(,(\d+|\$|\/[^/\\;{}]*\/))?(p|s([/|#,])[^\\/|#,;{}]*\5[^\\/|#,;{}]*\5[gpiI0-9]*)$/
+  return scripts.length > 0 && scripts.every((script) => strict.test(script.trim()))
 }
 
 function splitShell(text) {
@@ -1505,11 +1526,11 @@ function analyzeSegment(segment, workspace) {
   }
   if (["pytest", "py.test"].includes(head)) return shellVerdict("allow", "test command")
   if (head === "sed") {
-    if (args.map(unquote).some((value) => /^(-f|--file)/.test(value)
-        || /(^|;|\/[gpiI0-9]*)\s*[wWe](\s|$)/.test(value))) {
-      return shellVerdict("ask", "this sed script can write a file or run a program")
+    const inPlace = args.some((value) => /^(-i|--in-place)/i.test(unquote(value)))
+    if (!inPlace && !sedReadOnly(args)) {
+      return shellVerdict("ask", "this sed script is not a plain print or substitution")
     }
-    if (args.some((value) => /^(-i|--in-place)/i.test(unquote(value)))) {
+    if (inPlace) {
       const target = positionals(args).slice(-1)[0] || ""
       return targetVerdict([target], workspace, "in-place edit")
     }
@@ -1577,8 +1598,8 @@ export function classifyShell(command, workspace = "") {
     reasons.push(verdict.reason)
     targets.push(...(verdict.targets || []))
   }
-  if (confusing && effect === "allow") {
-    effect = "ask"
+  if (confusing) {
+    if (effect === "allow") effect = "ask"
     reasons.push("quoting is read differently by bash and PowerShell; not inspectable")
     inspectable = false
   }
@@ -1618,8 +1639,11 @@ export function guardedShell(command, workspace = "", eosHome = "") {
     const head = verbName(unquote(words[0]))
     const redirects = findRedirections(inner)
     const values = words.slice(1).map(bare)
+    if (head === "sed" && !values.some((value) => /^(-i|--in-place)/.test(value)) && !sedReadOnly(words.slice(1))) {
+      return { effect: "ask", reason: "this sed script is not a plain print or substitution" }
+    }
     const mutating = values.some((value) => /^(-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-i|--in-place|-o|--o|-f$|--file)/.test(value))
-      || (head === "sed" && values.some((value) => /(^|[;{\s])[wWe]\s|\/[wWe]\b/.test(value)))
+      || (head === "sed" && !sedReadOnly(words.slice(1)))
     if (!(readLike.has(head) && !mutating && !redirects.length) && mirrorCommand(workspace, words, redirects)?.effect === "deny") return hit
     const destructive = DESTRUCTIVE_VERBS.has(head) || (head === "find" && values.includes("-delete"))
     const written = [...redirects]
