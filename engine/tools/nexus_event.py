@@ -10,6 +10,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import _eos_paths as ep
@@ -85,33 +86,48 @@ def emit(workspace, session, host, kind, **fields):
         return (json.dumps({"schema": 1, "ts": now, "id": uuid4().hex, "host": host,
                             "kind": event_kind, **values}, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
 
-    try:
-        if directory.resolve() != directory or path.is_symlink() or lock_path.is_symlink():
-            return
-        directory.mkdir(parents=True, exist_ok=True)
-        # Windows append can seek before writing. Serialize native hooks across processes.
-        fd = ep.acquire_file_lock(lock_path, timeout=2.0)
+    for attempt in range(4):
+        committed = False
+        stage = "directory"
         try:
-            lock_info = os.fstat(fd)
-            if lock_path.is_symlink() or not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
-                return
-            if path.is_symlink():
-                return
-            info = path.stat() if path.exists() else None
-            if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
-                return
-            rotated = info and info.st_size >= MAX_STREAM_BYTES
-            if rotated:
-                # Keep the newest bounded segment and signal the discarded segment.
-                path.replace(path.with_suffix(".previous"))
-            with path.open("ab", buffering=0) as stream:
+            home.mkdir(parents=True, exist_ok=True)
+            # Validate each existing component before creating anything beneath it.
+            # Resolve only after mkdir so concurrent first writers see the same path.
+            for parent in (home / "evidence", directory.parent, directory):
+                parent.mkdir(exist_ok=True)
+                if parent.resolve(strict=True) != parent:
+                    return "unsafe-directory"
+            stage = "lock"
+            if lock_path.is_symlink():
+                return "unsafe-lock"
+            fd = ep.acquire_file_lock(lock_path, timeout=2.0)
+            try:
+                lock_info = os.fstat(fd)
+                if lock_path.is_symlink() or not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
+                    return "unsafe-lock"
+                stage = "journal"
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    info = None
+                if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+                    return "unsafe-journal"
+                rotated = info and info.st_size >= MAX_STREAM_BYTES
                 if rotated:
-                    stream.write(encode("telemetry.loss", {}))
-                stream.write(encode(kind, {key: value for key, value in fields.items() if value is not None}))
-        finally:
-            os.close(fd)
-    except OSError:
-        return
+                    path.replace(path.with_suffix(".previous"))
+                with path.open("ab", buffering=0) as stream:
+                    committed = True
+                    if rotated:
+                        stream.write(encode("telemetry.loss", {}))
+                    stream.write(encode(kind, {key: value for key, value in fields.items() if value is not None}))
+                return None
+            finally:
+                os.close(fd)
+        except OSError as error:
+            winerror = getattr(error, "winerror", None)
+            if committed or winerror not in (5, 32, 33, 183) or attempt == 3:
+                return f"{stage}:{error.errno}:{winerror}"
+            time.sleep(0.015 * (attempt + 1))
 
 
 def auto_open(workspace, session, host):
