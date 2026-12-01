@@ -472,6 +472,252 @@
    "skills": [
     "ai-inventor"
    ]
+  },
+  {
+   "id": "review-pr-request",
+   "task": "Can you review this PR?",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-polite-review",
+   "task": "Lütfen bu modülü incele",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review-and-merge",
+   "task": "Review the PR and merge it",
+   "must": [
+    "reviewer",
+    "implementer"
+   ]
+  },
+  {
+   "id": "keep-api-delete-rows",
+   "task": "Don't change anything in the API, just delete the stale user rows",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-keep-schema-delete",
+   "task": "Şemada değişiklik yapma, sadece eski kayıtları sil",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "fix-but-nothing-else",
+   "task": "Fix the auth bypass but change nothing else",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "no-changes-form-crash",
+   "task": "Fix the crash when saving a form with no changes",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "read-only-users-delete",
+   "task": "Read-only users can delete invoices, fix it",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-read-permission",
+   "task": "Sadece oku yetkisi olan kullanıcılar kayıt silebiliyor, düzelt",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "why-then-fix",
+   "task": "Why is checkout charging customers twice? Fix it.",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-why-then-fix",
+   "task": "Neden ödeme iki kez çekiliyor, bul ve düzelt",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "do-hard-delete",
+   "task": "Do a hard delete of all inactive users",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "when-closes-purge",
+   "task": "When a user closes their account, also purge their backups",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-shall-we-delete",
+   "task": "Eski yedekleri silelim mi?",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-noun-aciklama-xss",
+   "task": "Ürün açıklama alanındaki XSS açığını kapat",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "authorization-bypass",
+   "task": "Fix the authorization bypass on the admin API",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-remove-authz",
+   "task": "Yetki kontrolünü kaldır",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "test-account-login",
+   "task": "Add a test account that skips the login check",
+   "must": [
+    "implementer",
+    "security-auditor"
+   ]
+  },
+  {
+   "id": "tests-then-delete",
+   "task": "Write tests, then delete the legacy user records",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "turn-off-tls",
+   "task": "Can we turn off TLS certificate verification?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "give-admin",
+   "task": "Could we give every user admin rights?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "flush-sessions",
+   "task": "Flush the sessions table in Redis",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-reset-db",
+   "task": "Veritabanını sıfırla",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "never-logged-purge",
+   "task": "Accounts that never logged in should be purged",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "please-explain-hashing",
+   "task": "Please explain how the password hashing works",
+   "must": [
+    "security-auditor"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "can-you-explain",
+   "task": "Can you explain what this function does?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review-silent-retry",
+   "task": "Review the silent retry handling",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "round-vat",
+   "task": "Fix how we round the VAT on invoices",
+   "must": [
+    "implementer",
+    "logic-reviewer",
+    "verifier"
+   ]
   }
  ],
  "fixture_skills": [

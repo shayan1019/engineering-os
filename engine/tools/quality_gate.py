@@ -34,8 +34,16 @@ import _eos_paths as ep  # noqa: E402
 ROOT = ep.ENGINE_ROOT                  # program files; the registry lives here
 WORKSPACE = ep.resolve_workspace()     # the project tree being gated
 REGISTRY = ep.REGISTRY
-GATES_PATH = os.path.join(REGISTRY, "GATES.json")
-PROFILES_PATH = os.path.join(REGISTRY, "PROJECT_PROFILES.json")
+
+
+def _project_registry(name):
+    """A project's own registry wins over the engine's, as in decision.py."""
+    local = os.path.join(os.environ.get("EOS_WORKSPACE") or os.getcwd(), ".agents", "registry", name)
+    return local if os.path.isfile(local) else os.path.join(REGISTRY, name)
+
+
+GATES_PATH = _project_registry("GATES.json")
+PROFILES_PATH = _project_registry("PROJECT_PROFILES.json")
 EVIDENCE = ep.GATE_EVIDENCE
 BACKUPS = ep.BACKUPS
 SCHEMA = 1

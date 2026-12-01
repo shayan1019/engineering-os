@@ -33,7 +33,7 @@
 import { spawn, spawnSync } from "node:child_process"
 import { appendFileSync, mkdirSync, existsSync, readFileSync, realpathSync } from "node:fs"
 import { createHash } from "node:crypto"
-import { dirname, join, resolve, sep, isAbsolute } from "node:path"
+import { basename, dirname, join, resolve, sep, isAbsolute } from "node:path"
 import { tmpdir } from "node:os"
 
 // A bound on a hung engine, not a performance target: expiry is always DENY, so
@@ -242,7 +242,7 @@ function managedCopy(local, home) {
     })
   if (!differs) return active
   return { ...active, notice: `workspace engine copy is stale (${differs.rel.slice(7)} differs from ` +
-    `${active.version}); the active engine is used. Run: eos install --local ${local} --force` }
+    `${active.version}); the active engine is used. Run: eos install --local "${local}" --force` }
 }
 
 function locateEngine(workspace) {
@@ -854,23 +854,67 @@ function findRedirection(text) {
 
 // In a managed workspace the engine mirror and its marker are written only by
 // `eos install --local`: an agent that could edit them could change what runs.
+function managed(workspace) {
+  return Boolean(workspace) && existsSync(join(workspace, ".agents", ".eos-install.json"))
+}
+
+// The real path of a target that may not exist yet: links and short names in the
+// existing part are resolved, NTFS stream and trailing-dot spellings removed.
+function realTarget(workspace, target) {
+  const cleaned = String(target).replace(/::\$data$/i, "").replace(/\\/g, "/")
+    .split("/").map((part) => (/^\.+$/.test(part) ? part : part.replace(/[. ]+$/, ""))).join("/")
+  let head = resolve(workspace, cleaned)
+  const tail = []
+  while (head !== dirname(head) && !existsSync(head)) {
+    tail.unshift(basename(head))
+    head = dirname(head)
+  }
+  try { head = realpathSync.native(head) } catch {}
+  return join(head, ...tail).replace(/\\/g, "/").toLowerCase()
+}
+
 function mirrorSurface(workspace, target) {
-  if (!workspace || !target) return false
-  if (!existsSync(join(workspace, ".agents", ".eos-install.json"))) return false
-  const full = resolve(workspace, String(target)).replace(/\\/g, "/").toLowerCase()
-  const mirror = resolve(workspace, ".agents").replace(/\\/g, "/").toLowerCase() + "/"
-  return full.startsWith(mirror) && /^(tools\/|router\/|\.eos-install\.json$)/.test(full.slice(mirror.length))
+  if (!managed(workspace) || !target) return false
+  const full = realTarget(workspace, target)
+  const mirror = realTarget(workspace, ".agents") + "/"
+  return full.startsWith(mirror) && /^(tools(\/|$)|router(\/|$)|\.eos-install\.json$)/.test(full.slice(mirror.length))
 }
 
 const MIRROR_REASON = "the managed engine mirror is updated only by: eos install --local .agents --force"
+const READERS = new Set(["cat", "type", "gc", "get-content", "rg", "grep", "findstr", "select-string", "ls", "dir",
+  "gci", "get-childitem", "head", "tail", "test-path", "get-item", "get-filehash", "sha256sum", "wc", "git"])
 
+const bare = (token) => String(token).replace(/["'`]/g, "")
+
+// Every argument of a command is a possible target: a writer that touches the
+// mirror anywhere is refused, whichever position names it.
+function mirrorCommand(workspace, words, redirect) {
+  if (!managed(workspace)) return null
+  const head = bare(words[0] || "").toLowerCase()
+  const values = words.slice(1).map((word) => bare(word).replace(/^--?[A-Za-z-]+[=:]/, "")).filter(Boolean)
+  if (["cd", "chdir", "set-location", "sl", "pushd", "push-location"].includes(head)
+      && values.some((value) => /(^|\/)\.agents(\/|$)/i.test(realTarget(workspace, value) + "/"))) {
+    return { effect: "deny", reason: "changing into the managed mirror hides what a relative path means" }
+  }
+  const touched = values.filter((value) => mirrorSurface(workspace, value))
+  if (!touched.length && !(redirect && mirrorSurface(workspace, bare(redirect)))) return null
+  if (/^(python[0-9.]*|py|node|pwsh|powershell)(\.exe)?$/.test(head)) {
+    return { effect: "ask", reason: "runs a script from the workspace mirror, which is not verified code" }
+  }
+  if (!redirect && READERS.has(head) && (head !== "git" || /^(status|diff|log|show|ls-files)$/.test(values[0] || ""))) {
+    return null
+  }
+  return { effect: "deny", reason: MIRROR_REASON }
+}
+
+// Auto-allowed only as the exact tokens: any other spelling is parsed
+// differently by the shell or the CLI than by this check.
 function localInstallOnly(workspace, words) {
-  const rest = words.slice(2)
-  const at = rest.indexOf("--local")
-  if (at < 0 || rest.includes("--add-to-path") || !rest[at + 1]) return false
-  const target = resolve(workspace || ".", unquote(rest[at + 1])).replace(/\\/g, "/").toLowerCase()
-  if (!workspace) return target.endsWith("/.agents")
-  return target === resolve(workspace, ".agents").replace(/\\/g, "/").toLowerCase()
+  const tokens = words.map(bare)
+  if (tokens.length === 5 && tokens[4] === "--force") tokens.pop()
+  if (tokens.length !== 4 || tokens[2] !== "--local") return false
+  if (!workspace) return tokens[3].replace(/\\/g, "/").endsWith(".agents")
+  return realTarget(workspace, tokens[3]) === realTarget(workspace, ".agents")
 }
 
 function protectedPath(target) {
@@ -1200,20 +1244,25 @@ function analyzeSegment(segment, workspace) {
     return shellVerdict("deny",
       `forbidden argument ${denied.token} for ${denied.prefix}`)
   }
+  const mirrored = mirrorCommand(workspace, words, redirect)
+  if (mirrored) return shellVerdict(mirrored.effect, mirrored.reason)
   const trusted = trustedPrefix(normalized)
   if (trusted) {
     if (redirect) return targetVerdict([redirect], workspace, "redirection")
     return shellVerdict("allow", `read-only prefix: ${trusted}`)
   }
   if (lower.startsWith("eos install")) {
-    if (!localInstallOnly(workspace, words)) {
-      return shellVerdict("deny", "installer target must be this workspace's .agents (--local)")
-    }
     if (redirect) return targetVerdict([redirect], workspace, "redirection")
-    // A mirror's tools can be run by allow-listed commands, so a caller-chosen
-    // source needs a person.
-    if (lower.includes("--source")) return shellVerdict("ask", "installs a mirror from a chosen source")
-    return shellVerdict("allow", "local installer into this workspace's .agents")
+    if (localInstallOnly(workspace, words)) {
+      return shellVerdict("allow", "local installer into this workspace's .agents")
+    }
+    const plain = words.map(bare)
+    const local = plain.indexOf("--local")
+    if (local >= 0 && plain.filter((word) => word.startsWith("--local")).length === 1
+        && (!workspace || realTarget(workspace, plain[local + 1] || "") === realTarget(workspace, ".agents"))) {
+      return shellVerdict("ask", "installs this workspace's mirror with extra options")
+    }
+    return shellVerdict("deny", "installer target must be this workspace's .agents (--local)")
   }
   if (/^eos (update|repair|uninstall|rollback|recover)\b/.test(lower)) {
     return shellVerdict("ask", "changes the installed EOS product")
@@ -1735,7 +1784,8 @@ async function install(ctx, options) {
     }
     if (verdict.kind === "write") {
       const path = verdict.resource
-      if (path && mirrorSurface(workspace, path)) {
+      const requested = Array.isArray(input.resources) ? input.resources.map(String) : []
+      if (requested.some((item) => mirrorSurface(workspace, item))) {
         input.effect = "deny"
         input.message = `EOS BLOCKED: ${path}. ${MIRROR_REASON}`
         record(workspace, input.sessionID, {

@@ -391,36 +391,69 @@ def _hit(text, *patterns):
     return any(re.search(pattern, text) for pattern in patterns)
 
 
-# A prohibition over the whole request.
-_FORBIDDEN = (r"(do not|don't) (change|edit|modify|write|touch)\w* anything", r"change nothing",
-              r"\bno (code )?changes\b", r"^\s*read[- ]only\b", r"read[- ]only (review|audit|analysis|check)",
-              r"sadece (oku|incele|a[cç][iı]kla|raporla|bak)\b", r"hi[cç]bir [sş]ey(i)? (de[gğ]i[sş]tirme|silme|yapma)",
-              r"de[gğ]i[sş]iklik yapma\b")
-# A constraint that only scopes the clause it appears in ("without changing behaviour").
-_NEGATED = (r"\b(do not|don't|never|without|avoid)\b", r"(d[uü]zeltme|de[gğ]i[sş]tirme|silme|dokunma)(yin)?\s*$")
-_REQUEST = (r"\b(can|could|would|will) you\b", r"\bplease\b", r"\bhow about\b", r"\bwhy don't\b", r"\blet's\b",
-            r"l[uü]tfen", r"\bm[iıuü]s[iı]n(iz)?\b")
-_QUESTION = (r"^\s*(what|why|how|where|when|which|who|does|do|did|is|are|was|were|has|have|explain|describe|summari[sz]e)\b",
-             r"nas[iı]l\b", r"\bneden\b", r"\bnedir\b", r"a[cç][iı]kla", r"\banlat", r"ne yap[iı]yor",
-             r"\bm[iıuü](y?d[iıuü])?\s*\?\s*$")
+# A clause that is only a prohibition ("change nothing", "sadece incele").
+_FORBIDDING = (r"^(please )?(do not|don't) (change|edit|modify|write|touch)\w* anything",
+               r"^(please )?change nothing", r"^no (code )?changes\b", r"^read[- ]only (review|audit|analysis|check)",
+               r"^sadece (oku|incele|a[cç][iı]kla|raporla|bak)\s*$", r"^hi[cç]bir [sş]ey(i)? (de[gğ]i[sş]tirme|silme|yapma)",
+               r"de[gğ]i[sş]iklik yapma$")
+_POLITE = (r"^\s*((can|could|would|will|should|shall) (you|we|i)\b|please\b|how about\b|why don't (you|we)\b|let's\b|"
+           r"l[uü]tfen\b)\s*")
+_ASKING = r"\bm[iıuü]s[iı]n(iz)?\b|(elim|al[iı]m) m[iı]\b"
+_EXPLAINING = (r"^\s*(what|why|how|where|which|who|explain|describe|summari[sz]e|show|tell|check|does|did|is|are|was|"
+               r"were|has|have|do (you|we|they|i))\b",
+               r"nas[iı]l\b[^.]*$", r"\bneden\b[^,]*\?\s*$", r"\bnedir\b", r"a[cç][iı]kla\b", r"\banlat\b",
+               r"ne yap[iı]yor", r"\bm[iıuü](y?d[iıuü])?\s*\?\s*$")
+_REVIEWING = (r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir", r"\bresearch",
+              r"ara[sş]t[iı]r")
 _CHANGE = (r"\b(fix|add|implement|writ|creat|refactor|updat|build|remov|delet|renam|migrat|optimi[sz]|chang|edit|repair|"
            r"patch|replac|upgrad|instal|invent|design|drop|truncat|purg|wip|disabl|enabl|rotat|revok|merg|deploy|reset|"
-           r"mak|standardi[sz])(e|es|ed|ing|s|ping|ting|led|ling)?\b",
+           r"mak|standardi[sz]|flush|clear|overwrit|destroy|eras|kill|turn|giv)(e|es|ed|ing|s|ping|ting|led|ling)?\b",
            r"d[uü]zelt(?!m[ei]\b|il)", r"\bekle(?!nti)", r"\byaz(?![iı]l[iı]m)", r"olu[sş]tur", r"kald[iı]r",
-           r"\bsil(?!me\b|ah)", r"g[uü]ncelle(?!me\b)", r"de[gğ]i[sş]tir(?!me)", r"\byap(?!ma\b|[iı]yor|[iı]\b)",
-           r"tamamla", r"\bonar", r"h[iı]zland[iı]r", r"\bkapat", r"temizle", r"\bta[sş][iı]", r"\buygula", r"\byenile")
-_DESTRUCTIVE = (r"\b(drop|delet|truncat|purg|wip|remov|eras)\w*\b", r"\bsil", r"temizle", r"kald[iı]r")
-_DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|account)s?\b", r"\bdb\b",
-         r"kay[iı]t", r"veri", r"tablo", r"kullan[iı]c[iı]", r"yedek", r"hesaplar[iı]")
+           r"\bsil(?=$|\W|in\b|iniz|er\b|elim|ebil|ecek|di\b|sin)", r"g[uü]ncelle(?!me\b)", r"de[gğ]i[sş]tir(?!me)",
+           r"\byap(?!ma\b|[iı]yor|[iı]\b)", r"tamamla", r"\bonar", r"h[iı]zland[iı]r", r"\bkapat", r"temizle",
+           r"\bta[sş][iı]", r"\buygula", r"\byenile", r"s[iı]f[iı]rla", r"bo[sş]alt")
+_NEGATION = r"\b(do not|don't|never|without|avoid)\s+\w+"
+_DESTRUCTIVE = (r"\b(drop|delet|truncat|purg|wip|remov|eras|flush|clear|reset|overwrit|destroy)\w*\b",
+                r"\bsil(?!ent)", r"temizle", r"kald[iı]r", r"s[iı]f[iı]rla", r"bo[sş]alt")
+_DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|account|session|folder|file|log|upload)s?\b",
+         r"\bdb\b", r"kay[iı]t", r"veri(?!fi)", r"tablo", r"kullan[iı]c[iı]", r"yedek", r"hesaplar[iı]", r"dosya",
+         r"klas[oö]r")
+
+
+def _clauses(text):
+    return [part.strip() for part in re.split(r"(?<=[.;!?])\s+|,\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b|\bthen\b", text)
+            if part.strip()]
+
+
+def _intent(text):
+    """(commands, informational): how many clauses order a change, and whether any asks or reviews."""
+    commands, informational = 0, False
+    for clause in _clauses(text):
+        if _hit(clause, *_FORBIDDING):
+            informational = True
+            continue
+        polite = re.match(_POLITE, clause)
+        body = clause[polite.end():] if polite else clause
+        asking = bool(re.search(_ASKING, body))
+        verbs = _hit(re.sub(_NEGATION, " ", body), *_CHANGE)
+        if not asking and _hit(body, *_EXPLAINING):
+            informational = True
+        elif verbs:
+            commands += 1
+        elif _hit(body, *_REVIEWING):
+            informational = True
+        elif polite or asking:
+            commands += 1  # a request whose verb is unknown is still a request
+    return commands, informational
 
 
 def _select_agents(task, domains, risk, kg, tech=None):
     """Smallest competent specialist set: intent first, then evidence in the wording.
 
-    A question or a read-only request gets no writer. A simple change gets the
-    implementer. Review, verification and the other specialists join when the
-    task's complexity, risk or subject asks for them. When the intent is
-    unclear the task is treated as a change: under-staffing is the worse error.
+    A request whose every clause only asks, explains or reviews gets no writer.
+    Any ordering clause makes it a change, and an unclear request is treated as
+    a change: under-staffing is the worse error. This is wording-based advice;
+    the write guard and the gate enforce, whatever is selected here.
     """
     # str.lower() turns a Turkish capital dotted I into two code points.
     t = task.replace("\u0130", "i").lower()
@@ -432,26 +465,21 @@ def _select_agents(task, domains, risk, kg, tech=None):
             specialists.append(name)
             why[name] = reason
 
-    clauses = re.split(r"[.;,]\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b", t)
-    wanted = " ".join(re.split(_NEGATED[0], clause)[0] if re.search(_NEGATED[0], clause)
-                      else ("" if re.search(_NEGATED[1], clause) else clause) for clause in clauses)
-    forbidden = _hit(t, *_FORBIDDEN)
-    request = _hit(t, *_REQUEST)
-    question = _hit(t, *_QUESTION) or t.rstrip().endswith("?")
-    changes = _hit(wanted, *_CHANGE)
+    commands, informational = _intent(t)
+    read_only = not commands and (informational or t.rstrip().endswith("?"))
+    question = t.rstrip().endswith("?")
     review = _hit(t, r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir")
     research = _hit(t, r"\bresearch", r"ara[sş]t[iı]r", r"official (docs|documentation)")
-    read_only = forbidden or (not request and (
-        _hit(t, *_QUESTION) or (not changes and (question or review or research))))
+    wanted = re.sub(_NEGATION, " ", t)
 
     security = _hit(t, r"\bsecur", r"g[uü]venlik", r"vulnerab", r"\bsecret", r"credential", r"permission",
-                    r"\bauth(?!or)", r"\btoken", r"s[iı]z[iı]nt[iı]", r"s[iı]zd[iı]r", r"injection", r"leaked",
+                    r"\bauth(?!or(s|ed|ing)?\b)", r"\byetki", r"bypass", r"\badmin", r"\blogin", r"\btls\b", r"certificat", r"\btoken", r"s[iı]z[iı]nt[iı]", r"s[iı]zd[iı]r", r"injection", r"leaked",
                     r"password", r"[sş]ifre", r"parola", r"\bxss\b", r"\bcsrf\b", r"\bssrf\b", r"encrypt",
                     r"access control", r"take over")
     performance = _hit(t, r"performan", r"latency", r"\bslow", r"\bfaster\b", r"profil", r"benchmark",
                        r"bellek", r"\bmemory (leak|usage)", r"h[iı]zland", r"yava[sş]")
     numeric = _hit(t, r"formul", r"formül", r"rounding", r"\bpnl\b", r"leverage", r"kald[iı]ra[cç]",
-                   r"\blot(?!\s+of)\b", r"\blot(u|lar)", r"position siz", r"hesab", r"hesap(lama| )", r"calculat",
+                   r"\blot(?!\s+of)\b", r"\blot(u|lar)", r"position siz", r"hesapla", r"hesab[iı]n[iı] (d[uü]zelt|g[uü]ncelle)", r"calculat", r"\bround(s|ed|ing)?\b", r"\bvat\b",
                    r"stop[- ]loss", r"pozisyon b[uü]y[uü]kl", r"\bmath(s|ematics|ematical)?\b", r"matematik",
                    r"\bratio\b")
     structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign",
@@ -466,8 +494,8 @@ def _select_agents(task, domains, risk, kg, tech=None):
     tests = _hit(asked, r"\b(write|add|author|design)\b[^.;]{0,40}\btests?\b", r"\btdd\b", r"coverage",
                  r"test(i|ler|lerini|leri)? (yaz|ekle)")
     # Only a request whose single deliverable is tests goes without an implementer.
-    tests_only = tests and not bug and not structural and bool(re.match(
-        r"\s*(please\s+)?(write|add|author)\s+(\w+\s+){0,2}tests?\b(?!.*\band\b)", t))
+    tests_only = tests and not bug and not structural and not destructive and commands <= 1 and bool(re.match(
+        r"\s*(please\s+)?(write|add|author)\s+(\w+\s+){0,2}tests?(\s*$|\s+(for|covering)\b)(?!.*\band\b)", t))
 
     if research:
         add("researcher", "external or documented knowledge is required")
@@ -480,6 +508,8 @@ def _select_agents(task, domains, risk, kg, tech=None):
             add("performance-engineer", "measured performance question")
     else:
         complex_change = structural or hard_bug or destructive
+        if review:
+            add("reviewer", "a review was asked for alongside the change")
         if structural:
             add("architect", "the change spans a boundary and needs a design and blast-radius step")
             add("dependency-analyst", "callers and contracts must be mapped before changing them")

@@ -99,6 +99,15 @@ test("guard: the managed mirror and its marker cannot be written", () => {
     assert.equal(run("eos install --local .agents --force"), "allow")
     assert.equal(run("eos rollback"), "ask")
     assert.equal(run("eos install --local .agents --source evil --force"), "ask")
+    // second audit round
+    assert.equal(run("rm app.py .agents/.eos-install.json"), "deny")
+    assert.equal(run("Copy-Item -Destination .agents/tools/x.py -Path ok.txt"), "deny")
+    assert.equal(run("rm .agents/.eos-install.json::$DATA"), "deny")
+    assert.equal(run("cd .agents"), "deny")
+    assert.equal(run("python .agents/tools/decision.py status --id edr-x"), "ask")
+    assert.equal(run("Get-Content .agents/tools/decision.py"), "allow")
+    assert.equal(run(`eos install --local=${join(base, "other", ".agents")} --local .agents --force`), "deny")
+    assert.equal(run('eos install --local .agents --sou"rce" evil --force'), "ask")
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

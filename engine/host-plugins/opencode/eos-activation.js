@@ -154,7 +154,7 @@ function managedCopy(local, home) {
     })
   if (!differs) return active
   return { ...active, notice: `workspace engine copy is stale (${differs.rel.slice(7)} differs from ` +
-    `${active.version}); the active engine is used. Run: eos install --local ${local} --force` }
+    `${active.version}); the active engine is used. Run: eos install --local "${local}" --force` }
 }
 
 function locateEngine(workspace) {
