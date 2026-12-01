@@ -34,7 +34,7 @@ POLL_BYTES = 262144
 LIVE_SECONDS = 60
 HELLO_CONTEXT = b"eos-nexus-stdio-v1"
 FAMILIES = ("tools", "skills")
-ALLOWED_STATUS = {"ALLOW", "ASK", "ERROR", "DENY", "AFTER", "USED", "SKIPPED", "CLOSED", "FAILED", "TOUCHED", "BLOCKED", "PASS", "FAIL"}
+ALLOWED_STATUS = {"ALLOW", "NO_OBJECTION", "ASK", "ERROR", "DENY", "AFTER", "USED", "SKIPPED", "CLOSED", "FAILED", "TOUCHED", "BLOCKED", "PASS", "FAIL"}
 
 EVENT_STATES = {
     "session.started": "ACTIVE", "session.heartbeat": "ACTIVE",
@@ -678,7 +678,7 @@ class Observer:
             verdict = event["verdict"]
             # Legacy permission receipts may show a denial. A legacy skill
             # "USED" receipt can come from a pre-execution permission request.
-            event["status"] = verdict if source == "tools" and verdict in {"ALLOW", "ASK", "DENY", "BLOCKED", "ERROR"} else "UNKNOWN"
+            event["status"] = verdict if source == "tools" and verdict in {"ALLOW", "NO_OBJECTION", "ASK", "DENY", "BLOCKED", "ERROR"} else "UNKNOWN"
             event["verdict"] = event["status"]
             event["host"] = "opencode"
             event["source"] = "recorded"

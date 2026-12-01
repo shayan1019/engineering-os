@@ -244,6 +244,11 @@ def seal(artifact: dict, snapshot, session: str = "", exclude=DEFAULT_EXCLUDE) -
     return artifact
 
 
+def bound_session(artifact: dict) -> str:
+    """The host session a gate artifact was produced for ("" when it names none)."""
+    return str(((artifact or {}).get("binding") or {}).get("session", {}).get("id") or "")
+
+
 def binding_problems(artifact: dict, session: str = "", current: bool = True) -> list:
     """`current` also requires the attested tree and objective to be today's;
     a historical record (a past promotion) keeps only its origin."""

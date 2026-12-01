@@ -1693,6 +1693,17 @@ const SHELL_ACTIONS = new Set(["shell", "bash", "sh", "terminal"])
  * `input.effect` accepts allow, ask and deny. The guard returns a matching
  * effect and the permission hook applies it.
  */
+const STRICTNESS = { allow: 0, ask: 1, deny: 2 }
+
+/**
+ * The guard may tighten what the host decided, never loosen it: the host's own
+ * permission rules, prompts and denials stay in force whatever EOS thinks of a command.
+ */
+function restrict(input, effect) {
+  const current = STRICTNESS[String(input.effect || "allow")] ?? 0
+  if ((STRICTNESS[effect] ?? 0) > current) input.effect = effect
+}
+
 export function permissionDecision(input, workspace = "") {
   const action = String(input && input.action || "")
   const resources = Array.isArray(input && input.resources) ? input.resources.map(String) : []
@@ -2071,17 +2082,17 @@ async function install(ctx, options) {
           decision = gate.decision || decision
         }
         if (allAllowed) {
-          input.effect = "allow"
+          // EOS has no objection; whether the host asks is the host's rule.
           record(workspace, input.sessionID, {
             kind: "permission", action: "shell", resource: verdict.resource,
-            verdict: "ALLOW", decision,
+            verdict: "NO_OBJECTION", decision,
             reason: "approved EDR covers the shell write target",
           })
           return
         }
       }
       if (verdict.effect === "ask") {
-        input.effect = "ask"
+        restrict(input, "ask")
         input.message = verdict.reason
         record(workspace, input.sessionID, {
           kind: "permission", action: "shell", resource: verdict.resource,
@@ -2089,10 +2100,9 @@ async function install(ctx, options) {
         })
         return
       }
-      input.effect = "allow"
       record(workspace, input.sessionID, {
         kind: "permission", action: "shell", resource: verdict.resource,
-        verdict: "ALLOW", reason: verdict.reason,
+        verdict: "NO_OBJECTION", reason: verdict.reason,
       })
       return
     }
@@ -2136,7 +2146,7 @@ async function install(ctx, options) {
         // The primary path may be the one that is refused outright.
         const first = await askWriteGate(engine, python, workspace, path, input.sessionID)
         const effect = !first.allow && !first.needs_decision ? "deny" : strictest.effect
-        input.effect = effect
+        restrict(input, effect)
         input.message = `EOS BLOCKED: ${strictest.other}. ${(strictest.extra.reasons || []).join("; ").slice(0, MAX_REASON)
           || "this file of the patch has no approved record"}`
         record(workspace, input.sessionID, {

@@ -77,7 +77,7 @@ def cmd_promote(args) -> int:
     if record.get("project") != args.project:
         print(f"BLOCKED: decision project {record.get('project')} != {args.project}")
         return 1
-    gate = qg.verify_artifact(args.gate, args.project, args.max_age_min)
+    gate = qg.verify_artifact(args.gate, args.project, args.max_age_min, getattr(args, "session", "") or "")
     if not gate["ok"]:
         print("BLOCKED: quality gate is not valid for this project")
         for p in gate["problems"]:
@@ -95,6 +95,9 @@ def cmd_promote(args) -> int:
         return 1
     if bound.get("suite") != gate_artifact.get("suite"):
         print("BLOCKED: gate suite does not match the decision record")
+        return 1
+    if "session" in bound and bound["session"] != qg.bound_session(gate_artifact):
+        print("BLOCKED: the gate is bound to a different session than the one the decision verified")
         return 1
 
     if not args.artifact:
@@ -130,6 +133,7 @@ def cmd_promote(args) -> int:
             "path": safe_rel(args.gate),
             "sha256": qg.sha256_file(qg.ep.load_stored_path(safe_rel(args.gate), WORKSPACE)),
             "suite": gate_artifact.get("suite"),
+            "session": qg.bound_session(gate_artifact),
             "created_at": gate_artifact.get("created_at"),
             "baseline": gate_artifact.get("baseline"),
             "commands": [{"name": c.get("name"), "exit_code": c.get("exit_code")}
@@ -182,6 +186,9 @@ def cmd_verify(args) -> int:
     else:
         gate = qg.verify_artifact(gate_path, rec.get("project"), None, current=False)
         problems.extend(f"gate: {p}" for p in gate["problems"])
+        recorded = (rec.get("gate") or {}).get("session")
+        if recorded is not None and recorded != qg.bound_session(gate.get("artifact")):
+            problems.append("gate: bound to a different session than the promotion recorded")
 
     for item in rec.get("artifacts", []):
         full = qg.ep.load_stored_path(item["path"], WORKSPACE)
@@ -228,6 +235,7 @@ def main() -> int:
     p.add_argument("--artifact", action="append", default=[])
     p.add_argument("--label")
     p.add_argument("--max-age-min", type=int, default=1440)
+    p.add_argument("--session", default="", help="the host session the gate must be bound to")
     p.add_argument("--root")
     p.set_defaults(func=cmd_promote)
 

@@ -183,7 +183,7 @@ def safe_project(project: str) -> str:
 
 def _inside(path: str, root: str) -> bool:
     path, root = (os.path.normcase(os.path.abspath(item)) for item in (path, root))
-    return path == root or path.startswith(root.rstrip("\/") + os.sep)
+    return path == root or path.startswith(root.rstrip("\\/") + os.sep)
 
 
 def infer_project(workspace: str, path: str) -> str:
@@ -1201,7 +1201,7 @@ def cmd_verify(args) -> int:
         return 2
     qg.WORKSPACE = workspace
     result = qg.verify_artifact(os.path.abspath(args.gate), record["project"],
-                                args.max_age_min)
+                                args.max_age_min, getattr(args, "session", "") or "")
     artifact = result.get("artifact") or {}
     change_at = parse_time((record.get("change") or {}).get("recorded_at", ""))
     gate_at = parse_time(artifact.get("created_at", ""))
@@ -1217,6 +1217,9 @@ def cmd_verify(args) -> int:
         "suite": artifact.get("suite"),
         "verdict": artifact.get("verdict"),
         "created_at": artifact.get("created_at"),
+        # Later steps (promotion, completion) must see this same session, so a gate
+        # cannot be swapped for another session's after the decision verified it.
+        "session": qg.bound_session(artifact),
         "problems": problems,
     }
     save(workspace, record)
@@ -2237,6 +2240,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--gate", required=True)
     p.add_argument("--max-age-min", type=int, default=1440)
     p.add_argument("--actor", default="verifier")
+    p.add_argument("--session", default="", help="the host session the gate must be bound to")
     p.set_defaults(func=cmd_verify)
 
     p = sub.add_parser("attach", parents=[common])

@@ -79,6 +79,9 @@ def check(workspace: str, project: str, task: str, risk: str = "STANDARD",
         finally:
             qg.WORKSPACE = previous
         problems.extend(f"gate: {item}" for item in current["problems"])
+        recorded = gate.get("session")
+        if recorded is not None and recorded != qg.bound_session(current.get("artifact")):
+            problems.append("gate: bound to a different session than the decision verified")
     evidence["decision"] = edr.decision_path(workspace, project, decision_id)
     evidence["gate"] = gate_path
 

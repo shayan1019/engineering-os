@@ -280,6 +280,7 @@ async function harness(gateAllow) {
   return {
     log,
     workLog,
+    permission: (input) => handlers["permission.evaluate"](input),
     before: (input, output) => handlers["execute.before"](input, output),
     after: (input, output) => handlers["execute.after"](input, output),
     restore: () => {
@@ -381,4 +382,24 @@ test("a read of a real SKILL.md becomes skill evidence", () => {
 test("EOS engine tools are allowed by absolute path", () => {
   const verdict = classifyShell('python "C:\\eos\\engine\\tools\\recovery.py" diagnose --path a.py', "C:\\proj")
   assert.equal(verdict.effect, "allow")
+})
+
+test("the permission hook never grants: it only tightens what the host decided", async () => {
+  const host = await harness(true)
+  try {
+    const run = async (resources, effect) => {
+      const input = { sessionID: "s1", action: "shell", effect, resources }
+      await host.permission(input)
+      return input.effect
+    }
+    // A command EOS finds harmless keeps the host's answer, whatever it is.
+    assert.equal(await run(["git status"], "ask"), "ask")
+    assert.equal(await run(["git status"], "deny"), "deny")
+    assert.equal(await run(["git status"], "allow"), "allow")
+    // A command EOS wants confirmed is never loosened, and never turns a denial into a question.
+    assert.equal(await run(["npm install left-pad"], "deny"), "deny")
+    assert.equal(await run(["npm install left-pad"], "allow"), "ask")
+  } finally {
+    host.restore()
+  }
 })

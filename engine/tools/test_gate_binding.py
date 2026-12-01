@@ -31,7 +31,7 @@ class GateBinding(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if k not in SESSION_VARIABLES}
         self.env.update(EOS_HOME=os.path.join(self.temp, "home"), EOS_WORKSPACE=self.workspace,
                         EOS_BASELINES=os.path.join(self.temp, "baselines"),
-                        EOS_EVIDENCE_DIR=os.path.join(self.temp, "evidence"),
+                        EOS_EVIDENCE_DIR=os.path.join(self.temp, "home", "evidence"),
                         PYTHONDONTWRITEBYTECODE="1")
 
     def write(self, name, text):
@@ -54,7 +54,7 @@ class GateBinding(unittest.TestCase):
         subprocess.run([sys.executable, "-B", "-c", code, TOOLS, self.workspace], env=self.env, check=True)
 
     def artifacts(self):
-        folder = os.path.join(self.temp, "evidence", "gates", "demo")
+        folder = os.path.join(self.temp, "home", "evidence", "gates", "demo")
         names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
         return [os.path.join(folder, n) for n in names if n.endswith(".json")]
 
@@ -162,6 +162,40 @@ class GateBinding(unittest.TestCase):
         result = qg.binding_problems({"schema": 1, "kind": "quality_gate"}, "", current=False)
         self.assertEqual(result, [])
         self.assertTrue(qg.binding_problems({"schema": 1, "kind": "quality_gate"}, "", current=True))
+
+    def test_a_decision_and_a_promotion_keep_the_session_of_their_gate(self):
+        import argparse
+        sys.path.insert(0, TOOLS)
+        for key, value in self.env.items():
+            os.environ[key] = value
+        import decision as edr
+        first = self.passed(session="s1")
+        args = argparse.Namespace(project="demo", task="t", risk="ATOMIC", scope=["app.py"], suite="check",
+                                  actor="eos.test", approve=True, workspace=self.workspace)
+        self.assertEqual(edr.cmd_open(args), 0)
+        decision_id = edr.latest_decisions(self.workspace, "demo")[0]["id"]
+        record = edr.load(self.workspace, "demo", decision_id)
+        record["change"] = {"files": ["app.py"], "diff_sha256": ""}
+        edr.save(self.workspace, record)
+        self.assertEqual(edr.transition(self.workspace, record, "IMPLEMENTED", "implementer"), 0)
+        wrong = argparse.Namespace(project="demo", id=decision_id, gate=first, max_age_min=None, actor="v",
+                                   workspace=self.workspace, session="other")
+        self.assertEqual(edr.cmd_verify(wrong), 1)
+        right = argparse.Namespace(project="demo", id=decision_id, gate=first, max_age_min=None, actor="v",
+                                   workspace=self.workspace, session="s1")
+        self.assertEqual(edr.cmd_verify(right), 0)
+        record = edr.load(self.workspace, "demo", decision_id)
+        self.assertEqual(record["gate"]["session"], "s1")
+        self.assertEqual(edr.transition(self.workspace, record, "CLOSED", "verifier", "done"), 0)
+        # a different session's gate for the same tree cannot stand in for it
+        second = self.passed(session="s2")
+        promote = self.tool("promote.py", "promote", "--project", "demo", "--decision", decision_id,
+                            "--gate", second, "--artifact", "app.py", "--label", "x")
+        self.assertEqual(promote.returncode, 1, promote.stdout)
+        self.assertIn("not the gate artifact the decision was verified against", promote.stdout)
+        ok = self.tool("promote.py", "promote", "--project", "demo", "--decision", decision_id,
+                       "--gate", first, "--artifact", "app.py", "--label", "x", "--session", "s1")
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
 
     def test_a_suite_that_rewrites_the_project_does_not_attest_it(self):
         self.approve()
