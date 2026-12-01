@@ -230,6 +230,7 @@ Product
   update  [--source D] [--version V] [--force]
   rollback
   recover                                    resolve an incomplete version change
+  trust status|approve|revoke                let a person approve workspace gate files
   doctor [--product] [--json]          core readiness, or product readiness
   version
 
@@ -1402,6 +1403,15 @@ fn main() -> ExitCode {
                     }
                 },
                 "route" => run_script(&engine, "route_task.py", true, &forwarded, &ws),
+                "trust" => match forwarded.first().map(String::as_str) {
+                    Some("status" | "approve" | "revoke") => {
+                        run_script(&engine, "workspace_trust.py", false, &forwarded, &ws)
+                    }
+                    _ => {
+                        warn!("usage: eos trust status|approve|revoke [--workspace DIR] [--dev-engine]");
+                        2
+                    }
+                },
                 "snapshot" => match forwarded.first().map(String::as_str) {
                     Some(cmd @ ("create" | "verify" | "restore-test" | "restore")) => {
                         let _ = cmd;

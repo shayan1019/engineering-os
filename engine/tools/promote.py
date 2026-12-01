@@ -180,7 +180,7 @@ def cmd_verify(args) -> int:
     elif qg.sha256_file(gate_path) != (rec.get("gate") or {}).get("sha256"):
         problems.append("gate artifact changed after promotion")
     else:
-        gate = qg.verify_artifact(gate_path, rec.get("project"), None)
+        gate = qg.verify_artifact(gate_path, rec.get("project"), None, current=False)
         problems.extend(f"gate: {p}" for p in gate["problems"])
 
     for item in rec.get("artifacts", []):

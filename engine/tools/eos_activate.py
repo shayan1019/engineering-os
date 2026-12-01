@@ -119,7 +119,12 @@ def gate_for(project: str) -> dict:
     their siblings exist to test the gate itself; suggesting one as the project
     gate would be a false instruction.
     """
-    gates = load_json(os.path.join(ep.REGISTRY, "GATES.json"), {}) or {}
+    import workspace_trust as trust  # noqa: PLC0415
+    state, path = trust.registry_file(ep.resolve_workspace(), "GATES.json")
+    if state == "unapproved":
+        return {"suite": "", "description": "workspace GATES.json is not approved; "
+                                            "a person runs: eos trust approve"}
+    gates = load_json(path, {}) or {}
     suites = ((gates.get("projects") or {}).get(project) or {}).get("suites") or {}
     fixtures = {"pass", "fail", "mixed", "timeout", "blocked", "missing_binary",
                 "optional_failure"}

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""A workspace cannot grant itself gate authority, and a gate record cannot be
+reused for anything but what it attested."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, TOOLS)
+SESSION_VARIABLES = ("EOS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
+
+
+class GateBinding(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.mkdtemp(prefix="eos-bind-")
+        self.addCleanup(shutil.rmtree, self.temp, True)
+        self.workspace = os.path.join(self.temp, "ws")
+        os.makedirs(os.path.join(self.workspace, ".agents", "registry"))
+        os.makedirs(os.path.join(self.temp, "baselines", "baseline_t"))
+        with open(os.path.join(self.temp, "baselines", "baseline_t", "HASHES.txt"), "w") as handle:
+            handle.write("0 x\n")
+        self.write("app.py", "print(1)\n")
+        self.gates({"check": ["python", "-c", "pass"],
+                    "rewrites": ["python", "-c", "open('app.py','a').write('#\\n')"]})
+        self.env = {k: v for k, v in os.environ.items() if k not in SESSION_VARIABLES}
+        self.env.update(EOS_HOME=os.path.join(self.temp, "home"), EOS_WORKSPACE=self.workspace,
+                        EOS_BASELINES=os.path.join(self.temp, "baselines"),
+                        EOS_EVIDENCE_DIR=os.path.join(self.temp, "evidence"),
+                        PYTHONDONTWRITEBYTECODE="1")
+
+    def write(self, name, text):
+        with open(os.path.join(self.workspace, name), "w") as handle:
+            handle.write(text)
+
+    def gates(self, suites):
+        value = {"projects": {"demo": {"path": ".", "suites": {
+            name: {"commands": [{"name": name, "cmd": cmd}]} for name, cmd in suites.items()}}}}
+        with open(os.path.join(self.workspace, ".agents", "registry", "GATES.json"), "w") as handle:
+            json.dump(value, handle)
+
+    def tool(self, name, *args):
+        return subprocess.run([sys.executable, "-B", os.path.join(TOOLS, name), *args], cwd=self.workspace,
+                              env=self.env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    def approve(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import workspace_trust as t; "
+                "t.approve(sys.argv[2])")
+        subprocess.run([sys.executable, "-B", "-c", code, TOOLS, self.workspace], env=self.env, check=True)
+
+    def artifacts(self):
+        folder = os.path.join(self.temp, "evidence", "gates", "demo")
+        names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+        return [os.path.join(folder, n) for n in names if n.endswith(".json")]
+
+    def passed(self, suite="check", session="s1"):
+        self.approve()
+        result = self.tool("quality_gate.py", "run", "--project", "demo", "--suite", suite, "--session", session)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return self.artifacts()[-1]
+
+    def verify(self, path, *args):
+        return self.tool("quality_gate.py", "verify", "--file", path, *args)
+
+    def test_unapproved_workspace_gates_never_run(self):
+        result = self.tool("quality_gate.py", "run", "--project", "demo", "--suite", "check")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not approved", result.stdout)
+        self.assertEqual(self.artifacts(), [])
+
+    def test_changing_an_approved_registry_removes_the_approval(self):
+        self.approve()
+        self.gates({"check": ["python", "-c", "print(2)"]})
+        result = self.tool("quality_gate.py", "run", "--project", "demo", "--suite", "check")
+        self.assertIn("not approved", result.stdout)
+
+    def test_an_agent_shell_cannot_approve(self):
+        result = self.tool("workspace_trust.py", "approve", "--workspace", self.workspace)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.temp, "home", "state", "trust.json")))
+
+    def test_a_fresh_artifact_verifies(self):
+        artifact = self.passed()
+        result = self.verify(artifact, "--session", "s1")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_later_change_invalidates_the_artifact(self):
+        artifact = self.passed()
+        self.write("app.py", "print(2)\n")
+        self.assertIn("changed since the gate ran", self.verify(artifact).stdout)
+
+    def test_an_edited_artifact_is_rejected(self):
+        artifact = self.passed()
+        with open(artifact) as handle:
+            value = json.load(handle)
+        value["suite"] = "other"
+        with open(artifact, "w") as handle:
+            json.dump(value, handle)
+        self.assertIn("signature does not match", self.verify(artifact).stdout)
+
+    def test_a_record_signed_elsewhere_is_rejected(self):
+        artifact = self.passed()
+        with open(os.path.join(self.temp, "home", "state", "gate.key"), "wb") as handle:
+            handle.write(os.urandom(32))
+        self.assertIn("signature does not match", self.verify(artifact).stdout)
+
+    def test_another_session_is_rejected(self):
+        artifact = self.passed()
+        self.assertIn("bound to session s1", self.verify(artifact, "--session", "s2").stdout)
+
+    def test_the_host_session_variable_is_recorded(self):
+        self.env["CLAUDE_CODE_SESSION_ID"] = "host-7"
+        artifact = self.passed(session="")
+        with open(artifact) as handle:
+            session = json.load(handle)["binding"]["session"]
+        self.assertEqual(session, {"id": "host-7", "source": "CLAUDE_CODE_SESSION_ID"})
+
+    def test_a_different_objective_is_rejected(self):
+        artifact = self.passed()
+        opened = self.tool("work_state.py", "objective", "open", "--project", "demo", "--session", "s1",
+                           "--task", "1. first\n2. second")
+        self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+        self.assertIn("open objective", self.verify(artifact).stdout)
+
+    def test_a_suite_that_rewrites_the_project_does_not_attest_it(self):
+        self.approve()
+        self.tool("quality_gate.py", "run", "--project", "demo", "--suite", "rewrites")
+        self.assertIn("while the gate ran", self.verify(self.artifacts()[-1]).stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

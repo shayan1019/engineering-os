@@ -54,6 +54,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep  # noqa: E402
+import workspace_trust as trust  # noqa: E402
 
 SCHEMA = 1
 KIND = "engineering_decision"
@@ -230,8 +231,14 @@ def infer_project(workspace: str, path: str) -> str:
             data = read_json(profiles)
         except (OSError, json.JSONDecodeError):
             continue
+        # A repository may not claim folders outside itself until a person
+        # approved its registry.
+        confined = (registry != ep.REGISTRY and trust.registry_file(
+            workspace, "PROJECT_PROFILES.json")[0] == "unapproved")
         for profile in data.get("profiles", []):
             root = os.path.abspath(os.path.join(workspace, profile.get("path", "")))
+            if confined and not _inside(root, workspace_abs):
+                continue
             if absolute == root or absolute.startswith(root + os.sep):
                 return str(profile.get("id") or "")
     # A folder of a hub that nobody registered is its own project. Giving it the
@@ -1403,7 +1410,7 @@ def cmd_list(args) -> int:
 
 # ------------------------------------------------------------------- selftest
 def _fixture_gate(workspace: str, project: str = "eos", verdict: str = "PASS",
-                  age_minutes: float = 0, with_log: bool = True) -> str:
+                  age_minutes: float = 0, with_log: bool = True, session: str = "") -> str:
     gate_dir = os.path.join(workspace, ".agents", "evidence", "gates", project)
     os.makedirs(gate_dir, exist_ok=True)
     baseline = os.path.join(gate_dir, "baseline.json")
@@ -1440,6 +1447,12 @@ def _fixture_gate(workspace: str, project: str = "eos", verdict: str = "PASS",
         artifact["commands"][0]["exit_code"] = 1
         artifact["failures"] = ["pytest"]
     path = os.path.join(gate_dir, "gate-unit-fixture.json")
+    import quality_gate as qg  # noqa: PLC0415
+    previous, qg.WORKSPACE = qg.WORKSPACE, workspace
+    try:
+        qg.seal(artifact, qg.snapshot_tree(workspace), session)
+    finally:
+        qg.WORKSPACE = previous
     write_json_atomic(path, artifact)
     return path
 

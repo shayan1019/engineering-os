@@ -43,10 +43,12 @@ def check(workspace: str, project: str, task: str, risk: str = "STANDARD",
             return {"schema": SCHEMA, "verdict": "BLOCKED", "problems": [str(exc)], "evidence": {}}
     else:
         records = [item for item in edr.latest_decisions(workspace, project)
-                   if item.get("state") == "CLOSED"]
+                   if item.get("state") == "CLOSED"
+                   and " ".join(str(item.get("task", "")).split()) == " ".join(task.split())]
         if not records:
             return {"schema": SCHEMA, "verdict": "BLOCKED",
-                    "problems": ["no CLOSED decision exists for this project"], "evidence": {}}
+                    "problems": ["no CLOSED decision exists for this task; name it with --decision"],
+                    "evidence": {}}
         record = records[0]
 
     decision_id = record.get("id", "")
@@ -67,6 +69,16 @@ def check(workspace: str, project: str, task: str, risk: str = "STANDARD",
         problems.append("gate artifact is missing")
     elif edr.sha256_file(gate_path) != gate.get("sha256"):
         problems.append("gate artifact changed after verification")
+    else:
+        # The record only says the gate passed once; the tree, session and
+        # objective have to still be the ones it attested.
+        import quality_gate as qg  # noqa: PLC0415
+        previous, qg.WORKSPACE = qg.WORKSPACE, os.path.abspath(workspace)
+        try:
+            current = qg.verify_artifact(gate_path, project, None, session)
+        finally:
+            qg.WORKSPACE = previous
+        problems.extend(f"gate: {item}" for item in current["problems"])
     evidence["decision"] = edr.decision_path(workspace, project, decision_id)
     evidence["gate"] = gate_path
 
@@ -130,7 +142,7 @@ def selftest() -> int:
         record["change"] = {"files": ["src/app.py"], "diff_sha256": ""}
         edr.save(root, record)
         assert edr.transition(root, record, "IMPLEMENTED", "implementer") == 0
-        gate = edr._fixture_gate(root)
+        gate = edr._fixture_gate(root, session="ses_x")
         assert edr.cmd_verify(argparse.Namespace(project="eos", id=decision_id, gate=gate,
                                                  max_age_min=None, actor="verifier",
                                                  workspace=root)) == 0
@@ -245,7 +257,8 @@ def main() -> int:
     p.add_argument("--workspace")
     p.add_argument("--project", required=True)
     p.add_argument("--task", required=True)
-    p.add_argument("--risk", default="STANDARD")
+    p.add_argument("--risk", default="STANDARD", type=str.upper,
+                   choices=("ATOMIC", "STANDARD", "CRITICAL"))
     p.add_argument("--decision", default="")
     p.add_argument("--session", default="")
     p.add_argument("--skills", default="")
