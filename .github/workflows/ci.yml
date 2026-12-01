@@ -39,6 +39,7 @@ jobs:
           python engine/tools/preflight.py selftest
           python engine/tools/skill_usage.py selftest
           python engine/tools/recovery.py selftest
+          python engine/router/routing_eval.py
       - name: Activation plugin test (automatic EOS activation)
         run: node engine/host-plugins/opencode/eos-activation.test.mjs
       - name: Guard and engine-resolution plugin tests

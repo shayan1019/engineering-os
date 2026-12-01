@@ -347,7 +347,7 @@ def apply_routing_map(task, skills, routing_map, available, installed):
         members = [m for m in candidates if m in installed]
         if not members:
             continue
-        kw_hit = any(str(w).lower() in t for w in cl.get("triggers", []))
+        kw_hit = any(_keyword_hit(t, str(w).lower()) for w in cl.get("triggers", []))
         ambiguity_hit = len([m for m in members if m in available]) >= 2
         if not (kw_hit or ambiguity_hit):
             continue
@@ -381,16 +381,29 @@ def _eos_skill_ranking(task, project_id, limit=3):
         return [{"name": None, "score": 0, "trust": "UNAVAILABLE", "reasons": [f"skill_index unavailable: {exc}"]}]
 
 
-def _select_agents(task, domains, risk, kg, tech=None):
-    """Smallest competent specialist set for this task.
+def _hit(text, *patterns):
+    return any(re.search(pattern, text) for pattern in patterns)
 
-    Architect and verifier are always on: a change without design or independent
-    verification is not a delivery. Everything else is evidence-triggered by the
-    task wording, the discovered technology and the risk tier. The team is capped
-    at six: more specialists is not more engineering.
+
+_NO_CHANGE = (r"do not (change|edit|modify|write)", r"don't (change|edit|modify|write)", r"change nothing",
+              r"without (changing|editing|modifying)", r"read[- ]only", r"sadece oku", r"de[gğ]i[sş]tirme",
+              r"hi[cç]bir [sş]ey de[gğ]i[sş]tirme")
+_CHANGE = (r"\b(fix|add|implement|write|create|refactor|update|make|build|remove|delete|rename|migrate|optimi[sz]e|"
+           r"change|edit|repair|patch|replace|upgrade|install|invent|design)(s|es|ed|ing)?\b",
+           r"d[uü]zelt", r"\bekle", r"\byaz\b", r"olu[sş]tur", r"kald[iı]r", r"\bsil(in|me)?\b", r"g[uü]ncelle",
+           r"de[gğ]i[sş]tir(?!me)", r"\byap(?!ıyor)\b", r"tamamla", r"onar", r"h[iı]zland[iı]r")
+_QUESTION = (r"\?\s*$", r"^\s*(what|why|how|where|when|which|who|does|is|are|can|explain|describe|summari[sz]e)\b",
+             r"a[cç][iı]kla", r"nedir", r"ne yap[iı]yor", r"nas[iı]l [cç]al[iı][sş][iı]yor", r"anlat\b")
+
+
+def _select_agents(task, domains, risk, kg, tech=None):
+    """Smallest competent specialist set: intent first, then evidence in the wording.
+
+    A question or a read-only request gets no writer and no gate roles. A simple
+    change gets the implementer. Review, verification and the other specialists
+    join when the task's complexity, risk or subject asks for them.
     """
     t = task.lower()
-    tech = tech or []
     domain_set = {d.lower() for d in domains or []}
     specialists, why = [], {}
 
@@ -399,63 +412,72 @@ def _select_agents(task, domains, risk, kg, tech=None):
             specialists.append(name)
             why[name] = reason
 
-    add("architect", "design and blast-radius step")
-    research = bool(re.search(
-        r"ara[t\u015ft]?[i\u0131]r|arastir|ke[s\u015f]fet|kesfet|bul|nerede|hangi dosya|search|explore|"
-        r"dokuman|doküman|docs|spec|api|unknown|bilinmeyen", t))
+    forbidden = _hit(t, *_NO_CHANGE)
+    stripped = t
+    for pattern in _NO_CHANGE:
+        stripped = re.sub(pattern, " ", stripped)
+    review = _hit(t, r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir")
+    research = _hit(t, r"\bresearch", r"ara[sş]t[iı]r", r"official (docs|documentation)", r"dok[uü]man(tasyon)?.*ara")
+    question = _hit(t, *_QUESTION)
+    changes = not forbidden and _hit(stripped, *_CHANGE)
+    # A request that neither asks a question nor names a change is treated as
+    # work to do: under-staffing a change is worse than naming one writer.
+    read_only = forbidden or (not changes and (question or review or research))
+
+    security = _hit(t, r"\bsecur", r"g[uü]venlik", r"vulnerab", r"\bsecret", r"credential", r"permission",
+                    r"\bauth", r"\btoken", r"s[iı]z[iı]nt[iı]", r"injection", r"leaked")
+    performance = _hit(t, r"performan", r"latency", r"\bslow", r"\bfaster\b", r"profil", r"benchmark",
+                       r"bellek", r"\bmemory (leak|usage)", r"h[iı]zland", r"yava[sş]")
+    numeric = _hit(t, r"formul", r"formül", r"rounding", r"\bpnl\b", r"leverage", r"kald[iı]ra[cç]",
+                   r"\blot\b", r"position siz", r"hesaplama", r"\bmath", r"matematik", r"\bratio\b")
+    structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign", r"across (the |several |multiple )",
+                      r"several (modules|files|services)", r"multiple (modules|files|services)", r"every caller",
+                      r"birden fazla", r"t[uü]m (mod[uü]l|dosya)")
+    hard_bug = _hit(t, r"race condition", r"intermittent", r"root cause", r"k[oö]k neden", r"corrupt", r"deadlock",
+                    r"data loss", r"regress", r"regresyon", r"ara s[iı]ra")
+    bug = _hit(t, r"\bbug", r"\bhata", r"\bfix", r"d[uü]zelt", r"crash", r"fail", r"bozuk", r"k[iı]r[iı]k")
+    tests = _hit(t, r"(write|add|author|design)[^.;]{0,40}\btests?\b", r"\btdd\b", r"coverage", r"test (yaz|ekle)",
+                 r"testi yaz", r"testler(i|ini)? (yaz|ekle)", r"regression tests?")
+
     if research:
         add("researcher", "external or documented knowledge is required")
-        add("explore", "research or codebase discovery requested")
-    read_only = bool(re.search(r"analiz|denetle|incele|review|audit|rapor|report|sadece oku", t)) and \
-        not re.search(r"ekle|duzelt|fix|implement|yaz|refactor|de[i\u011f]i[t\u015f]tir", t)
-    if not read_only:
-        add("implementer", "task requires a code or file change")
-    if (risk in ("medium", "high") or not read_only or
-            domain_set & {"web", "mobile", "devops", "docker", "embedded", "rust", "go", "dotnet"}):
-        add("dependency-analyst", "blast radius and runtime boundaries must be mapped")
-    if (re.search(r"risk|formula|formül|hesap|math|matematik|leverage|kald[i\u0131]ra[c\u00e7]|"
-                  r"unit|birim|pnl|lot|trading|finans|finance|backtest|istatistik|ratio|oran", t)
-            or domain_set & {"trading", "finans", "finance"}):
-        add("logic-reviewer", "numeric contract, units or financial risk in scope")
-    if (risk in ("medium", "high") or
-            re.search(r"bug|hata|error|fix|d[u\u00fc]zelt|duzelt|regresyon|regression|crash|fail|"
-                      r"bozuk|k[i\u0131]r[i\u0131]k", t)):
-        add("bug-hunter", "adversarial failure hypotheses are required before approval")
-    if risk in ("medium", "high") or not read_only:
-        add("reviewer", "independent adversarial review of the change")
-    add("verifier", "PASS requires a mechanical gate artifact")
-    if risk == "high" or re.search(r"g[u\u00fc]venlik|security|secret|credential|permission|auth|token|s[i\u0131]z", t):
-        add("security-auditor", "security-sensitive surface or high risk")
-    if re.search(r"\btests?\b|\btesti|\btestler|tdd|coverage|kapsam|regresyon|regression", t):
-        add("test-engineer", "test authoring or regression proof requested")
-    if re.search(r"performans|performance|benchmark|profil|latency|h[i\u0131]z|bellek", t):
-        add("performance-engineer", "performance work requested")
-    if kg or re.search(r"kan[i\u0131]t|provenance|evidence|veri|data|kaynak|do[g\u011f]rula|verify data", t):
+    if read_only:
+        if review:
+            add("reviewer", "the requested outcome is an independent review")
+        if security and (review or not question):
+            add("security-auditor", "security question over the code")
+        if performance and (review or not question):
+            add("performance-engineer", "measured performance question")
+    else:
+        complex_change = structural or hard_bug
+        if structural:
+            add("architect", "the change spans a boundary and needs a design and blast-radius step")
+            add("dependency-analyst", "callers and contracts must be mapped before changing them")
+        if hard_bug and bug:
+            add("bug-hunter", "the root cause needs falsifiable hypotheses before a fix")
+        if not (tests and not bug and not structural):
+            add("implementer", "task requires a code or file change")
+        if tests:
+            add("test-engineer", "test authoring or regression proof requested")
+        if security:
+            add("security-auditor", "security-sensitive surface")
+        if performance:
+            add("performance-engineer", "performance work needs measurement before and after")
+        if numeric or (domain_set & {"trading", "finans", "finance"} and (complex_change or risk == "high")):
+            add("logic-reviewer", "numeric contract, units or financial risk in scope")
+        if complex_change or risk == "high":
+            add("reviewer", "independent adversarial review of the change")
+        if complex_change or security or performance or numeric or risk == "high":
+            add("verifier", "PASS requires a mechanical gate artifact")
+    if kg or _hit(t, r"kan[iı]t", r"provenance", r"evidence chain", r"verify data", r"veri k[oö]ken"):
         add("evidence-analyst", "claim or data provenance must be demonstrated")
 
-    # A team larger than six stops being a team. Drop the least decision-critical
-    # optional roles first; architect, implementer and verifier are never dropped,
-    # and a role that was explicitly triggered (tests, security, logic, bugs) is
-    # protected too.
-    protected = {"architect", "implementer", "verifier"}
-    if re.search(r"\btests?\b|\btesti|\btestler|tdd|coverage|kapsam|regresyon|regression", t):
-        protected.add("test-engineer")
-    if risk == "high" or re.search(r"g[u\u00fc]venlik|security|secret|credential|permission|auth|token|s[i\u0131]z", t):
-        protected.add("security-auditor")
-    if re.search(r"risk|formula|formül|hesap|math|matematik|leverage|kald[i\u0131]ra[c\u00e7]|"
-                 r"unit|birim|pnl|lot|trading|finans|finance|backtest|istatistik|ratio|oran", t) or \
-            domain_set & {"trading", "finans", "finance"}:
-        protected.add("logic-reviewer")
-    if risk in ("medium", "high") or re.search(r"bug|hata|error|fix|d[u\u00fc]zelt|duzelt|regresyon|regression|crash|fail|"
-                                                r"bozuk|k[i\u0131]r[i\u0131]k", t):
-        protected.add("bug-hunter")
-    drop_order = ["performance-engineer", "explore", "evidence-analyst", "reviewer",
-                  "security-auditor", "bug-hunter", "logic-reviewer", "dependency-analyst",
-                  "researcher", "test-engineer"]
-    for name in drop_order:
+    # A team larger than six stops being a team; drop the least decision-critical first.
+    for name in ("evidence-analyst", "dependency-analyst", "performance-engineer", "test-engineer",
+                 "bug-hunter", "researcher", "architect", "logic-reviewer"):
         if len(specialists) <= 6:
             break
-        if name in specialists and name not in protected:
+        if name in specialists:
             specialists.remove(name)
             why.pop(name, None)
 

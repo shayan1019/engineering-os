@@ -78,7 +78,7 @@
     },
     {
       "id": "skill-authoring",
-      "triggers": ["skill olustur", "skill oluştur", "skill yaz", "yeni skill", "create skill", "skill duzelt"],
+      "triggers": ["skill olustur", "skill oluştur", "skill yaz", "yeni skill", "create skill", "create a new skill", "new skill", "create a skill", "skill duzelt"],
       "primary": ["skill-creator"],
       "fallback": ["create-skill", "writing-skills", "writing-great-skills"],
       "note": "skill-creator eval/benchmark ile; hizli scaffold icin create-skill."
@@ -92,7 +92,7 @@
     },
     {
       "id": "invention",
-      "triggers": ["icat", "icat et", "mucit", "invent", "invention", "yeni konsept", "yaratici fikir", "yaratıcı fikir", "yaratıcı çözüm", "original concept"],
+      "triggers": ["icat", "icat et", "mucit", "invent a", "invent an", "invent new", "invention", "yeni konsept", "yaratici fikir", "yaratıcı fikir", "yaratıcı çözüm", "original concept"],
       "primary": ["ai-inventor"],
       "fallback": ["idea-refine", "ideate"],
       "note": "Yapilandirilmis icat sureci -> ai-inventor. Ham fikri sikilastirma -> idea-refine; genis beyin firtinasi -> ideate."
