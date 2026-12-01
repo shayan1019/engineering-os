@@ -42,6 +42,37 @@ def workspace_digest(path):
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:24]
 
 
+def hook_workspace(payload):
+    """Scope ordinary host launches to registered local EOS workspaces."""
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        return None
+    explicit = os.environ.get("EOS_NEXUS_WORKSPACE")
+    try:
+        location = Path(cwd).resolve(strict=True)
+        if explicit:
+            root = Path(explicit).resolve(strict=True)
+            return root if root.is_dir() and location.is_relative_to(root) else None
+        registry = Path(ep.EOS_HOME) / "workspaces.json"
+        with registry.open(encoding="utf-8-sig") as stream:
+            entries = json.loads(stream.read(1_000_001)).get("workspaces", [])
+        if not isinstance(entries, list):
+            return None
+        roots = []
+        for entry in entries[:256]:
+            if not isinstance(entry, dict) or entry.get("missing") or not isinstance(entry.get("path"), str):
+                continue
+            path = Path(entry["path"])
+            if not path.is_absolute() or str(path).startswith(("\\\\", "//")) or not path.is_dir():
+                continue
+            root = path.resolve(strict=True)
+            if root != Path(root.anchor) and location.is_relative_to(root):
+                roots.append(root)
+        return max(roots, key=lambda root: len(root.parts), default=None)
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
 def emit(workspace, session, host, kind, **fields):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,95}", session):
         return
@@ -101,12 +132,8 @@ def auto_open(workspace, session, host):
 
 
 def observe_hook(host, payload):
-    workspace = os.environ.get("EOS_NEXUS_WORKSPACE")
-    cwd = payload.get("cwd")
-    if not workspace or not isinstance(cwd, str):
-        return
-    workspace = Path(workspace).resolve()
-    if not Path(cwd).resolve().is_relative_to(workspace):
+    workspace = hook_workspace(payload)
+    if workspace is None:
         return
     native_session = opaque(payload.get("session_id"))
     if not native_session:
@@ -121,7 +148,7 @@ def observe_hook(host, payload):
         provider = identifier(payload.get("provider"))
         if model or provider:
             emit(workspace, session, host, "model.reported", model=model, provider=provider)
-        if event == "SessionStart":
+        if event in {"SessionStart", "UserPromptSubmit"}:
             auto_open(workspace, session, host)
     elif event in TOOL_EVENTS:
         tool = identifier(payload.get("tool_name"))

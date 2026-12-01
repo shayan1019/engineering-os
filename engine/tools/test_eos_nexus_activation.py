@@ -18,6 +18,16 @@ import skill_index
 
 
 class ActivationTests(unittest.TestCase):
+    def test_normal_launch_uses_only_registered_workspace(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
+            project = Path(root) / 'nested'
+            project.mkdir()
+            (Path(home) / 'workspaces.json').write_text(json.dumps({'workspaces': [
+                {'path': root}, {'path': str(project)}]}), encoding='utf-8')
+            with patch.dict(os.environ, clear=True), patch.object(nexus_event.ep, 'EOS_HOME', home):
+                self.assertEqual(nexus_event.hook_workspace({'cwd': str(project)}), project.resolve())
+                self.assertIsNone(nexus_event.hook_workspace({'cwd': outside}))
+
     def test_skill_doctor_checks_the_real_directory_name(self):
         with tempfile.TemporaryDirectory() as root:
             library = Path(root) / "skills"

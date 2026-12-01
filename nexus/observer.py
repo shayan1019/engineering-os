@@ -293,12 +293,6 @@ class Cursor:
             ):
                 issues["log_reset"] += 1
                 self.restart(info, issues)
-            if info.st_size - self.offset > allowance:
-                self.offset = info.st_size - allowance
-                self.boundary = b""
-                self.pending = b""
-                self.discarding = True
-                issues["read_window_overrun"] += 1
             stream.seek(self.offset)
             payload = stream.read(min(allowance, max(0, info.st_size - self.offset)))
         if not payload:
@@ -551,6 +545,7 @@ class Observer:
     registry: dict = field(default_factory=dict)
     metadata_issues: Counter = field(default_factory=Counter)
     graphify: dict = field(default_factory=dict)
+    live_receipts: dict = field(default_factory=dict)
     refreshed: float = -math.inf
     sequence: int = 0
 
@@ -572,8 +567,8 @@ class Observer:
         for project in self.projects:
             dirs = [("host", self.eos_home / "evidence" / "nexus" / project.id)]
             dirs.extend((family, project.root / ".agents" / "evidence" / family) for family in FAMILIES)
-            allowance = POLL_BYTES
             for source, folder in dirs:
+                allowance = POLL_BYTES if source == "host" else TAIL_BYTES
                 candidates = list_candidates(folder, ".jsonl", transient)
                 for _, path, info in candidates:
                     paths.add(path)
@@ -600,6 +595,12 @@ class Observer:
         current_projects = {project.id for project in self.projects}
         sessions = [self.session_status(row, now) for row in self.sessions.values() if row["project"] in current_projects]
         modes = {row["project"] for row in sessions if row["mode"] == "live"}
+        live_ids = {row["id"] for row in sessions if row["mode"] == "live"}
+        history = {row[2]["id"]: row for row in sorted(self.events) if row[2]["project"] in current_projects}
+        recent_live = sorted(row for session in live_ids for row in self.live_receipts.get(session, {}).values())
+        pinned = {row[2]["id"]: row for row in recent_live[-MAX_EVENTS // 2:]}
+        remaining = [row for key, row in history.items() if key not in pinned]
+        displayed = sorted(list(pinned.values()) + remaining[-(MAX_EVENTS - len(pinned)):])
         historical = {row["project"] for row in sessions}
         projects = [{"id": project.id, "label": project.label,
                      "mode": "live" if project.id in modes else ("stale" if project.id in historical else "disconnected"),
@@ -609,7 +610,7 @@ class Observer:
         return {"schema": 1, "type": "snapshot", "mode": ("live" if modes else ("stale" if historical else "disconnected")),
                 "timestamp": timestamp(now.isoformat()), "registries": self.registry, "projects": projects,
                 "sessions": sessions,
-                "events": [event for _, _, event in sorted(self.events) if event["project"] in current_projects],
+                "events": [event for _, _, event in displayed],
                 "issues": sorted(combined), "issueCounts": dict(combined), "limit": MAX_EVENTS}
 
     def ingest(self, project: str, path: Path, source: str, cursor: Cursor, offset: int, raw: bytes,
@@ -649,6 +650,14 @@ class Observer:
         event.update(id=event_id, project=project, session=session, sequence=self.sequence,
                      evidence=f"{source}:{event_id}")
         entry = (event.get("ts", ""), self.sequence, event)
+        if source == "host" and event["family"] != "session":
+            recent = self.live_receipts.setdefault(session, OrderedDict())
+            subject = (event['family'], event.get('correlation') or event.get('tool') or event.get('agent') or event.get('skill') or '')
+            if subject not in recent or entry > recent[subject]:
+                recent[subject] = entry
+                recent.move_to_end(subject)
+            if len(recent) > 24:
+                recent.popitem(last=False)
         if len(self.events) == MAX_EVENTS:
             heapq.heappushpop(self.events, entry)
             self.issues["history_window_full"] = 1
@@ -667,7 +676,8 @@ class Observer:
             session_state["lifecycleKind"] = event["kind"]
         self.sessions.move_to_end(session)
         while len(self.sessions) > MAX_SESSIONS:
-            self.sessions.popitem(last=False)
+            removed, _ = self.sessions.popitem(last=False)
+            self.live_receipts.pop(removed, None)
             self.issues["session_limit"] += 1
 
     @staticmethod

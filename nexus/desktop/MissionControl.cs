@@ -56,6 +56,7 @@ namespace Eos.Nexus
         private int version, pendingDisconnect;
         private bool paused, replay, playing, flow, full, exiting, demo, updating, disconnected = true;
         private string selectedNode = "core", selection = "", notified = "";
+        private bool followLive = true;
         private DateTime lastArchiveScan = DateTime.MinValue, playbackTime;
         private long maxWorkingSet;
         private long maxCombinedWorkingSet;
@@ -183,6 +184,8 @@ namespace Eos.Nexus
             {
                 if (updating) return;
                 selection = (session.SelectedItem as Choice ?? Choice.Overview).Key;
+                followLive = false;
+                options.Session = null;
                 EndReplay();
                 selectedNode = "core";
                 RenderState();
@@ -465,17 +468,21 @@ namespace Eos.Nexus
                     var request = new LaunchOptions { Workspace = Wire.String(message, "workspace"),
                         Automatic = Wire.Bool(message, "auto"), Session = Wire.String(message, "session"),
                         Host = Wire.String(message, "host") };
-                    if (request.Automatic && !preferences.ClaimActivation(request)) return;
                     bool added = AddWorkspace(request.Workspace);
                     if (request.Session.Length > 0)
                     {
+                        if (replay) EndReplay();
                         options.Session = request.Session;
                         options.Host = request.Host;
                         options.Workspace = request.Workspace;
                         selection = "";
+                        followLive = true;
                     }
                     if (added && CanObserve) { StopConnection(); StartConnection(); }
-                    if (!request.Automatic || !preferences.OpenMinimized) Reopen();
+                    bool open = !request.Automatic || preferences.ClaimActivation(request);
+                    if (open && (!request.Automatic || !preferences.OpenMinimized)) Reopen();
+                    RefreshSessions();
+                    RenderState();
                 }));
             }
             catch (InvalidOperationException) { }
@@ -483,14 +490,15 @@ namespace Eos.Nexus
 
         private bool AddWorkspace(string path)
         {
-            if (String.IsNullOrWhiteSpace(path) || workspaces.Count >= 16) return false;
+            if (String.IsNullOrWhiteSpace(path)) return false;
             if (!Path.IsPathRooted(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) return false;
             try { path = Path.GetFullPath(path); }
             catch (ArgumentException) { return false; }
             catch (NotSupportedException) { return false; }
             catch (PathTooLongException) { return false; }
             if (workspaces.Contains(path, StringComparer.OrdinalIgnoreCase) || !Directory.Exists(path)) return false;
-            workspaces.Add(path);
+            if (workspaces.Count >= 16) workspaces.RemoveAt(workspaces.Count - 1);
+            workspaces.Insert(0, path);
             return true;
         }
 
@@ -569,15 +577,23 @@ namespace Eos.Nexus
                     string shortSession = x.Id.Length > 14 ? x.Id.Substring(0, 14) + "…" : x.Id;
                     return new Choice(x.Key, project + " · " + host + " · " + shortSession, x);
                 }));
-            if (choices.FindIndex(x => x.Key == selection) < 0 || (selection.Length == 0 && options.Session != null))
+            if (followLive && options.Session != null)
             {
                 string projected = options.ProjectedSession();
-                var initial = choices.FirstOrDefault(x => x.Info != null && x.Info.Id == projected
+                var initial = choices.FirstOrDefault(x => x.Info != null && liveKeys.Contains(x.Key) && x.Info.Id == projected
                     && (options.Host == null || options.Host.Equals(x.Info.Host, StringComparison.OrdinalIgnoreCase)));
-                selection = initial == null ? "" : initial.Key;
-                if (initial != null) options.Session = null;
+                if (initial != null) { selection = initial.Key; options.Session = null; }
             }
-            if (selection.Length == 0 && choices.Count == 2 && session.Items.Count <= 1) selection = choices[1].Key;
+            if (followLive && options.Session == null)
+            {
+                var current = last.Sessions.FirstOrDefault(x => x.Key == selection);
+                if (current == null || current.Mode != "live")
+                {
+                    var active = last.Sessions.Where(x => x.Mode == "live").OrderByDescending(x => x.LastSeen).FirstOrDefault();
+                    if (active != null) selection = active.Key;
+                }
+            }
+            if (!choices.Any(x => x.Key == selection)) selection = "";
             updating = true;
             session.BeginUpdate();
             session.Items.Clear();
@@ -596,9 +612,9 @@ namespace Eos.Nexus
             if (!CanObserve || connection == null) return "DISCONNECTED";
             if (disconnected || last == Snapshot.Empty) return "DISCONNECTED";
             if (DateTime.UtcNow - last.Received > TimeSpan.FromSeconds(9)) return "DISCONNECTED";
-            if (last.Mode == "disconnected") return "DISCONNECTED";
             var info = SelectedSession;
-            string mode = info == null ? last.Mode : info.Mode;
+            var state = info == null ? null : last.Sessions.FirstOrDefault(x => x.Key == info.Key);
+            string mode = info == null ? last.Mode : state == null ? "stale" : state.Mode;
             return mode == "live" ? "LIVE" : mode == "stale" ? "STALE" : "DISCONNECTED";
         }
 
@@ -610,7 +626,11 @@ namespace Eos.Nexus
                 ? Palette.Violet : mode == "STALE" ? Palette.Amber : Palette.Muted;
             var info = SelectedSession;
             if (replay) displayed = replayEvents.Take(seek.Value).ToList();
-            else if (info == null) displayed = new List<Observation>();
+            else if (info == null)
+            {
+                var active = new HashSet<string>(last.Sessions.Where(x => x.Mode == "live").Select(x => x.Key));
+                displayed = last.Events.Where(x => active.Contains(x.Project + "\0" + x.Host + "\0" + x.Session)).ToList();
+            }
             else displayed = last.Events.Where(info.Contains).ToList();
             graph = BuildGraph(displayed, mode);
             PopulateSkills();
@@ -660,7 +680,7 @@ namespace Eos.Nexus
             var result = new List<GraphNode>();
             var agentIds = last.Items("AGENT_REGISTRY").Concat(items.Select(x => x.Agent))
                 .Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).OrderBy(x => x).ToList();
-            var core = items.Where(x => x.Agent == "chief-architect").ToList();
+            var core = items.Where(x => x.Agent == "chief-architect" || x.Kind == "context.resolved" || x.Kind == "query.routed").ToList();
             var coreNode = Node("core", "CEO", Palette.Cyan, core,
                 agentIds.Contains("chief-architect") ? "DISCOVERED" : "UNKNOWN", mode);
             result.Add(coreNode);
@@ -838,7 +858,12 @@ namespace Eos.Nexus
             if (info == null)
             {
                 foreach (var project in last.Projects.Take(48))
-                    sb.AppendLine(project.Value.Length > 0 ? project.Value : project.Key);
+                {
+                    var sessions = last.Sessions.Where(x => x.Project == project.Key).ToList();
+                    string state = sessions.Any(x => x.Mode == "live") ? "LIVE"
+                        : sessions.Any(x => x.Mode == "stale") ? "STALE" : "DISCONNECTED";
+                    sb.AppendLine((project.Value.Length > 0 ? project.Value : project.Key) + "  ·  " + ModeName(state));
+                }
                 if (last.Projects.Count == 0) sb.AppendLine(Unknown(""));
             }
             else
@@ -887,12 +912,23 @@ namespace Eos.Nexus
             timeline.BeginUpdate();
             timeline.Items.Clear();
             string query = search.Text.Trim();
+            bool overview = SelectedSession == null && !replay;
+            if (overview && query.Length == 0 && selectedFamily.Length == 0)
+                foreach (var project in last.Projects)
+                {
+                    var sessions = last.Sessions.Where(x => x.Project == project.Key).ToList();
+                    string state = sessions.Any(x => x.Mode == "live") ? "LIVE"
+                        : sessions.Any(x => x.Mode == "stale") ? "STALE" : "DISCONNECTED";
+                    timeline.Items.Add(project.Value + "  ·  " + ModeName(state));
+                }
             foreach (var item in displayed.AsEnumerable().Reverse().Where(x =>
                 (selectedFamily.Length == 0 || x.Family == selectedFamily) && (query.Length == 0 ||
                 (x.Subject + " " + x.Status + " " + x.Family + " " + x.Kind + " " + x.Agent + " " + x.Tool)
                 .IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)))
             {
-                var row = new EventRow(item);
+                string projectName;
+                last.Projects.TryGetValue(item.Project, out projectName);
+                var row = new EventRow(item, overview ? projectName : null);
                 timeline.Items.Add(row);
                 if (prior != null && prior.Event.Id == item.Id) timeline.SelectedItem = row;
             }
@@ -1346,8 +1382,10 @@ namespace Eos.Nexus
         private sealed class EventRow
         {
             internal readonly Observation Event;
-            internal EventRow(Observation item) { Event = item; }
+            private readonly string project;
+            internal EventRow(Observation item, string project = null) { Event = item; this.project = project; }
             public override string ToString() { return Event.Timestamp.ToLocalTime().ToString("HH:mm:ss")
+                + (String.IsNullOrEmpty(project) ? "" : "  " + project)
                 + "  " + Event.Family.ToUpperInvariant() + "  " + Event.Subject + "  " + Event.Status; }
         }
 

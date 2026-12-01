@@ -1,7 +1,7 @@
 import hashlib, hmac, io, json, os, subprocess, sys, tempfile, unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from observer import (HELLO_CONTEXT, LIVE_SECONDS, MAX_EVENTS, MAX_LINE, Observer, observe_stdio, read_events, read_registry, workspace_digest)
+from observer import (HELLO_CONTEXT, LIVE_SECONDS, MAX_EVENTS, MAX_LINE, Cursor, Observer, observe_stdio, read_events, read_registry, workspace_digest)
 class ObserverTest(unittest.TestCase):
     def test_projection_session_and_secret(self):
         with tempfile.TemporaryDirectory() as t:
@@ -124,6 +124,30 @@ class ObserverStreamTest(unittest.TestCase):
         snap = self.observer.scan(self.now)
         self.assertEqual(snap['mode'], 'disconnected')
         self.assertIn('future_event', snap['issues'])
+
+    def test_reader_carries_unread_live_records_to_next_poll(self):
+        from collections import Counter
+        first = self.row('session.started', 'first')
+        second = self.row('tool.completed', 'second', tool='read')
+        self.append(self.log, first + second)
+        info = self.log.stat()
+        cursor = Cursor((info.st_dev, info.st_ino))
+        issues = Counter()
+        rows, _ = cursor.lines(self.log, info, len(first) + 5, issues)
+        self.assertEqual([json.loads(raw)['id'] for _, raw in rows], ['first'])
+        rows, _ = cursor.lines(self.log, info, len(second), issues)
+        self.assertEqual([json.loads(raw)['id'] for _, raw in rows], ['second'])
+        self.assertEqual(issues['read_window_overrun'], 0)
+
+    def test_live_receipts_survive_noisy_history_window(self):
+        self.append(self.log, self.row('session.started', 'live') + self.row('query.routed', 'router'))
+        self.observer.scan(self.now)
+        self.now += timedelta(seconds=1)
+        noise = self.host_log(self.project, 'other-session')
+        self.append(noise, b''.join(self.row('tool.completed', f'noise-{i}', tool='read') for i in range(MAX_EVENTS + 10)))
+        snap = self.observer.scan(self.now)
+        self.assertTrue(any(row['kind'] == 'query.routed' for row in snap['events']))
+        self.assertLessEqual(len(snap['events']), MAX_EVENTS)
 
     def test_project_and_host_session_isolation(self):
         registry = {'workspaces': [{'path': str(self.other), 'name': 'other-project'}]}

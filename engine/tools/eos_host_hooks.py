@@ -48,11 +48,10 @@ def context(host):
         return
     try:
         event = json.loads(raw)
-        root = os.environ.get("EOS_NEXUS_WORKSPACE")
-        cwd = event.get("cwd")
-        if not root or not cwd or event.get("hook_event_name") != "SessionStart":
+        if not isinstance(event, dict) or event.get("hook_event_name") != "SessionStart":
             return
-        if not Path(cwd).resolve().is_relative_to(Path(root).resolve()):
+        root = nexus_event.hook_workspace(event)
+        if root is None:
             return
     except (AttributeError, OSError, ValueError, TypeError):
         return

@@ -271,6 +271,10 @@ async function activateBlock(task, cwd, session) {
         block = block.slice(newline + 1)
         nexusActivated(cwd, session, metadata)
       }
+    } else {
+      // Older workspace engines return the rendered context without the metadata envelope.
+      const resolved = /^<eos-context>\r?\nproject: [^\r\n]+ \(matched by [^\r\n]+\) \| risk: /u.test(block)
+      nexusActivated(cwd, session, { resolved, routed: resolved })
     }
     debugStatus("context rendered")
     return block.length > MAX_BLOCK_CHARS ? block.slice(0, MAX_BLOCK_CHARS) : block
@@ -472,8 +476,8 @@ function nexusActivated(cwd, session, metadata) {
   if (activeSink && !activeSink.sessions.has(session)) {
     activeSink.sessions.add(session)
     if (activeSink.sessions.size > 128) activeSink.sessions.delete(activeSink.sessions.values().next().value)
-    if (process.platform === "win32") setImmediate(() => void tryNexusOpen(cwd, session))
   }
+  if (process.platform === "win32") setImmediate(() => void tryNexusOpen(cwd, session))
   if (metadata.routed === true) nexusEvent(cwd, session, "query.routed")
   if (metadata.resolved === true) nexusEvent(cwd, session, "context.resolved")
   for (const skill of (Array.isArray(metadata.skills) ? metadata.skills : []).slice(0, 8)) {
