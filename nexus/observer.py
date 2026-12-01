@@ -50,7 +50,7 @@ EVENT_STATES = {
     "context.resolved": "OBSERVED", "query.routed": "OBSERVED",
     "discipline.context_emitted": "CONTEXT_EMITTED",
     "discipline.injected": "INJECTED", "discipline.unavailable": "UNAVAILABLE",
-    "graph.reported": "OBSERVED", "orchestrator.reported": "OBSERVED",
+    "engine.reported": "OBSERVED", "graph.reported": "OBSERVED", "orchestrator.reported": "OBSERVED",
     "security.denied": "DENY", "security.allowed": "ALLOW",
     "gate.verified": "OBSERVED", "evidence.recorded": "OBSERVED",
     "promotion.recorded": "OBSERVED", "rollback.recorded": "OBSERVED",

@@ -1,0 +1,86 @@
+// The canonical engine contract, exercised against both plugins.
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
+import { test } from "node:test"
+import activation from "./eos-activation.js"
+import * as guard from "./eos-guard.js"
+
+const sha = (data) => createHash("sha256").update(data).digest("hex").toUpperCase()
+const FILES = {
+  "tools/decision.py": "# decision v2\n",
+  "tools/eos_activate.py": "# activate v2\n",
+  "router/route_task.py": "# router v2\n",
+}
+
+function put(path, content) {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, content)
+}
+
+function install(home, version = "2.0.0") {
+  const dir = join(home, "versions", version)
+  const entries = Object.entries(FILES).map(([rel, content]) => {
+    put(join(dir, "engine", rel), content)
+    return { rel: "engine/" + rel, sha256: sha(content) }
+  })
+  put(join(dir, "install-manifest.json"), JSON.stringify({ version, runtime_mode: "system", entries }))
+  const feed = entries.map((item) => `${item.rel.slice(7)}:${item.sha256}\n`).join("")
+  put(join(home, "config.json"), JSON.stringify({ active_version: version,
+    versions: [{ version, dir, engine_manifest_sha256: sha(feed) }] }))
+  return join(dir, "engine")
+}
+
+function workspace(root, { managed, stale }) {
+  for (const [rel, content] of Object.entries(FILES)) {
+    put(join(root, ".agents", rel), stale && rel.startsWith("router/") ? "# router v1\n" : content)
+  }
+  if (managed) put(join(root, ".agents", ".eos-install.json"), JSON.stringify({ version: "old" }))
+  return root
+}
+
+for (const [name, resolve] of [["activation", activation.resolveEngine], ["guard", guard.resolveEngine]]) {
+  const run = (title, options, check) => test(`${name}: ${title}`, () => {
+    const base = mkdtempSync(join(tmpdir(), "eos-resolver-"))
+    const before = { home: process.env.EOS_HOME, engine: process.env.EOS_ENGINE }
+    try {
+      const home = join(base, "home")
+      mkdirSync(home)
+      process.env.EOS_HOME = home
+      delete process.env.EOS_ENGINE
+      const engine = options.installed === false ? "" : install(home)
+      if (options.corrupt) put(join(home, "config.json"), "{")
+      const root = workspace(join(base, "ws"), options)
+      check(resolve(root), { engine, local: join(root, ".agents") })
+    } finally {
+      for (const [key, value] of [["EOS_HOME", before.home], ["EOS_ENGINE", before.engine]]) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
+  run("an identical managed copy is used and carries the active version", { managed: true }, (found, paths) => {
+    assert.equal(found.engine, paths.local)
+    assert.equal(found.version, "2.0.0")
+    assert.equal(found.notice || "", "")
+  })
+  run("a stale managed copy never shadows the active engine", { managed: true, stale: true }, (found, paths) => {
+    assert.equal(found.engine, paths.engine)
+    assert.equal(found.version, "2.0.0")
+    assert.match(found.notice, /router\/route_task\.py/)
+  })
+  run("a managed copy with a broken install fails closed", { managed: true, corrupt: true }, (found) => {
+    assert.equal(found.engine, "")
+    assert.match(found.problem, /config\.json/)
+  })
+  run("a development checkout keeps its explicit engine", { managed: false, stale: true }, (found, paths) => {
+    assert.equal(found.engine, paths.local)
+  })
+  run("a managed copy without an installed product still runs", { managed: true, installed: false }, (found, paths) => {
+    assert.equal(found.engine, paths.local)
+  })
+}

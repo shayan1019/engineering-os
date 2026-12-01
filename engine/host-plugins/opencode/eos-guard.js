@@ -138,12 +138,14 @@ function workspaceOf(ctx, fallback) {
 // directory as a plugin, so a shared helper module cannot live there.
 //
 // Order, and nothing else:
-//   1. <workspace>/.agents     the project's own control plane, explicit
+//   1. <workspace>/.agents     a development control plane, or a managed mirror
+//                              that is byte-identical to the active engine
 //   2. EOS_ENGINE              explicit operator override
 //   3. EOS_HOME/config.json    active_version, verified against its manifest
-// Anything invalid returns `problem` and an empty engine. There is no fallback
-// to another installed version: running an engine nobody activated is worse
-// than refusing to run.
+// A managed mirror (.eos-install.json) that differs is never run: the verified
+// active engine runs instead and `notice` says so. Anything invalid returns
+// `problem` and an empty engine. There is no fallback to another installed
+// version: running an engine nobody activated is worse than refusing to run.
 const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/
 const samePath = (a, b) => {
   const left = realpathSync.native(a)
@@ -228,10 +230,26 @@ function activeEngine(home, verifyTools = true) {
   return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
+function managedCopy(local, home) {
+  if (!existsSync(join(local, ".eos-install.json")) || !existsSync(join(home, "config.json"))) return null
+  const active = activeEngine(home)
+  const differs = active.entries
+    .filter((item) => /^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel))
+    .find((item) => {
+      try { return digest(readFileSync(join(local, item.rel.slice(7)))) !== item.sha256 } catch { return true }
+    })
+  if (!differs) return { ...active, engine: local, source: "workspace-mirror" }
+  return { ...active, notice: `workspace engine copy is stale (${differs.rel.slice(7)} differs from ` +
+    `${active.version}); the active engine is used. Run: eos install --local ${local}` }
+}
+
 function locateEngine(workspace) {
   try {
     const local = workspace ? join(workspace, ".agents") : ""
+    const home = process.env.EOS_HOME || join(process.env.USERPROFILE || process.env.HOME || "", ".eos")
     if (local && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
+      const managed = managedCopy(local, home)
+      if (managed) return managed
       const bundled = [
         join(workspace, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
         join(workspace, "engineering-os", "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
@@ -247,8 +265,7 @@ function locateEngine(workspace) {
       const python = process.env.EOS_PYTHON || (existsSync(bundled) ? bundled : systemPython())
       return { engine: override, python, source: "EOS_ENGINE", version: "" }
     }
-    return activeEngine(process.env.EOS_HOME ||
-      join(process.env.USERPROFILE || process.env.HOME || "", ".eos"))
+    return activeEngine(home)
   } catch (error) {
     return { engine: "", python: "", source: "", version: "", problem: error.message }
   }
@@ -1844,6 +1861,7 @@ async function install(ctx, options) {
     kind: "capability", enforcement, hooks,
     engine: started.engine, engine_source: started.source,
     engine_version: started.version, engine_problem: started.problem || "",
+    engine_notice: started.notice || "",
     pid: process.pid,
   })
   if (process.env.EOS_GUARD_DEBUG) {
