@@ -665,7 +665,7 @@ class Observer:
             verdict = event["verdict"]
             # Legacy permission receipts may show a denial. A legacy skill
             # "USED" receipt can come from a pre-execution permission request.
-            event["status"] = verdict if source == "tools" and verdict in {"ALLOW", "DENY"} else "UNKNOWN"
+            event["status"] = verdict if source == "tools" and verdict in {"ALLOW", "ASK", "DENY", "BLOCKED", "ERROR"} else "UNKNOWN"
             event["verdict"] = event["status"]
             event["host"] = "opencode"
             event["source"] = "recorded"

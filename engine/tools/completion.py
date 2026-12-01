@@ -258,6 +258,10 @@ def main() -> int:
 
 
 def _cmd_check(args) -> int:
+    if args.decision.strip().upper() in {"CLOSED", "OPEN", "APPROVED"}:
+        print(f"BLOCKED: --decision takes a record id such as edr-..., not the status {args.decision!r}. "
+              "List records with: decision.py status")
+        return 2
     workspace = ep.resolve_workspace(args.workspace)
     skills = [item.strip() for item in (args.skills or "").split(",") if item.strip()]
     result = check(workspace, args.project, args.task, args.risk, args.decision,

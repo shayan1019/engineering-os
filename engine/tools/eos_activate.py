@@ -334,8 +334,9 @@ def render(ctx: dict) -> str:
     lines.append("permissions: only the implementer may write; the others are read-only")
     lines.append("write gate: EOS prepares the EDR automatically; ATOMIC is auto-approved, "
                  "STANDARD needs specialist review, CRITICAL needs a human")
-    lines.append("completion: CLOSED decision + PASS gate + tool/skill evidence "
-                 "(`completion.py check`)")
+    lines.append("completion: `completion.py check --project <id> --task <text> --decision <edr-id>`; the id "
+                 "names a decision record whose status is closed (CLOSED is a status, not an id), plus a "
+                 "PASS gate and tool/skill evidence")
     lines.append("review: STANDARD/CRITICAL must record inspected and not-inspected surfaces, "
                  "falsification tests and unknown dispositions (`review_contract.py check`); "
                  "zero open blockers alone is not completion")

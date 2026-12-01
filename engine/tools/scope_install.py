@@ -132,6 +132,13 @@ def product_version() -> str:
         with open(path, encoding="utf-8") as handle:
             return handle.read().strip() or "0.0.0-unknown"
     except OSError:
+        pass
+    # An installed engine has no VERSION file; its manifest names the build.
+    try:
+        manifest = os.path.join(os.path.dirname(ep.ENGINE_ROOT), "install-manifest.json")
+        with open(manifest, encoding="utf-8") as handle:
+            return str(json.load(handle).get("version") or "0.0.0-unknown")
+    except (OSError, ValueError):
         return "0.0.0-unknown"
 
 
