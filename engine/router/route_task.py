@@ -408,7 +408,7 @@ _REVIEWING = (r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden g
 _CHANGE = (r"\b(fix|add|implement|writ|creat|refactor|updat|build|remov|delet|renam|migrat|optimi[sz]|chang|edit|repair|"
            r"patch|replac|upgrad|instal|invent|design|drop|truncat|purg|wip|disabl|enabl|rotat|revok|merg|deploy|reset|"
            r"mak|standardi[sz]|flush|clear|overwrit|destroy|eras|kill|turn|giv|clean|ship|publish|releas|mov|hid|bump|"
-           r"sync|archiv|rewrit)(e|es|ed|ing|s|ping|ting|led|ling)?\b",
+           r"sync|archiv|rewrit|roll(?= ?back)|restart|reboot|relaunch|redeploy|revert)(e|es|ed|ing|s|ping|ting|led|ling)?\b",
            r"d[uü]zelt(?!m[ei]\b|il)", r"\bekle(?!nti)", r"\byaz(?![iı]l[iı]m)", r"olu[sş]tur", r"kald[iı]r(?!ma(y[iı]n)?\b)",
            r"\bsil(?=$|\W|in\b|iniz|er\b|elim|ebil|ecek|di\b|sin)", r"g[uü]ncelle(?!me\b)", r"de[gğ]i[sş]tir(?!me)",
            r"\byap(?!ma\b|[iı]yor|[iı]\b)", r"tamamla", r"\bonar", r"h[iı]zland[iı]r", r"\bkapat", r"temizle",

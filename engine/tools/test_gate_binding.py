@@ -16,6 +16,14 @@ sys.path.insert(0, TOOLS)
 SESSION_VARIABLES = ("EOS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
 
 
+def fresh_modules():
+    """Engine modules read EOS_HOME when they are imported; each test has its own."""
+    for name, module in list(sys.modules.items()):
+        path = getattr(module, "__file__", None)
+        if path and os.path.dirname(os.path.abspath(path)) == TOOLS and name != "test_gate_binding":
+            del sys.modules[name]
+
+
 class GateBinding(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.mkdtemp(prefix="eos-bind-")
@@ -168,6 +176,7 @@ class GateBinding(unittest.TestCase):
         sys.path.insert(0, TOOLS)
         for key, value in self.env.items():
             os.environ[key] = value
+        fresh_modules()
         import decision as edr
         first = self.passed(session="s1")
         args = argparse.Namespace(project="demo", task="t", risk="ATOMIC", scope=["app.py"], suite="check",
@@ -196,6 +205,45 @@ class GateBinding(unittest.TestCase):
         ok = self.tool("promote.py", "promote", "--project", "demo", "--decision", decision_id,
                        "--gate", first, "--artifact", "app.py", "--label", "x", "--session", "s1")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+    def test_a_reviewer_who_only_ran_shell_commands_has_evidence(self):
+        sys.path.insert(0, TOOLS)
+        fresh_modules()
+        import review_contract as rc
+        folder = os.path.join(self.workspace, ".agents", "evidence", "tools")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "ses_rev.jsonl"), "w") as handle:
+            for verdict in ("NO_OBJECTION", "ALLOW", "DENY"):
+                handle.write(json.dumps({"kind": "permission", "action": "shell", "verdict": verdict,
+                                         "resource": "git diff"}) + "\n")
+        self.assertEqual(rc._session_events(self.workspace, "ses_rev"), 2)
+
+    def test_completion_holds_a_gate_to_the_decision_chain_not_to_the_evidence_session(self):
+        # a verifier in another session produced the gate; the owner's session asks for completion
+        import argparse
+        sys.path.insert(0, TOOLS)
+        for key, value in self.env.items():
+            os.environ[key] = value
+        fresh_modules()
+        import completion
+        import decision as edr
+        gate = self.passed(session="verifier-session")
+        args = argparse.Namespace(project="demo", task="t", risk="ATOMIC", scope=["app.py"], suite="check",
+                                  actor="eos.test", approve=True, workspace=self.workspace)
+        self.assertEqual(edr.cmd_open(args), 0)
+        decision_id = edr.latest_decisions(self.workspace, "demo")[0]["id"]
+        record = edr.load(self.workspace, "demo", decision_id)
+        record["change"] = {"files": ["app.py"], "diff_sha256": ""}
+        edr.save(self.workspace, record)
+        edr.transition(self.workspace, record, "IMPLEMENTED", "implementer")
+        self.assertEqual(edr.cmd_verify(argparse.Namespace(project="demo", id=decision_id, gate=gate, max_age_min=None,
+                                                           actor="v", workspace=self.workspace, session="")), 0)
+        record = edr.load(self.workspace, "demo", decision_id)
+        self.assertEqual(record["gate"]["session"], "verifier-session")
+        edr.transition(self.workspace, record, "CLOSED", "verifier", "done")
+        result = completion.check(self.workspace, "demo", "t", "ATOMIC", decision_id, "owner-session")
+        gate_problems = [item for item in result["problems"] if item.startswith("gate:")]
+        self.assertEqual(gate_problems, [], gate_problems)
 
     def test_a_suite_that_rewrites_the_project_does_not_attest_it(self):
         self.approve()

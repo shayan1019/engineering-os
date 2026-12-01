@@ -900,6 +900,13 @@
     "reviewer",
     "verifier"
    ]
+  },
+  {
+   "id": "review5-rollback",
+   "task": "Why did the migration fail? Roll it back and restart the service.",
+   "must": [
+    "implementer"
+   ]
   }
  ],
  "fixture_skills": [

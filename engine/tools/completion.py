@@ -75,7 +75,10 @@ def check(workspace: str, project: str, task: str, risk: str = "STANDARD",
         import quality_gate as qg  # noqa: PLC0415
         previous, qg.WORKSPACE = qg.WORKSPACE, os.path.abspath(workspace)
         try:
-            current = qg.verify_artifact(gate_path, project, None, session)
+            # `--session` here names the session whose tool evidence is read. The gate may have
+            # been run by another role (a verifier); it is held to the session the decision
+            # recorded when it verified it, below.
+            current = qg.verify_artifact(gate_path, project, None, "")
         finally:
             qg.WORKSPACE = previous
         problems.extend(f"gate: {item}" for item in current["problems"])

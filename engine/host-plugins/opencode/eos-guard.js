@@ -1700,8 +1700,13 @@ const STRICTNESS = { allow: 0, ask: 1, deny: 2 }
  * permission rules, prompts and denials stay in force whatever EOS thinks of a command.
  */
 function restrict(input, effect) {
-  const current = STRICTNESS[String(input.effect || "allow")] ?? 0
-  if ((STRICTNESS[effect] ?? 0) > current) input.effect = effect
+  const label = String(input.effect || "allow")
+  // A value this code does not know cannot be compared; only a denial may replace it.
+  if (!(label in STRICTNESS)) {
+    if (effect === "deny") input.effect = effect
+    return
+  }
+  if (STRICTNESS[effect] > STRICTNESS[label]) input.effect = effect
 }
 
 export function permissionDecision(input, workspace = "") {
