@@ -166,3 +166,23 @@ test("a comment never hides the line it ends, and a hidden part covers no approv
   assert.notEqual(verdict.effect, "allow")
   assert.deepEqual(verdict.targets, [])
 })
+
+// Security audit round 7.
+test("sed options after a file, and in-place scripts, are read like any other", async () => {
+  const { guardedShell } = await import("./eos-guard.js")
+  for (const command of ["sed -n p a.txt -f s.sed", "sed -n p a.txt -e '1w x'", "sed -n p a.txt --expression='1w x'",
+    "sed -i '1e id' a.txt", "sed -i '1w out.txt' a.txt", "sed -i.bak -e 'w out' a.txt", "sed -s -n p a -f b"]) {
+    assert.notEqual(effect(command), "allow", command)
+    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "ask", command)
+  }
+  assert.equal(effect("sed -n -e 1p -e 2p a.txt"), "allow")
+})
+
+test("a comment after a separator hides what follows just the same", () => {
+  for (const command of ["echo x > f.txt;# it's\nrm y\n;# can't", "echo ok&# it's\nrm y\n&# can't", "(# it's\nrm y\n# can't"]) {
+    const verdict = classifyShell(command, ws)
+    assert.notEqual(verdict.effect, "allow", command)
+    assert.deepEqual(verdict.targets, [], command)
+  }
+  assert.equal(effect("echo a#b"), "allow")
+})

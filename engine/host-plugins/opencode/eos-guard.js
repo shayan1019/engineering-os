@@ -809,7 +809,7 @@ function ambiguousQuoting(text) {
       if (ch === '"') quote = ""
       continue
     }
-    if (ch === "#" && (index === 0 || /\s/.test(source[index - 1]))) return true
+    if (ch === "#" && (index === 0 || /[\s;&|({<>]/.test(source[index - 1]))) return true
     if (ch === '"' || ch === "'") quote = ch
   }
   return quote !== ""
@@ -820,18 +820,24 @@ function ambiguousQuoting(text) {
  * letter (w, e, r ...) can write a file or run a program, so anything outside
  * these two shapes is not read-only.
  */
-function sedReadOnly(args) {
+function sedReadOnly(args, allowInPlace = false) {
   const values = args.map(bare)
   const scripts = []
+  const rest = []
+  let expressions = false
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index]
     if (/^-(n|E|r|s|u|z)+$/.test(value) || /^--(quiet|silent|regexp-extended)$/.test(value)) continue
-    if (value === "-e" || value === "--expression") { scripts.push(values[index + 1] || "\0"); index += 1; continue }
-    if (value.startsWith("-")) return false
-    if (!scripts.length) { scripts.push(value); scripts.explicit = false }
-    else break
+    if (allowInPlace && /^(-i[^\s=]*|--in-place(=.*)?)$/.test(value)) continue
+    if (value === "-e") { expressions = true; scripts.push(values[index + 1] || "\0"); index += 1; continue }
+    // Anything else that starts with a dash (--expression, -f, -s ...) can name a script or a file
+    // the check does not see, wherever on the line it appears.
+    if (value.startsWith("-") && value !== "-") return false
+    rest.push(value)
   }
-  const strict = /^(\d+|\$|\/[^/\\;{}]*\/)?(,(\d+|\$|\/[^/\\;{}]*\/))?(p|s([/|#,])[^\\/|#,;{}]*\5[^\\/|#,;{}]*\5[gpiI0-9]*)$/
+  // With -e, every other word is a file; without it, the first is the script.
+  if (!expressions && rest.length) scripts.push(rest.shift())
+  const strict = /^(\d+|\$|\/[^/\;{}]*\/)?(,(\d+|\$|\/[^/\;{}]*\/))?(p|s([/|#,])[^\/|#,;{}]*\5[^\/|#,;{}]*\5[gpiI0-9]*)$/
   return scripts.length > 0 && scripts.every((script) => strict.test(script.trim()))
 }
 
@@ -1527,7 +1533,7 @@ function analyzeSegment(segment, workspace) {
   if (["pytest", "py.test"].includes(head)) return shellVerdict("allow", "test command")
   if (head === "sed") {
     const inPlace = args.some((value) => /^(-i|--in-place)/i.test(unquote(value)))
-    if (!inPlace && !sedReadOnly(args)) {
+    if (!sedReadOnly(args, true)) {
       return shellVerdict("ask", "this sed script is not a plain print or substitution")
     }
     if (inPlace) {
@@ -1639,11 +1645,11 @@ export function guardedShell(command, workspace = "", eosHome = "") {
     const head = verbName(unquote(words[0]))
     const redirects = findRedirections(inner)
     const values = words.slice(1).map(bare)
-    if (head === "sed" && !values.some((value) => /^(-i|--in-place)/.test(value)) && !sedReadOnly(words.slice(1))) {
+    if (head === "sed" && !sedReadOnly(words.slice(1), true)) {
       return { effect: "ask", reason: "this sed script is not a plain print or substitution" }
     }
     const mutating = values.some((value) => /^(-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-i|--in-place|-o|--o|-f$|--file)/.test(value))
-      || (head === "sed" && !sedReadOnly(words.slice(1)))
+      || (head === "sed" && !sedReadOnly(words.slice(1), true))
     if (!(readLike.has(head) && !mutating && !redirects.length) && mirrorCommand(workspace, words, redirects)?.effect === "deny") return hit
     const destructive = DESTRUCTIVE_VERBS.has(head) || (head === "find" && values.includes("-delete"))
     const written = [...redirects]
