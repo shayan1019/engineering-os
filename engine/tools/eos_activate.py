@@ -105,6 +105,7 @@ def skills_for(task: str, project: str, limit: int) -> list:
             "path": entry.get("path"),
             "trust": entry.get("trust"),
             "score": entry.get("score"),
+            "reason": "skill-index-ranking",
         })
     return out
 

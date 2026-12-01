@@ -517,7 +517,8 @@ def typed_event(value: dict, issues: Counter) -> dict | None:
             return None
         result["content_sha256"] = content
     reason = value.get("reason")
-    if kind == "skill.selected" and reason in ("routing-map", "explicit-request", "project-preference", "shared-methodology"):
+    if kind == "skill.selected" and reason in ("routing-map", "explicit-request", "project-preference",
+                                               "shared-methodology", "skill-index-ranking"):
         result["reason"] = reason
     severity = value.get("severity")
     if isinstance(severity, str) and severity.upper() in {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
