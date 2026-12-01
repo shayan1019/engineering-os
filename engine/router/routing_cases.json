@@ -857,6 +857,49 @@
    "must_not": [
     "implementer"
    ]
+  },
+  {
+   "id": "review4-release-notes",
+   "task": "Review the release notes",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-sync-job",
+   "task": "Audit the sync job",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-build-deploy",
+   "task": "What is the difference between build and deploy?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-publish-archive",
+   "task": "Where do we publish and archive reports?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-before-delete",
+   "task": "Check whether backups exist before deleting the old ones",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
   }
  ],
  "fixture_skills": [

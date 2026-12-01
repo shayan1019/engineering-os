@@ -470,6 +470,9 @@ def is_strict(workspace: str, project: str) -> bool:
     the full review tiers. `"risk": "normal"` opts out. An unreadable registry is
     strict."""
     import project_map as pm  # noqa: PLC0415
+    # A repository's own project list cannot relax review tiers until approved.
+    if trust.registry_file(workspace, "PROJECT_PROFILES.json")[0] == "unapproved":
+        return True
     try:
         profile = pm.project_root(project, workspace)[1]
     except SystemExit:

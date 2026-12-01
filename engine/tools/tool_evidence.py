@@ -104,6 +104,9 @@ def collect(workspace: str, session: str | None = None) -> dict:
             result["denied"].append({"action": action, "resource": resource,
                                      "reason": event.get("reason")})
             continue
+        # Claude Code and Codex hooks record NO_OBJECTION: the same pre-execution fact as ALLOW.
+        if verdict == "NO_OBJECTION":
+            verdict = "ALLOW"
         if verdict in ("ALLOW", "AFTER"):
             result["allowed"].append({"action": action, "resource": resource, "verdict": verdict})
         if action == "write" and verdict == "ALLOW":

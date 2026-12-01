@@ -53,6 +53,9 @@ SCHEMA = 1
 DEFAULT_TIMEOUT = 300
 LOG_TAIL = 20000
 MAX_BOUND_FILES = 20000
+# Written by tools and hosts while work goes on; a suite adds its own through
+# `bind_exclude` in the approved GATES.json.
+DEFAULT_EXCLUDE = (".pytest_cache/*", ".mypy_cache/*", ".ruff_cache/*", ".coverage", ".claude/settings.local.json")
 UNBOUND_DIRS = {".git", "__pycache__", "node_modules", "target", ".venv", ".venv-win", "venv"}
 SESSION_VARIABLES = ("EOS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID")
 
@@ -119,13 +122,17 @@ def _under(path: str, parent: str) -> bool:
 
 
 def _candidate_files(root: str):
+    git = ep.program("git", (root,))
     try:
-        listed = subprocess.run(["git", "-C", root, "ls-files", "-z", "-co", "--exclude-standard", "--", "."],
-                                capture_output=True, timeout=120)
+        listed = subprocess.run([git, "-C", root, "ls-files", "-z", "-co", "--exclude-standard", "--", "."],
+                                capture_output=True, timeout=120, cwd=ep.TOOLS_DIR) if git else None
     except (OSError, subprocess.TimeoutExpired):
         listed = None
     names = ([n for n in listed.stdout.decode("utf-8", "surrogateescape").split("\0") if n]
-             if listed is not None and listed.returncode == 0 else ["./"])
+             if listed is not None and listed.returncode == 0 else [])
+    # No list at all means git is missing, or the folder is ignored by a parent
+    # repository. Either way nothing would be bound, so look at the folder itself.
+    names = names or ["./"]
     for name in names:
         path = os.path.join(root, name)
         if not name.endswith("/"):
@@ -138,7 +145,13 @@ def _candidate_files(root: str):
                 yield os.path.join(current, item)
 
 
-def snapshot_tree(root: str):
+def _excluded(name: str, patterns) -> bool:
+    import fnmatch  # noqa: PLC0415
+    return any(fnmatch.fnmatch(name, pattern) or ("/" not in pattern and fnmatch.fnmatch(os.path.basename(name), pattern))
+               for pattern in patterns)
+
+
+def snapshot_tree(root: str, exclude=DEFAULT_EXCLUDE):
     """{relative path: sha256} of the files a gate attests, or None when there
     are too many to bind. EOS's own records are not part of the project."""
     found = {}
@@ -151,6 +164,8 @@ def snapshot_tree(root: str):
         if not os.path.isfile(path):
             continue
         name = os.path.relpath(path, root).replace(os.sep, "/")
+        if _excluded(name, exclude):
+            continue
         try:
             found[name] = sha256_file(path)
         except OSError:
@@ -160,11 +175,14 @@ def snapshot_tree(root: str):
     return found
 
 
-def tree_digest(snapshot) -> dict:
+def tree_digest(snapshot, exclude=DEFAULT_EXCLUDE) -> dict:
     if snapshot is None:
         return {"sha256": "", "files": 0, "problem": f"more than {MAX_BOUND_FILES} files"}
+    if not snapshot:
+        return {"sha256": "", "files": 0, "problem": "no project files were found to bind"}
     feed = "".join(f"{name}:{snapshot[name]}\n" for name in sorted(snapshot))
-    return {"sha256": sha256_bytes(feed.encode("utf-8", "surrogateescape")), "files": len(snapshot)}
+    return {"sha256": sha256_bytes(feed.encode("utf-8", "surrogateescape")), "files": len(snapshot),
+            "exclude": list(exclude)}
 
 
 def host_session(explicit: str = "") -> dict:
@@ -214,13 +232,13 @@ def signature(artifact: dict) -> str:
     return hmac.new(gate_key(), data, hashlib.sha256).hexdigest()
 
 
-def seal(artifact: dict, snapshot, session: str = "") -> dict:
+def seal(artifact: dict, snapshot, session: str = "", exclude=DEFAULT_EXCLUDE) -> dict:
     """Bind a record to this workspace, session, objective and tree, and sign it."""
     artifact["binding"] = {
         "workspace": trust.key(WORKSPACE),
         "session": host_session(session),
         "objective": objective_identity(artifact.get("project") or ""),
-        "tree": tree_digest(snapshot),
+        "tree": tree_digest(snapshot, exclude),
     }
     artifact["mac"] = signature(artifact)
     return artifact
@@ -231,7 +249,8 @@ def binding_problems(artifact: dict, session: str = "", current: bool = True) ->
     a historical record (a past promotion) keeps only its origin."""
     binding = artifact.get("binding")
     if not isinstance(binding, dict) or not artifact.get("mac"):
-        return ["artifact is unsigned or unbound; run the gate again with this EOS"]
+        # A record from before signing still describes what it described.
+        return [] if not current else ["artifact is unsigned or unbound; run the gate again with this EOS"]
     try:
         if not hmac.compare_digest(str(artifact["mac"]), signature(artifact)):
             return ["artifact signature does not match: it was edited or produced elsewhere"]
@@ -252,7 +271,7 @@ def binding_problems(artifact: dict, session: str = "", current: bool = True) ->
             problems.append("project files are not bound: " + str(tree.get("problem", "no digest")))
         elif not os.path.isdir(root):
             problems.append("gated project folder is missing")
-        elif tree_digest(snapshot_tree(root))["sha256"] != tree["sha256"]:
+        elif tree_digest(snapshot_tree(root, tuple(tree.get("exclude") or DEFAULT_EXCLUDE)))["sha256"] != tree["sha256"]:
             problems.append("project files changed since the gate ran")
         if artifact.get("changed_during_run"):
             problems.append("project files changed while the gate ran: "
@@ -385,7 +404,8 @@ def cmd_run(args) -> int:
         print(f"BLOCKED: {why}")
         return 2
     env = build_env(suite.get("env"))
-    before = snapshot_tree(project["root"])
+    exclude = tuple(DEFAULT_EXCLUDE) + tuple(str(item) for item in (suite.get("bind_exclude") or []))
+    before = snapshot_tree(project["root"], exclude)
     results = []
     for step in suite.get("commands") or []:
         name = step.get("name") or " ".join(step.get("cmd") or [])
@@ -414,7 +434,7 @@ def cmd_run(args) -> int:
         if not hard:
             verdict = "BLOCKED"
 
-    after = snapshot_tree(project["root"])
+    after = snapshot_tree(project["root"], exclude)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = os.path.join(EVIDENCE, args.project)
     os.makedirs(out_dir, exist_ok=True)
@@ -456,7 +476,7 @@ def cmd_run(args) -> int:
     artifact["changed_during_run"] = sorted(
         name for name, digest in (before or {}).items() if (after or {}).get(name) != digest)[:50]
     try:
-        seal(artifact, after, getattr(args, "session", "") or "")
+        seal(artifact, after, getattr(args, "session", "") or "", exclude)
     except GateError as exc:
         print(f"BLOCKED: {exc}")
         return 2

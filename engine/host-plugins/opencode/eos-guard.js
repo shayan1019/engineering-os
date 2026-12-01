@@ -287,7 +287,7 @@ function locateEngine(workspace) {
     }
     return { ...activeEngine(home), ...(notice && { notice }) }
   } catch (error) {
-    return { engine: "", python: "", source: "", version: "", problem: error.message }
+    return { engine: "", python: "", source: "", version: "", problem: [notice, error.message].filter(Boolean).join("; ") }
   }
 }
 // ENGINE-RESOLVER END
@@ -793,11 +793,18 @@ function splitShell(text) {
   const parts = []
   let current = ""
   let quote = ""
+  // A trailing backslash continues the line; any other newline ends a command.
+  text = String(text).replace(/\s\\\r?\n/g, " ")
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index]
     if (quote) {
       current += ch
       if (ch === quote && text[index - 1] !== "\\") quote = ""
+      continue
+    }
+    if (ch === "\n" || ch === "\r") {
+      parts.push(current)
+      current = ""
       continue
     }
     if (ch === '"' || ch === "'") {
@@ -880,11 +887,11 @@ function findRedirections(text) {
       if (ch === quote && source[index - 1] !== "\\") quote = ""
       continue
     }
+    if (ch === "\\" && /["']/.test(source[index + 1] || "")) { index += 1; continue }
     if (ch === '"' || ch === "'") { quote = ch; continue }
-    if (ch !== ">" || source[index - 1] === "=" || source[index - 1] === "<") continue
+    if (ch !== ">") continue
     let at = index + 1
     if (source[at] === ">" || source[at] === "|") at += 1
-    if (source[at] === "=") continue
     if (source[at] === "&") {
       // `2>&1` duplicates a descriptor; `>& file` writes a file.
       if (/^&[0-9-]/.test(source.slice(at))) { index = at; continue }
@@ -1046,8 +1053,13 @@ function targetsForVerb(verb, args) {
     // With a named path, a leftover positional is content, not another target.
     return option ? [option] : all.slice(0, 1)
   }
-  if (["copy-item", "copy", "cp"].includes(verb)) {
-    return all.length > 1 ? all.slice(-1) : all
+  if (["copy-item", "copy", "cp", "move-item", "move", "mv"].includes(verb)) {
+    const moving = ["move-item", "move", "mv"].includes(verb)
+    const named = optionValue(values, ["-destination", "-t", "--target-directory"])
+    // A move changes its sources too; a copy changes only where it puts things.
+    if (named) return moving ? [...all.filter((value) => value !== named), named] : [named]
+    if (values.some((value) => /^-(destination|t|-target-directory)$/i.test(value))) return []
+    return moving ? all : all.length > 1 ? all.slice(-1) : all
   }
   if (["chmod", "chown", "cacls", "attrib"].includes(verb)) {
     return all.filter((value) => !/^([0-7]{3,4}|[ugoa]*[+=-][rwxst]+|[+-][rash]|[\w.-]+:[\w.-]*)$/i.test(value))
@@ -1175,7 +1187,7 @@ function gitVerdict(args, workspace) {
 
 /** A "read-only" command with a flag that deletes, writes or runs something. */
 function unsafeRead(head, args, text, workspace) {
-  const values = args.map(unquote)
+  const values = args.map(bare)
   const has = (pattern) => values.some((value) => pattern.test(value))
   const ask = (reason) => shellVerdict("ask", reason)
   if (head === "find" && has(/^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/i)) {
@@ -1185,6 +1197,9 @@ function unsafeRead(head, args, text, workspace) {
   if (head === "uniq" && positionals(values).length > 1) return ask("uniq with an output file writes it")
   if (head === "rg" && has(/^--pre(=|$)/)) return ask("rg --pre runs a program")
   if (head === "date" && has(/^(-s|--set)/)) return ask("changes the system clock")
+  if (head === "foreach-object" && !String(text).includes("{")) {
+    return ask("ForEach-Object without a script block can call a method by name")
+  }
   if (head === "file" && has(/^(-C|--compile)$/)) return ask("file -C writes a database")
   const bareText = operatorText(text)
   // PowerShell runs what is in parentheses and blocks; only plain filter
@@ -1392,7 +1407,7 @@ function analyzeSegment(segment, workspace) {
     }
   }
   // Before any allow-list: these options turn a read-only git into a writer.
-  if (head === "git" && args.map(unquote).some((value) => /^(--output|--ext-diff|--exec)/i.test(value) || value === "-c")) {
+  if (head === "git" && args.map(bare).some((value) => /^(--output|--ext-diff|--exec)/i.test(value) || value === "-c")) {
     return protectedPath(args.join(" ")) ? shellVerdict("deny", "protected EOS path in a git command")
       : shellVerdict("ask", "this git option writes a file or runs a program")
   }
@@ -1514,7 +1529,8 @@ export function classifyShell(command, workspace = "") {
   }
   const parts = splitShell(text)
   if (!parts.length) return shellVerdict("deny", "empty shell command")
-  let effect = "allow"
+  // The lines of a here-document are data to the shell and commands to this check.
+  let effect = /(^|[^<])<<(?!<)/.test(operatorText(text)) ? "ask" : "allow"
   const reasons = []
   const targets = []
   let inspectable = true
@@ -1532,7 +1548,8 @@ export function classifyShell(command, workspace = "") {
     reasons.push(verdict.reason)
     targets.push(...(verdict.targets || []))
   }
-  return shellVerdict(effect, reasons.join("; "), inspectable ? targets : [])
+  if (effect === "ask" && !reasons.length) inspectable = false
+  return shellVerdict(effect, reasons.join("; "), inspectable && /(^|[^<])<<(?!<)/.test(operatorText(text)) === false ? targets : [])
 }
 
 /**
@@ -1552,28 +1569,43 @@ export function guardedShell(command, workspace = "", eosHome = "") {
     const root = realTarget(state, ".")
     return full === root || full.startsWith(root + "/")
   }
+  // Files that carry authority over the guard itself: changing one is a person's call.
+  const authority = (target) => /(^|\/)(\.claude\/settings(\.local)?\.json|\.codex\/(hooks\.json|config\.toml)|\.agents\/registry\/(gates|project_profiles)\.json)$/i
+    .test(realTarget(workspace || process.cwd(), expand(target)))
   const hit = { effect: "deny", reason: "this command writes EOS state or the managed engine mirror" }
+  const question = { effect: "ask", reason: "this command changes a file that decides what EOS or the host guard allows" }
+  // Commands that only read or search: the mirror may be named, not written.
+  const readLike = new Set(["find", "diff", "cmp", "sed", "awk", "less", "more", "stat", "file", "wc", "head", "tail", "cat", "type"])
+  let asks = false
   for (const part of splitShell(text)) {
     const inner = unwrapShell(part).text
     const words = splitTokens(inner)
     if (!words.length) continue
     const head = verbName(unquote(words[0]))
     const redirects = findRedirections(inner)
-    if (mirrorCommand(workspace, words, redirects)?.effect === "deny") return hit
-    const destructive = DESTRUCTIVE_VERBS.has(head)
+    const values = words.slice(1).map(bare)
+    const mutating = values.some((value) => /^(-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-i|--in-place|-o|--output)/.test(value))
+    if (!(readLike.has(head) && !mutating && !redirects.length) && mirrorCommand(workspace, words, redirects)?.effect === "deny") return hit
+    const destructive = DESTRUCTIVE_VERBS.has(head) || (head === "find" && values.includes("-delete"))
     const written = [...redirects]
     if (WRITE_VERBS.has(head)) written.push(...targetsForVerb(head, words.slice(1)))
-    if (head === "sed" && words.some((word) => /^(-i|--in-place)/.test(bare(word)))) {
+    if (head === "sed" && values.some((word) => /^(-i|--in-place)/.test(word))) {
       written.push(...positionals(words.slice(1)).slice(-1))
     }
-    if (written.filter(Boolean).some((target) => inState(target) || mirrorSurface(workspace, expand(target))
-        || (destructive && holdsMirror(workspace, expand(target))))) return hit
+    for (const target of written.filter(Boolean)) {
+      if (inState(target) || mirrorSurface(workspace, expand(target))
+          || (destructive && holdsMirror(workspace, expand(target)))) return hit
+      if (authority(target)) asks = true
+    }
   }
-  if (/(^|[\s;&|\\/"'])eos(\.exe)?["']?\s+(trust\s+(approve|revoke)|rollback|uninstall|update|repair|recover)\b/i.test(text)) {
+  if (asks) return question
+  if (/(^|[\s;&|\\/"'])eos(\.exe)?["']?\s+(trust\s+(approve|revoke)|install|rollback|uninstall|update|repair|recover)\b/i.test(text)) {
     return { effect: "ask", reason: "changes the installed EOS product or what it trusts" }
   }
   // Inline code and other opaque forms that name EOS state cannot be inspected.
-  if (/trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust/i.test(text)
+  // A commit message or a search pattern that merely mentions it is not that.
+  if (!/^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/.test(text)
+      && /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust/i.test(text)
       && classifyShell(text, workspace).effect !== "allow") {
     return { effect: "ask", reason: "this command names EOS state and cannot be fully inspected" }
   }
@@ -2024,15 +2056,23 @@ async function install(ctx, options) {
         })
         return
       }
+      let strictest = null
       for (const other of requested.filter((item) => item && item !== path)) {
         const extra = await askWriteGate(engine, python, workspace, other, input.sessionID)
         if (extra.allow) continue
-        input.effect = extra.needs_decision ? "ask" : "deny"
-        input.message = `EOS BLOCKED: ${other}. ${(extra.reasons || []).join("; ").slice(0, MAX_REASON)
+        const effect = extra.needs_decision ? "ask" : "deny"
+        if (!strictest || effect === "deny") strictest = { other, extra, effect }
+      }
+      if (strictest) {
+        // The primary path may be the one that is refused outright.
+        const first = await askWriteGate(engine, python, workspace, path, input.sessionID)
+        const effect = !first.allow && !first.needs_decision ? "deny" : strictest.effect
+        input.effect = effect
+        input.message = `EOS BLOCKED: ${strictest.other}. ${(strictest.extra.reasons || []).join("; ").slice(0, MAX_REASON)
           || "this file of the patch has no approved record"}`
         record(workspace, input.sessionID, {
-          kind: "permission", action: "write", resource: other, engine,
-          verdict: input.effect.toUpperCase(), reason: extra.reasons || [],
+          kind: "permission", action: "write", resource: strictest.other, engine,
+          verdict: effect.toUpperCase(), reason: strictest.extra.reasons || [],
         })
         return
       }

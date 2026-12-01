@@ -93,6 +93,37 @@ class HostGuard(unittest.TestCase):
                  "*** End Patch")
         self.assertEqual(self.call("apply_patch", {"command": patch}, host="codex")[0], "deny")
 
+    def test_an_indented_or_unknown_patch_header_is_not_skipped(self):
+        self.mirror()
+        indented = "*** Begin Patch\n   *** Update File: .agents/tools/x.py\n@@\n*** End Patch"
+        self.assertEqual(self.call("apply_patch", {"command": indented}, host="codex")[0], "deny")
+        unknown = "*** Begin Patch\n*** Replace File: app.py\n*** End Patch"
+        self.assertEqual(self.call("apply_patch", {"command": unknown}, host="codex")[0], "deny")
+
+    def test_a_file_outside_the_session_folder_is_still_gated(self):
+        # The session started elsewhere; the file it writes belongs to a registered workspace.
+        decision, reason = self.call("Write", {"file_path": os.path.join(self.workspace, "new.py")},
+                                     cwd=self.outside)
+        self.assertEqual(decision, "ask", reason)
+
+    def test_project_level_hook_files_ask(self):
+        for name in (".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"):
+            self.assertEqual(self.call("Write", {"file_path": os.path.join(self.workspace, name)})[0], "ask", name)
+
+    def test_a_node_planted_in_the_repository_is_never_run(self):
+        planted = os.path.join(self.workspace, "node.exe")
+        with open(planted, "w") as handle:
+            handle.write("not a program")
+        sys.path.insert(0, TOOLS)
+        import _eos_paths as ep
+        previous = os.getcwd()
+        os.chdir(self.workspace)
+        try:
+            found = ep.program("node", (self.workspace,))
+        finally:
+            os.chdir(previous)
+        self.assertNotEqual(os.path.normcase(os.path.dirname(found)), os.path.normcase(self.workspace))
+
     def test_an_unreadable_patch_is_refused(self):
         self.assertEqual(self.call("apply_patch", {"command": "garbage"}, host="codex")[0], "deny")
 
@@ -117,6 +148,10 @@ class HostGuard(unittest.TestCase):
         for command in ("python -c \"print(1)\"", "git commit -m x", "npm install", "echo x > notes.txt",
                         "cat .agents/tools/decision.py", "ls"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        for command in ("find .agents/tools -name '*.py'", "diff .agents/tools/a.py b.py", "sed -n 1,5p .agents/tools/a.py"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        self.assertEqual(self.call("Bash", {"command": "echo ok\nrm .agents/.eos-install.json"})[0], "deny")
+        self.assertEqual(self.call("Bash", {"command": "echo x > .claude/settings.json"})[0], "ask")
         self.assertEqual(self.call("Bash", {"command": "eos rollback"})[0], "ask")
         self.assertEqual(self.call("Bash", {"command": "eos trust approve --dev-engine"})[0], "ask")
         self.assertEqual(self.call("Bash", {"command": "eos rollback"}, host="codex")[0], "deny")

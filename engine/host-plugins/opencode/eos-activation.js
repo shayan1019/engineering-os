@@ -199,7 +199,7 @@ function locateEngine(workspace) {
     }
     return { ...activeEngine(home), ...(notice && { notice }) }
   } catch (error) {
-    return { engine: "", python: "", source: "", version: "", problem: error.message }
+    return { engine: "", python: "", source: "", version: "", problem: [notice, error.message].filter(Boolean).join("; ") }
   }
 }
 // ENGINE-RESOLVER END

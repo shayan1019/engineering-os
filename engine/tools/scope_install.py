@@ -449,7 +449,8 @@ def cmd_uninstall(args) -> int:
                 if present:
                     removed.append(target)
     scope = scope_file(mode, base)
-    if removed and os.path.isfile(scope):
+    # The scope describes the OpenCode guard; another host's removal leaves it.
+    if removed and "opencode" in (args.host or ["opencode"]) and os.path.isfile(scope):
         if args.apply:
             os.makedirs(saved, exist_ok=True)
             shutil.copyfile(scope, os.path.join(saved, "scope.json"))

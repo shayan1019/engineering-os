@@ -74,3 +74,48 @@ test("removing the guard or a branch is never unprompted", () => {
     assert.notEqual(effect(command), "allow", command)
   }
 })
+
+// Security audit round 4.
+test("a newline ends a command; a here-document is not read as a safe command", () => {
+  assert.notEqual(effect("echo ok\nrm -rf x"), "allow")
+  assert.notEqual(effect("echo ok\r\nrm a.txt b*"), "allow")
+  assert.notEqual(effect("cat <<EOF\nhello\nEOF"), "allow")
+  assert.equal(effect("echo a \\\nb"), "allow")
+})
+
+test("redirections hidden by quoting, escapes or adjacent symbols are still redirections", () => {
+  for (const command of ["echo a=>file.txt", "echo x <>file.txt", 'echo \\" > file.txt', "echo x > 'a b.txt'"]) {
+    assert.notEqual(effect(command), "allow", command)
+  }
+})
+
+test("spliced quotes and bare member names do not make a writer a reader", () => {
+  for (const command of ['git log --out""put=a.txt', 'find . -del""ete', "Get-ChildItem | ForEach-Object Delete"]) {
+    assert.notEqual(effect(command), "allow", command)
+  }
+  assert.deepEqual(classifyShell("Copy-Item -Destination other.txt -Path app.py", ws).targets, ["other.txt"])
+  assert.deepEqual(classifyShell("cp -t dest app.py", ws).targets, ["dest"])
+})
+
+test("the host hook objects to authority files and product changes, and lets reads through", async () => {
+  const { guardedShell } = await import("./eos-guard.js")
+  const verdict = (command) => guardedShell(command, ws, "C:/nowhere/.eos").effect
+  assert.equal(verdict("echo x > .claude/settings.json"), "ask")
+  assert.equal(verdict("echo x > .codex/hooks.json"), "ask")
+  assert.equal(verdict("echo x > .agents/registry/GATES.json"), "ask")
+  assert.equal(verdict("eos install --source evil --version 9.9.9"), "ask")
+  assert.equal(verdict('git commit -m "fix gate.key handling"'), "")
+  assert.equal(verdict("echo ok\necho x > .claude/settings.local.json"), "ask")
+  assert.equal(verdict("find . -name x\nls"), "")
+})
+
+test("moving a file out of the mirror is a write to the mirror", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const root = mkdtempSync(join(tmpdir(), "eos-mv-"))
+  mkdirSync(join(root, ".agents", "tools"), { recursive: true })
+  writeFileSync(join(root, ".agents", ".eos-install.json"), "{}")
+  assert.equal(classifyShell("mv .agents/tools/a.py elsewhere.py", root).effect, "deny")
+  assert.equal(classifyShell("Move-Item -Path .agents/tools/a.py -Destination x.py", root).effect, "deny")
+})

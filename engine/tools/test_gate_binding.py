@@ -127,6 +127,42 @@ class GateBinding(unittest.TestCase):
         self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
         self.assertIn("open objective", self.verify(artifact).stdout)
 
+    def test_an_ignored_project_folder_is_still_bound(self):
+        parent = os.path.join(self.temp, "hub")
+        child = os.path.join(parent, "proj")
+        os.makedirs(child)
+        subprocess.run(["git", "init", "-q", parent], check=True, capture_output=True)
+        with open(os.path.join(parent, ".gitignore"), "w") as handle:
+            handle.write("proj/\n")
+        with open(os.path.join(child, "a.py"), "w") as handle:
+            handle.write("1\n")
+        value = {"projects": {"demo": {"path": "../hub/proj", "suites": {
+            "check": {"commands": [{"name": "c", "cmd": ["python", "-c", "pass"]}]}}}}}
+        with open(os.path.join(self.workspace, ".agents", "registry", "GATES.json"), "w") as handle:
+            json.dump(value, handle)
+        artifact = self.passed()
+        with open(artifact) as handle:
+            self.assertGreater(json.load(handle)["binding"]["tree"]["files"], 0)
+        with open(os.path.join(child, "a.py"), "w") as handle:
+            handle.write("2\n")
+        self.assertIn("changed since the gate ran", self.verify(artifact).stdout)
+
+    def test_a_suite_may_declare_files_that_change_while_it_runs(self):
+        value = {"projects": {"demo": {"path": ".", "suites": {"check": {
+            "bind_exclude": ["out.log"],
+            "commands": [{"name": "c", "cmd": ["python", "-c", "open('out.log','a').write('x')"]}]}}}}}
+        with open(os.path.join(self.workspace, ".agents", "registry", "GATES.json"), "w") as handle:
+            json.dump(value, handle)
+        artifact = self.passed()
+        self.assertEqual(self.verify(artifact).returncode, 0, self.verify(artifact).stdout)
+
+    def test_a_record_from_before_signing_still_verifies_as_history(self):
+        sys.path.insert(0, TOOLS)
+        import quality_gate as qg
+        result = qg.binding_problems({"schema": 1, "kind": "quality_gate"}, "", current=False)
+        self.assertEqual(result, [])
+        self.assertTrue(qg.binding_problems({"schema": 1, "kind": "quality_gate"}, "", current=True))
+
     def test_a_suite_that_rewrites_the_project_does_not_attest_it(self):
         self.approve()
         self.tool("quality_gate.py", "run", "--project", "demo", "--suite", "rewrites")

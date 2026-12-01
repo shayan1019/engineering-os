@@ -24,7 +24,7 @@ EVENTS = {
 
 
 GUARDED_TOOLS = {"claude": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
-                 "codex": "Bash|apply_patch|Edit|Write"}
+                 "codex": "Bash|apply_patch|Edit|Write|shell|exec_command|local_shell"}
 
 
 def quote(value, shell):
@@ -50,6 +50,9 @@ def config(host, shell):
                                                   "command": command("eos_host_hooks.py", "prompt", host)})
     # The write guard: synchronous, and only for tools that can change files.
     guard = {"type": "command", "timeout": 120, "command": command("host_guard.py", host)}
+    if shell == "powershell":
+        # `& program` leaves exit code 2 in $LASTEXITCODE; the host sees 1 unless it is passed on.
+        guard["command"] += "; exit $LASTEXITCODE"
     if host == "claude":
         # Without this Claude Code runs the call when the hook fails or times out.
         guard["onFailure"] = "block"

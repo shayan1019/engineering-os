@@ -327,7 +327,11 @@ def render(ctx: dict) -> str:
         if ctx["gate"].get("status") == "NOT_CONFIGURED":
             lines.append(f"gate: {ctx['gate']['suite']} is NOT_CONFIGURED - report BLOCKED, never PASS")
         else:
-            lines.append(f"gate for this project: eos gate run --project {ctx['project']} --suite {ctx['gate']['suite']}")
+            if ctx["gate"].get("suite"):
+                lines.append(f"gate for this project: eos gate run --project {ctx['project']} "
+                             f"--suite {ctx['gate']['suite']} --session <your session id>")
+            else:
+                lines.append(f"gate: {ctx['gate'].get('description') or 'no suite available'}")
     lines.append("scope input: every approved path must be workspace-relative; "
                  "pass multiple paths as repeated --scope arguments or a JSON scope array, "
                  "never as a comma-joined string")

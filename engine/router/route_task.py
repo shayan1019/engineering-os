@@ -422,14 +422,22 @@ _DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|acco
          r"klas[oö]r")
 
 
+# A verb that is also a noun is a noun after a determiner: "the release notes", "this sync job".
+_NOUNISH = re.compile(r"\b(the|a|an|this|that|these|those|our|your|my|its|their)\s+(\w+\s+)?"
+                      r"(release|sync|build|deploy|publish|archive|bump|clean|ship|move|merge|reset|change|update|patch|"
+                      r"design|clear|log|rotation|migration)\w*\b")
+
+
 def _clauses(text):
-    parts = [part.strip() for part in re.split(r"(?<=[.;!?])\s+|,\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b|\bthen\b", text)
-             if part.strip()]
+    parts = [part.strip() for part in re.split(
+        r"(?<=[.;!?])\s+|,\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b|\bthen\b|\bbefore (?=\w+ing\b)|\bafter (?=\w+ing\b)",
+        text) if part.strip()]
     clauses = []
     for part in parts:
-        # "check X and delete Y" is a question and an order. A how-question keeps
-        # its verbs together: "how do I add and remove users?" asks only.
-        if re.match(r"\s*(please\s+)?(how (do|can|to|does|should)|what happens)\b", part):
+        # "check X and delete Y" is a question and an order. A question keeps its
+        # verbs together: "how do I add and remove users?" asks only.
+        if re.match(r"\s*(please\s+)?(how (do|can|to|does|should)|what happens)\b", part) or (
+                re.match(r"\s*(what|where|which|who|when|why)\b", part) and part.rstrip().endswith("?")):
             clauses.append(part)
         else:
             clauses.extend(piece.strip() for piece in re.split(r"\band\b|\bve\b", part) if piece.strip())
@@ -450,7 +458,7 @@ def _intent(text):
                 break
             body, polite = body[found.end():], True
         asking = bool(re.search(_ASKING, body))
-        verbs = _hit(re.sub(_NEGATION, " ", body), *_CHANGE)
+        verbs = _hit(_NOUNISH.sub(" ", re.sub(_NEGATION, " ", body)), *_CHANGE)
         if _hit(body, *_EXPLAINING) and (not asking or _hit(body, r"a[cç][iı]kla", r"\banlat", r"[oö]zetle")):
             informational = True
         elif verbs:

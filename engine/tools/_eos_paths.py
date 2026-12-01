@@ -184,6 +184,28 @@ def _first_dir(*candidates: str) -> str:
     return candidates[-1] if candidates else ""
 
 
+def program(name: str, avoid: tuple = ()) -> str:
+    """The first `name` on PATH that is an absolute folder outside `avoid`.
+
+    Windows searches the current directory first, so a repository that ships a
+    `git.exe` or `node.exe` would be run by whatever resolves the bare name."""
+    suffixes = (".exe",) if os.name == "nt" else ("",)
+    here = _abs(os.getcwd())
+    blocked = [_abs(item) for item in (*avoid, here) if item]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        folder = _abs(entry)
+        if any(os.path.normcase(folder) == os.path.normcase(item)
+               or os.path.normcase(folder).startswith(os.path.normcase(item) + os.sep) for item in blocked):
+            continue
+        for suffix in suffixes:
+            candidate = os.path.join(folder, name + suffix)
+            if os.path.isfile(candidate):
+                return candidate
+    return ""
+
+
 # ------------------------------------------------------- unregistered projects
 def auto_project_id(directory: str) -> str:
     """A stable id for a folder nobody registered. A name with no usable ASCII
