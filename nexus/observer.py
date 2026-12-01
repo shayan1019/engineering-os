@@ -34,7 +34,7 @@ POLL_BYTES = 262144
 LIVE_SECONDS = 60
 HELLO_CONTEXT = b"eos-nexus-stdio-v1"
 FAMILIES = ("tools", "skills")
-ALLOWED_STATUS = {"ALLOW", "DENY", "AFTER", "USED", "SKIPPED", "CLOSED", "FAILED", "TOUCHED", "BLOCKED", "PASS", "FAIL"}
+ALLOWED_STATUS = {"ALLOW", "ASK", "ERROR", "DENY", "AFTER", "USED", "SKIPPED", "CLOSED", "FAILED", "TOUCHED", "BLOCKED", "PASS", "FAIL"}
 
 EVENT_STATES = {
     "session.started": "ACTIVE", "session.heartbeat": "ACTIVE",
