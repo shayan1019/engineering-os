@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -178,7 +179,6 @@ class GateBinding(unittest.TestCase):
             os.environ[key] = value
         fresh_modules()
         import decision as edr
-        first = self.passed(session="s1")
         args = argparse.Namespace(project="demo", task="t", risk="ATOMIC", scope=["app.py"], suite="check",
                                   actor="eos.test", approve=True, workspace=self.workspace)
         self.assertEqual(edr.cmd_open(args), 0)
@@ -187,6 +187,8 @@ class GateBinding(unittest.TestCase):
         record["change"] = {"files": ["app.py"], "diff_sha256": ""}
         edr.save(self.workspace, record)
         self.assertEqual(edr.transition(self.workspace, record, "IMPLEMENTED", "implementer"), 0)
+        time.sleep(1.1)  # a gate is evidence of a change only when it ran after it
+        first = self.passed(session="s1")
         wrong = argparse.Namespace(project="demo", id=decision_id, gate=first, max_age_min=None, actor="v",
                                    workspace=self.workspace, session="other")
         self.assertEqual(edr.cmd_verify(wrong), 1)
@@ -227,7 +229,6 @@ class GateBinding(unittest.TestCase):
         fresh_modules()
         import completion
         import decision as edr
-        gate = self.passed(session="verifier-session")
         args = argparse.Namespace(project="demo", task="t", risk="ATOMIC", scope=["app.py"], suite="check",
                                   actor="eos.test", approve=True, workspace=self.workspace)
         self.assertEqual(edr.cmd_open(args), 0)
@@ -236,6 +237,8 @@ class GateBinding(unittest.TestCase):
         record["change"] = {"files": ["app.py"], "diff_sha256": ""}
         edr.save(self.workspace, record)
         edr.transition(self.workspace, record, "IMPLEMENTED", "implementer")
+        time.sleep(1.1)
+        gate = self.passed(session="verifier-session")
         self.assertEqual(edr.cmd_verify(argparse.Namespace(project="demo", id=decision_id, gate=gate, max_age_min=None,
                                                            actor="v", workspace=self.workspace, session="")), 0)
         record = edr.load(self.workspace, "demo", decision_id)
