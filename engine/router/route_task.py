@@ -429,7 +429,7 @@ def _select_agents(task, domains, risk, kg, tech=None):
     performance = _hit(t, r"performan", r"latency", r"\bslow", r"\bfaster\b", r"profil", r"benchmark",
                        r"bellek", r"\bmemory (leak|usage)", r"h[iı]zland", r"yava[sş]")
     numeric = _hit(t, r"formul", r"formül", r"rounding", r"\bpnl\b", r"leverage", r"kald[iı]ra[cç]",
-                   r"\blot\b", r"position siz", r"hesaplama", r"\bmath", r"matematik", r"\bratio\b")
+                   r"\blot\b", r"position siz", r"hesaplama", r"\bmath(s|ematics|ematical)?\b", r"matematik", r"\bratio\b")
     structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign", r"across (the |several |multiple )",
                       r"several (modules|files|services)", r"multiple (modules|files|services)", r"every caller",
                       r"birden fazla", r"t[uü]m (mod[uü]l|dosya)")
