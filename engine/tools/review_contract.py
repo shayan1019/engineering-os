@@ -215,7 +215,8 @@ def _session_events(workspace: str, session: str) -> int:
                     continue
                 if event.get("kind") != "permission":
                     continue
-                if event.get("verdict") != "ALLOW":
+                # NO_OBJECTION is what the guards record when the host, not EOS, decides.
+                if event.get("verdict") not in ("ALLOW", "NO_OBJECTION"):
                     continue
                 if event.get("action") not in ("read", "shell", "grep", "glob", "list"):
                     continue
