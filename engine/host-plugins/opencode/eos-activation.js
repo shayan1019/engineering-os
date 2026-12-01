@@ -294,7 +294,7 @@ async function activateBlock(task, cwd, session) {
 function withDiscipline(block) {
   const envelope = /^<eos-discipline(?: [^>\r\n]*)?>\r?\n?[\s\S]*?<\/eos-discipline>\r?\n?/
   const original = block.match(envelope)?.[0]
-  let policy = original
+  let policy = original?.replace(/\r\n/g, "\n")
   const home = nexusHome()
   if (existsSync(join(home, "config.json"))) {
     policy = ""

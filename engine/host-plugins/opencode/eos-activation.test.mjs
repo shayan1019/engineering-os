@@ -259,7 +259,7 @@ async function main() {
     const body = "Private policy body for the component test."
     const policyHash = createHash("sha256").update(body).digest("hex")
     const policy = `<eos-discipline revision="2" sha256="${policyHash}">\n${body}\n</eos-discipline>`
-    const engine = fakeEngine(dir, `EOS_NEXUS_V1 ${JSON.stringify(metadata)}\n${policy}\n<eos-context>bounded</eos-context>`)
+    const engine = fakeEngine(dir, `EOS_NEXUS_V1 ${JSON.stringify(metadata)}\r\n${policy.replace(/\n/g, "\r\n")}\r\n<eos-context>bounded</eos-context>`)
     writeFileSync(join(dir, "eos_discipline.py"), "", "utf8")
     const originalHome = process.env.EOS_HOME
     process.env.EOS_HOME = dir
