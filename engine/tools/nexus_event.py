@@ -13,7 +13,6 @@ import sys
 from uuid import uuid4
 
 import _eos_paths as ep
-from orchestrator_runtime import file_lock
 
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,95}\Z")
 SECRET = re.compile(r"(?i)(?:^|[/_.-])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]+|xox[baprs]-[A-Za-z0-9-]+|akia[A-Z0-9]{16})(?:$|[/_.-])")
@@ -90,11 +89,12 @@ def emit(workspace, session, host, kind, **fields):
         if directory.resolve() != directory or path.is_symlink() or lock_path.is_symlink():
             return
         directory.mkdir(parents=True, exist_ok=True)
-        lock_info = lock_path.stat() if lock_path.exists() else None
-        if lock_info and (not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1):
-            return
         # Windows append can seek before writing. Serialize native hooks across processes.
-        with file_lock(lock_path):
+        fd = ep.acquire_file_lock(lock_path, timeout=2.0)
+        try:
+            lock_info = os.fstat(fd)
+            if lock_path.is_symlink() or not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
+                return
             if path.is_symlink():
                 return
             info = path.stat() if path.exists() else None
@@ -108,6 +108,8 @@ def emit(workspace, session, host, kind, **fields):
                 if rotated:
                     stream.write(encode("telemetry.loss", {}))
                 stream.write(encode(kind, {key: value for key, value in fields.items() if value is not None}))
+        finally:
+            os.close(fd)
     except OSError:
         return
 
