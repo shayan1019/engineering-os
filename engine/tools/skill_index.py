@@ -29,7 +29,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep  # noqa: E402
 
 ROOT = ep.ENGINE_ROOT
-INDEX_PATH = os.path.join(ep.REGISTRY, "SKILL_INDEX.json")
+
+
+def _index_path():
+    """An installed engine is immutable and serves many workspaces: its index is
+    generated user state, one per version and workspace. A source or workspace
+    engine keeps the index beside its registry."""
+    manifest = os.path.join(os.path.dirname(ep.ENGINE_ROOT), "install-manifest.json")
+    if not os.path.isfile(manifest):
+        return os.path.join(ep.REGISTRY, "SKILL_INDEX.json")
+    version = os.path.basename(os.path.dirname(ep.ENGINE_ROOT))
+    workspace = os.path.normcase(os.path.abspath(ep.resolve_workspace()))
+    key = hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(ep.STATE_DIR, "skill-index", f"{version}-{key}.json")
+
+
+INDEX_PATH = _index_path()
 CATALOG_PATH = os.path.join(ep.REGISTRY, "SKILL_CATALOG.json")
 PROFILES_PATH = os.path.join(ep.REGISTRY, "PROJECT_PROFILES.json")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -353,6 +368,7 @@ def build_index():
         "collision_kinds": kinds,
         "entries": entries,
         "collisions": collisions,
+        "stamp": source_stamp(),
     }
     os.makedirs(os.path.dirname(INDEX_PATH), exist_ok=True)
     with open(INDEX_PATH, "w", encoding="utf-8", newline="\n") as fh:
@@ -360,11 +376,32 @@ def build_index():
     return index
 
 
+def source_stamp():
+    """Changes whenever a skill file is added, removed or edited in any source."""
+    digest = hashlib.sha256()
+    for source_id, base, _scope in SOURCES:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for name in names:
+            try:
+                info = os.stat(os.path.join(base, name, "SKILL.md"))
+            except OSError:
+                continue
+            digest.update(f"{source_id}/{name}:{info.st_mtime_ns}:{info.st_size}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
 def load_index(rebuild=False):
     if rebuild or not os.path.isfile(INDEX_PATH):
         return build_index()
-    with open(INDEX_PATH, encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with open(INDEX_PATH, encoding="utf-8") as fh:
+            index = json.load(fh)
+    except (OSError, ValueError):
+        return build_index()
+    return index if index.get("stamp") == source_stamp() else build_index()
 
 
 def tokens(text: str):

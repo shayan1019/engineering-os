@@ -307,11 +307,17 @@ def catalog_skills(root):
     if os.path.exists(cat):
         data = load_json(cat)
         return data.get("entries", []) if isinstance(data, dict) else []
-    idx_path = os.path.join(registry_dir(root), "SKILL_INDEX.json")
-    if os.path.exists(idx_path):
-        idx = load_json(idx_path)
-        return [{"name": e.get("name", "")} for e in (idx.get("entries") or [])]
-    return []
+    # The index has one owner: it knows where an installed engine keeps it and
+    # rebuilds it when a skill source changed.
+    try:
+        tools_dir = os.path.join(_ENGINE_ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import skill_index
+        entries = skill_index.load_index().get("entries") or []
+    except Exception:  # noqa: BLE001 - a broken index must not break routing
+        return []
+    return [{"name": e.get("name", "")} for e in entries]
 
 
 def catalog_match(catalog, domains):
@@ -385,25 +391,39 @@ def _hit(text, *patterns):
     return any(re.search(pattern, text) for pattern in patterns)
 
 
-_NO_CHANGE = (r"do not (change|edit|modify|write)", r"don't (change|edit|modify|write)", r"change nothing",
-              r"without (changing|editing|modifying)", r"read[- ]only", r"sadece oku", r"de[gğ]i[sş]tirme",
-              r"hi[cç]bir [sş]ey de[gğ]i[sş]tirme")
-_CHANGE = (r"\b(fix|add|implement|write|create|refactor|update|make|build|remove|delete|rename|migrate|optimi[sz]e|"
-           r"change|edit|repair|patch|replace|upgrade|install|invent|design)(s|es|ed|ing)?\b",
-           r"d[uü]zelt", r"\bekle", r"\byaz\b", r"olu[sş]tur", r"kald[iı]r", r"\bsil(in|me)?\b", r"g[uü]ncelle",
-           r"de[gğ]i[sş]tir(?!me)", r"\byap(?!ıyor)\b", r"tamamla", r"onar", r"h[iı]zland[iı]r")
-_QUESTION = (r"\?\s*$", r"^\s*(what|why|how|where|when|which|who|does|is|are|can|explain|describe|summari[sz]e)\b",
-             r"a[cç][iı]kla", r"nedir", r"ne yap[iı]yor", r"nas[iı]l [cç]al[iı][sş][iı]yor", r"anlat\b")
+# A prohibition over the whole request.
+_FORBIDDEN = (r"(do not|don't) (change|edit|modify|write|touch)\w* anything", r"change nothing",
+              r"\bno (code )?changes\b", r"^\s*read[- ]only\b", r"read[- ]only (review|audit|analysis|check)",
+              r"sadece (oku|incele|a[cç][iı]kla|raporla|bak)\b", r"hi[cç]bir [sş]ey(i)? (de[gğ]i[sş]tirme|silme|yapma)",
+              r"de[gğ]i[sş]iklik yapma\b")
+# A constraint that only scopes the clause it appears in ("without changing behaviour").
+_NEGATED = (r"\b(do not|don't|never|without|avoid)\b", r"(d[uü]zeltme|de[gğ]i[sş]tirme|silme|dokunma)(yin)?\s*$")
+_REQUEST = (r"\b(can|could|would|will) you\b", r"\bplease\b", r"\bhow about\b", r"\bwhy don't\b", r"\blet's\b",
+            r"l[uü]tfen", r"\bm[iıuü]s[iı]n(iz)?\b")
+_QUESTION = (r"^\s*(what|why|how|where|when|which|who|does|do|did|is|are|was|were|has|have|explain|describe|summari[sz]e)\b",
+             r"nas[iı]l\b", r"\bneden\b", r"\bnedir\b", r"a[cç][iı]kla", r"\banlat", r"ne yap[iı]yor",
+             r"\bm[iıuü](y?d[iıuü])?\s*\?\s*$")
+_CHANGE = (r"\b(fix|add|implement|writ|creat|refactor|updat|build|remov|delet|renam|migrat|optimi[sz]|chang|edit|repair|"
+           r"patch|replac|upgrad|instal|invent|design|drop|truncat|purg|wip|disabl|enabl|rotat|revok|merg|deploy|reset|"
+           r"mak|standardi[sz])(e|es|ed|ing|s|ping|ting|led|ling)?\b",
+           r"d[uü]zelt(?!m[ei]\b|il)", r"\bekle(?!nti)", r"\byaz(?![iı]l[iı]m)", r"olu[sş]tur", r"kald[iı]r",
+           r"\bsil(?!me\b|ah)", r"g[uü]ncelle(?!me\b)", r"de[gğ]i[sş]tir(?!me)", r"\byap(?!ma\b|[iı]yor|[iı]\b)",
+           r"tamamla", r"\bonar", r"h[iı]zland[iı]r", r"\bkapat", r"temizle", r"\bta[sş][iı]", r"\buygula", r"\byenile")
+_DESTRUCTIVE = (r"\b(drop|delet|truncat|purg|wip|remov|eras)\w*\b", r"\bsil", r"temizle", r"kald[iı]r")
+_DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|account)s?\b", r"\bdb\b",
+         r"kay[iı]t", r"veri", r"tablo", r"kullan[iı]c[iı]", r"yedek", r"hesaplar[iı]")
 
 
 def _select_agents(task, domains, risk, kg, tech=None):
     """Smallest competent specialist set: intent first, then evidence in the wording.
 
-    A question or a read-only request gets no writer and no gate roles. A simple
-    change gets the implementer. Review, verification and the other specialists
-    join when the task's complexity, risk or subject asks for them.
+    A question or a read-only request gets no writer. A simple change gets the
+    implementer. Review, verification and the other specialists join when the
+    task's complexity, risk or subject asks for them. When the intent is
+    unclear the task is treated as a change: under-staffing is the worse error.
     """
-    t = task.lower()
+    # str.lower() turns a Turkish capital dotted I into two code points.
+    t = task.replace("\u0130", "i").lower()
     domain_set = {d.lower() for d in domains or []}
     specialists, why = [], {}
 
@@ -412,50 +432,60 @@ def _select_agents(task, domains, risk, kg, tech=None):
             specialists.append(name)
             why[name] = reason
 
-    forbidden = _hit(t, *_NO_CHANGE)
-    stripped = t
-    for pattern in _NO_CHANGE:
-        stripped = re.sub(pattern, " ", stripped)
+    clauses = re.split(r"[.;,]\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b", t)
+    wanted = " ".join(re.split(_NEGATED[0], clause)[0] if re.search(_NEGATED[0], clause)
+                      else ("" if re.search(_NEGATED[1], clause) else clause) for clause in clauses)
+    forbidden = _hit(t, *_FORBIDDEN)
+    request = _hit(t, *_REQUEST)
+    question = _hit(t, *_QUESTION) or t.rstrip().endswith("?")
+    changes = _hit(wanted, *_CHANGE)
     review = _hit(t, r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir")
-    research = _hit(t, r"\bresearch", r"ara[sş]t[iı]r", r"official (docs|documentation)", r"dok[uü]man(tasyon)?.*ara")
-    question = _hit(t, *_QUESTION)
-    changes = not forbidden and _hit(stripped, *_CHANGE)
-    # A request that neither asks a question nor names a change is treated as
-    # work to do: under-staffing a change is worse than naming one writer.
-    read_only = forbidden or (not changes and (question or review or research))
+    research = _hit(t, r"\bresearch", r"ara[sş]t[iı]r", r"official (docs|documentation)")
+    read_only = forbidden or (not request and (
+        _hit(t, *_QUESTION) or (not changes and (question or review or research))))
 
     security = _hit(t, r"\bsecur", r"g[uü]venlik", r"vulnerab", r"\bsecret", r"credential", r"permission",
-                    r"\bauth", r"\btoken", r"s[iı]z[iı]nt[iı]", r"injection", r"leaked")
+                    r"\bauth(?!or)", r"\btoken", r"s[iı]z[iı]nt[iı]", r"s[iı]zd[iı]r", r"injection", r"leaked",
+                    r"password", r"[sş]ifre", r"parola", r"\bxss\b", r"\bcsrf\b", r"\bssrf\b", r"encrypt",
+                    r"access control", r"take over")
     performance = _hit(t, r"performan", r"latency", r"\bslow", r"\bfaster\b", r"profil", r"benchmark",
                        r"bellek", r"\bmemory (leak|usage)", r"h[iı]zland", r"yava[sş]")
     numeric = _hit(t, r"formul", r"formül", r"rounding", r"\bpnl\b", r"leverage", r"kald[iı]ra[cç]",
-                   r"\blot\b", r"position siz", r"hesaplama", r"\bmath(s|ematics|ematical)?\b", r"matematik", r"\bratio\b")
-    structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign", r"across (the |several |multiple )",
-                      r"several (modules|files|services)", r"multiple (modules|files|services)", r"every caller",
-                      r"birden fazla", r"t[uü]m (mod[uü]l|dosya)")
+                   r"\blot(?!\s+of)\b", r"\blot(u|lar)", r"position siz", r"hesab", r"hesap(lama| )", r"calculat",
+                   r"stop[- ]loss", r"pozisyon b[uü]y[uü]kl", r"\bmath(s|ematics|ematical)?\b", r"matematik",
+                   r"\bratio\b")
+    structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign",
+                      r"across (the |several |multiple )", r"several (modules|files|services)",
+                      r"multiple (modules|files|services)", r"every caller", r"birden fazla",
+                      r"t[uü]m (mod[uü]l|dosya)")
     hard_bug = _hit(t, r"race condition", r"intermittent", r"root cause", r"k[oö]k neden", r"corrupt", r"deadlock",
                     r"data loss", r"regress", r"regresyon", r"ara s[iı]ra")
     bug = _hit(t, r"\bbug", r"\bhata", r"\bfix", r"d[uü]zelt", r"crash", r"fail", r"bozuk", r"k[iı]r[iı]k")
-    tests = _hit(t, r"(write|add|author|design)[^.;]{0,40}\btests?\b", r"\btdd\b", r"coverage", r"test (yaz|ekle)",
-                 r"testi yaz", r"testler(i|ini)? (yaz|ekle)", r"regression tests?")
+    destructive = _hit(wanted, *_DESTRUCTIVE) and _hit(t, *_DATA)
+    asked = re.sub(r"so (that )?(the |all )?tests? (pass|passes|succeed)\w*", " ", t)
+    tests = _hit(asked, r"\b(write|add|author|design)\b[^.;]{0,40}\btests?\b", r"\btdd\b", r"coverage",
+                 r"test(i|ler|lerini|leri)? (yaz|ekle)")
+    # Only a request whose single deliverable is tests goes without an implementer.
+    tests_only = tests and not bug and not structural and bool(re.match(
+        r"\s*(please\s+)?(write|add|author)\s+(\w+\s+){0,2}tests?\b(?!.*\band\b)", t))
 
     if research:
         add("researcher", "external or documented knowledge is required")
     if read_only:
         if review:
             add("reviewer", "the requested outcome is an independent review")
-        if security and (review or not question):
+        if security:
             add("security-auditor", "security question over the code")
         if performance and (review or not question):
             add("performance-engineer", "measured performance question")
     else:
-        complex_change = structural or hard_bug
+        complex_change = structural or hard_bug or destructive
         if structural:
             add("architect", "the change spans a boundary and needs a design and blast-radius step")
             add("dependency-analyst", "callers and contracts must be mapped before changing them")
         if hard_bug and bug:
             add("bug-hunter", "the root cause needs falsifiable hypotheses before a fix")
-        if not (tests and not bug and not structural):
+        if not tests_only:
             add("implementer", "task requires a code or file change")
         if tests:
             add("test-engineer", "test authoring or regression proof requested")
@@ -481,7 +511,7 @@ def _select_agents(task, domains, risk, kg, tech=None):
             specialists.remove(name)
             why.pop(name, None)
 
-    all_roles = ("implementer", "reviewer", "security-auditor", "test-engineer",
+    all_roles = ("architect", "verifier", "implementer", "reviewer", "security-auditor", "test-engineer",
                  "performance-engineer", "evidence-analyst", "explore", "researcher",
                  "dependency-analyst", "logic-reviewer", "bug-hunter")
     skipped = [a for a in all_roles if a not in specialists]
@@ -558,13 +588,9 @@ def main():
     agents = _select_agents(task, domains, risk, kg,
                             (prof or {}).get("tech") if prof else [])
 
-    delegation = []
-    if risk == "high":
-        delegation = ["reviewer", "verifier"]
-    elif risk == "medium":
-        delegation = ["verifier"]
-    # arastirma/kesif kelimeleri -> explorer
-    if re.search(r"araştır|arastir|keşfet|kesfet|bul|nerede|hangi dosya|search", task, re.I):
+    # One source of truth: delegation is a view of the selected specialists.
+    delegation = [name for name in agents["specialists"] if name in ("reviewer", "verifier")]
+    if "researcher" in agents["specialists"]:
         delegation = ["explorer"] + delegation
 
     risk_policy = policy_for_risk(risk)

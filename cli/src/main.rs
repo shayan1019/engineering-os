@@ -317,13 +317,18 @@ fn doctor_core(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
         warnings += 1;
     }
 
-    let index = engine.root.join("registry").join("SKILL_INDEX.json");
+    // An installed engine is immutable: its index is generated per workspace under EOS_HOME.
+    let packaged = engine.root.join("registry").join("SKILL_INDEX.json");
+    let generated = paths::eos_home().join("state").join("skill-index");
+    let index = if packaged.is_file() { packaged } else { generated };
+    let has_index = index.is_file()
+        || std::fs::read_dir(&index).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     checks.push((
-        if index.is_file() { "PASS" } else { "WARN" }.into(),
+        if has_index { "PASS" } else { "WARN" }.into(),
         "skill index".into(),
-        index.display().to_string(),
+        if has_index { index.display().to_string() } else { "not generated yet; run: eos skills discover".into() },
     ));
-    if !index.is_file() {
+    if !has_index {
         warnings += 1;
     }
 
