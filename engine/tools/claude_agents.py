@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -43,15 +44,27 @@ def render(name, text):
             f"tools: {', '.join(tools)}\n---\n{body}")
 
 
-def owned(current, name, source):
-    """True when the installed file is one EOS wrote: verbatim contract or an earlier rendering."""
-    current = current.replace("\r\n", "\n")
-    if current == source.replace("\r\n", "\n") or current == render(name, source):
-        return True
-    header = current.split("---\n", 2)
-    wanted = re.search(r"^description: (.+)$", source.replace("\r\n", "\n"), re.M)
-    return len(header) == 3 and "\nmode: subagent\n" in "\n" + header[1] and wanted is not None \
-        and f"description: {wanted[1]}\n" in header[1]
+def digest(text):
+    return hashlib.sha256(text.replace("\r\n", "\n").encode("utf-8")).hexdigest()
+
+
+def shipped(name):
+    """Digests of every form of this agent any installed EOS version shipped."""
+    known = set()
+    for path in Path(ep.EOS_HOME).glob(f"versions/*/engine/agents/{name}.md"):
+        try:
+            text = path.read_text(encoding="utf-8")
+            known.add(digest(text))
+            known.add(digest(render(name, text)))
+        except (OSError, ValueError):
+            continue
+    return known
+
+
+def owned(current, name, source, recorded=None):
+    """True only on proof: EOS recorded writing it, or an EOS release shipped exactly this."""
+    found = digest(current)
+    return found == recorded or found in {digest(source), digest(render(name, source))} or found in shipped(name)
 
 
 def install(destination, apply, source_dir=None):
@@ -59,15 +72,23 @@ def install(destination, apply, source_dir=None):
     destination = Path(destination)
     backup = destination.parent / "backups" / ("eos-agents-" + dt.datetime.now().strftime("%Y%m%d%H%M%S%f"))
     report = {"written": [], "unchanged": [], "conflicts": [], "backup": None}
+    record_path = Path(ep.EOS_HOME) / "state" / "claude-agents.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        record = {}
     for path in sorted(source_dir.glob("*.md")):
         source = path.read_text(encoding="utf-8")
         wanted = render(path.stem, source)
         target = destination / path.name
         current = target.read_text(encoding="utf-8") if target.is_file() else None
+        key = str(target.resolve())
         if current is not None and current.replace("\r\n", "\n") == wanted:
+            if apply:
+                record[key] = digest(wanted)
             report["unchanged"].append(path.stem)
             continue
-        if current is not None and not owned(current, path.stem, source):
+        if current is not None and not owned(current, path.stem, source, record.get(key)):
             report["conflicts"].append(path.stem)
             continue
         report["written"].append(path.stem)
@@ -79,6 +100,10 @@ def install(destination, apply, source_dir=None):
             report["backup"] = str(backup)
         destination.mkdir(parents=True, exist_ok=True)
         target.write_bytes(wanted.encode("utf-8"))
+        record[key] = digest(wanted)
+    if apply:
+        record_path.parent.mkdir(parents=True, exist_ok=True)
+        record_path.write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     return report
 
 

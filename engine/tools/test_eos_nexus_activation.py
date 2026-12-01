@@ -126,22 +126,31 @@ class ActivationTests(unittest.TestCase):
 
     def test_claude_agents_are_loadable_and_never_widened(self):
         engine = Path(eos_activate.ep.ENGINE_ROOT)
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, patch.object(claude_agents.ep, "EOS_HOME", root):
             destination = Path(root) / "agents"
             destination.mkdir()
+            # An older release's primary-mode file is EOS's; a user's edit of it is not.
+            old = "---\ndescription: Old coordinator.\nmode: primary\n---\nbody\n"
+            shipped = Path(root) / "versions" / "0.2.6" / "engine" / "agents"
+            shipped.mkdir(parents=True)
+            (shipped / "chief-architect.md").write_text(old, encoding="utf-8")
+            (destination / "chief-architect.md").write_text(old, encoding="utf-8")
+            (destination / "verifier.md").write_text(
+                (engine / "agents" / "verifier.md").read_text(encoding="utf-8") + "my own rule\n", encoding="utf-8")
             # A verbatim copy left by an older install, and a user's own agent.
             shutil.copy(engine / "agents" / "reviewer.md", destination / "reviewer.md")
             (destination / "architect.md").write_text("---\nname: mine\ndescription: x\n---\n", encoding="utf-8")
             report = claude_agents.install(destination, True)
-            self.assertEqual(report["conflicts"], ["architect"])
+            self.assertEqual(report["conflicts"], ["architect", "verifier"])
+            self.assertIn("chief-architect", report["written"])
             self.assertIn("reviewer", report["written"])
             self.assertTrue((Path(report["backup"]) / "reviewer.md").is_file())
             self.assertIn("name: mine", (destination / "architect.md").read_text(encoding="utf-8"))
             tools = {path.stem: path.read_text(encoding="utf-8").split("tools: ")[1].split("\n")[0]
-                     for path in destination.glob("*.md") if path.stem != "architect"}
+                     for path in destination.glob("*.md") if path.stem not in ("architect", "verifier")}
             for name, granted in tools.items():
                 self.assertEqual("Edit" in granted, name == "implementer", name)
-            self.assertIn("Bash", tools["verifier"])
+            self.assertIn("Bash", tools["test-engineer"])
             self.assertNotIn("Bash", tools["reviewer"])
             self.assertEqual(claude_agents.install(destination, True)["written"], [])
 
