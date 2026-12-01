@@ -380,14 +380,18 @@ def main():
     installed = available | {e.get("name", "") for e in catalog_entries}
     map_primary, map_suppressed, triggered = apply_routing_map(task, skills, routing_map, available, installed)
     primary = list(map_primary)
+    selection_reasons = dict.fromkeys(map_primary, "routing-map")
     t_l = task.lower()
     for n in sorted(installed):
         if len(n) >= 4 and re.search(rf"\b{re.escape(n)}\b", t_l) and n not in primary:
             primary.append(n)
+            selection_reasons[n] = "explicit-request"
     for p in skills["preferred"]:
         if p not in set(map_suppressed) and p not in primary:
             primary.append(p)
+            selection_reasons[p] = "shared-methodology" if p == "fable-5-1" and fable_active else "project-preference"
     skills["primary"] = primary[:8]
+    skills["selection_reasons"] = {name: selection_reasons[name] for name in skills["primary"]}
     skills["suppressed"] = map_suppressed
     skills["ranked"] = _eos_skill_ranking(task, prof["id"] if prof else None)
     agents = _select_agents(task, domains, risk, kg)

@@ -62,6 +62,21 @@ class ObserverStreamTest(unittest.TestCase):
         with log.open('ab') as writer:
             writer.write(payload)
 
+    def test_discipline_receipt_requires_native_mechanism_and_content_hash(self):
+        content_hash = "a" * 64
+        self.append(self.log, b"".join([
+            self.row("session.started"),
+            self.row("discipline.injected", version="revision-2", mechanism="opencode-system-context"),
+            self.row("discipline.injected", version="revision-2", content_sha256=content_hash,
+                     mechanism="opencode-system-context", model="test-model"),
+            self.row("discipline.injected", version="revision-2", content_sha256=content_hash,
+                     mechanism="native-session-context"),
+        ]))
+        snapshot = self.observer.scan(self.now)
+        events = [row for row in snapshot["events"] if row["family"] == "discipline"]
+        self.assertEqual([(row["status"], row["content_sha256"], row["model"]) for row in events],
+                         [("INJECTED", content_hash, "test-model")])
+
     def test_native_skill_stages_and_host_only_fields(self):
         self.append(self.log, b''.join([
             self.row('session.started'),

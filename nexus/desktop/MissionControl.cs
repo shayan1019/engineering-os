@@ -31,6 +31,7 @@ namespace Eos.Nexus
         private readonly TreeView agents = new TreeView();
         private readonly RichTextBox inspector = new RichTextBox();
         private readonly RichTextBox runtime = new RichTextBox();
+        private readonly RichTextBox discipline = new RichTextBox();
         private readonly List<Control> inspectorPages = new List<Control>();
         private readonly List<Button> inspectorButtons = new List<Button>();
         private readonly Label modeLabel = new Label();
@@ -221,6 +222,8 @@ namespace Eos.Nexus
             container.Controls.Add(pages, 0, 1);
             ConfigureText(inspector);
             ConfigureText(runtime);
+            ConfigureText(discipline);
+            discipline.AccessibleName = "EOS Discipline Intelligence";
             agents.Dock = DockStyle.Fill;
             agents.BackColor = Palette.Panel;
             agents.ForeColor = Palette.Text;
@@ -230,6 +233,7 @@ namespace Eos.Nexus
             AddInspectorPage(row, pages, L("Inspector", "İncele"), inspector);
             AddInspectorPage(row, pages, L("Agents", "Ajanlar"), agents);
             AddInspectorPage(row, pages, L("Runtime", "Çalışma"), runtime);
+            AddInspectorPage(row, pages, L("Discipline", "Disiplin"), discipline);
             SelectInspector(0);
             return container;
         }
@@ -634,6 +638,7 @@ namespace Eos.Nexus
             else displayed = last.Events.Where(info.Contains).ToList();
             graph = BuildGraph(displayed, mode);
             PopulateSkills();
+            RenderDiscipline(mode);
             PopulateAgents();
             RenderRuntime();
             RenderTimeline();
@@ -775,12 +780,42 @@ namespace Eos.Nexus
                 string status = observation == null ? "DISCOVERED" : observation.Status;
                 if (!new[] { "DISCOVERED", "SELECTED", "LOADED", "IN_USE", "COMPLETED", "REJECTED",
                     "UNAVAILABLE", "UNKNOWN" }.Contains(status)) status = "UNKNOWN";
-                var item = new SkillRow(name, status, observation);
+                var item = new SkillRow(name == "fable-5-1" ? "EOS Unified Engineering Discipline" : name, status, observation);
                 skills.Items.Add(item);
                 if (prior != null && prior.Name == item.Name) skills.SelectedItem = item;
             }
             skills.EndUpdate();
             updating = false;
+        }
+
+        private void RenderDiscipline(string mode)
+        {
+            var installed = Wire.Map(Wire.Get(last.Registries, "DISCIPLINE"));
+            var evidence = SelectedSession == null || mode == "DISCONNECTED" ? null
+                : displayed.LastOrDefault(x => x.Family == "discipline");
+            string availability = Wire.String(installed, "state");
+            string status = evidence == null
+                ? (mode == "DISCONNECTED" || availability.Length == 0 ? "UNKNOWN" : availability.ToUpperInvariant())
+                : evidence.Status;
+            var sb = new StringBuilder().AppendLine("EOS DISCIPLINE INTELLIGENCE").AppendLine()
+                .AppendLine("EOS Unified Engineering Discipline").AppendLine(status).AppendLine();
+            if (evidence != null)
+            {
+                string version = evidence.Read("version");
+                if (version.Length > 0) sb.AppendLine(version);
+                sb.AppendLine("Host  " + evidence.Host);
+                sb.AppendLine("Model  " + Unknown(evidence.Read("model")));
+                sb.AppendLine("Context  " + evidence.Read("mechanism"));
+                string hash = evidence.Read("content_sha256");
+                if (hash.Length > 0) sb.AppendLine("SHA-256").AppendLine(hash);
+                sb.AppendLine("Evidence  " + evidence.Read("evidence"));
+            }
+            else if (status == "AVAILABLE")
+                sb.AppendLine(Wire.String(installed, "version")).AppendLine("SHA-256")
+                    .AppendLine(Wire.String(installed, "content_sha256"));
+            if (status == "AVAILABLE" || status == "INJECTED")
+                sb.AppendLine().AppendLine("Methodology sources").AppendLine("Claude Fable 5.2").AppendLine("GPT-6.2 Astra");
+            SetText(discipline, sb.ToString());
         }
 
         private void PopulateAgents()
@@ -989,6 +1024,9 @@ namespace Eos.Nexus
             var sb = new StringBuilder(row.Name).AppendLine().AppendLine(L("State", "Durum") + "  " + row.Status);
             if (row.Event == null) sb.AppendLine(L("Source  EOS skill registry", "Kaynak  EOS beceri kaydı"));
             else AppendEvent(sb.AppendLine(), row.Event);
+            var decision = displayed.LastOrDefault(x => x.Kind == "skill.selected"
+                && x.Skill == (row.Event == null ? row.Name : row.Event.Skill) && x.Read("reason").Length > 0);
+            if (decision != null) sb.AppendLine("Selection  " + decision.Read("reason"));
             SetText(inspector, sb.ToString());
             SelectInspector(0);
         }

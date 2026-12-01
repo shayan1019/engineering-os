@@ -255,8 +255,11 @@ async function main() {
   // 7. A selected skill, a real load, and an unrelated session stay distinct.
   {
     const dir = mkdtempSync(join(tmpdir(), "eos-nexus-activation-"))
-    const metadata = { routed: true, resolved: true, skills: ["fable-5-1"] }
-    const engine = fakeEngine(dir, `EOS_NEXUS_V1 ${JSON.stringify(metadata)}\n<eos-context>bounded</eos-context>`)
+    const metadata = { routed: true, resolved: true, skills: [{ name: "fable-5-1", reason: "routing-map" }] }
+    const body = "Private policy body for the component test."
+    const policyHash = createHash("sha256").update(body).digest("hex")
+    const policy = `<eos-discipline revision="2" sha256="${policyHash}">\n${body}\n</eos-discipline>`
+    const engine = fakeEngine(dir, `EOS_NEXUS_V1 ${JSON.stringify(metadata)}\n${policy}\n<eos-context>bounded</eos-context>`)
     writeFileSync(join(dir, "eos_discipline.py"), "", "utf8")
     const originalHome = process.env.EOS_HOME
     process.env.EOS_HOME = dir
@@ -290,6 +293,9 @@ async function main() {
       }
       check("native telemetry reports selection before load",
         data.includes("skill.selected") && data.includes("skill.loaded") && data.indexOf("skill.selected") < data.indexOf("skill.loaded"))
+      check("host context receives the same discipline as the receipt",
+        event.system[0]?.text.includes(policy) && data.includes("discipline.injected")
+        && data.includes(policyHash) && !data.includes(body) && data.includes("routing-map"))
       check("trusted lifecycle and denial are observed", data.includes("session.idle") && data.includes("security.denied"))
       check("raw skill body stays out of telemetry", !data.includes("private-skill-body"))
       check("other OpenCode session is isolated", !data.includes("foreign-skill"))

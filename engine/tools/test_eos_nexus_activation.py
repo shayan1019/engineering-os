@@ -59,7 +59,9 @@ class ActivationTests(unittest.TestCase):
             output = subprocess.check_output([sys.executable, str(router), "--task", "explain the code",
                                               "--root", workspace], text=True, timeout=60)
         route = json.loads(output)
-        self.assertEqual(route["discipline"]["revision"], 1)
+        self.assertEqual(route["discipline"]["revision"], 2)
+        self.assertEqual(route["discipline"]["content_sha256"],
+                         eos_discipline.describe(eos_activate.ep.ENGINE_ROOT)["content_sha256"])
         self.assertNotIn("text", route["discipline"])
         self.assertIn("fable_5_1_signal", route)
 
@@ -88,6 +90,22 @@ class ActivationTests(unittest.TestCase):
             self.assertNotIn("active-A", raw)
             self.assertEqual([json.loads(line)["kind"] for line in raw.splitlines()],
                              ["tool.started", "tool.failed", "tool.completed", "skill.loaded"])
+
+    def test_native_discipline_receipt_matches_delivered_context(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            payload = io.BytesIO(json.dumps({"cwd": root, "hook_event_name": "SessionStart",
+                                             "session_id": "native-context", "model": "test-model"}).encode())
+            output = io.StringIO()
+            with patch.dict(os.environ, {"EOS_NEXUS_WORKSPACE": root}), \
+                 patch.object(nexus_event.ep, "EOS_HOME", home), \
+                 patch.object(sys, "stdin", io.TextIOWrapper(payload)), contextlib.redirect_stdout(output):
+                eos_host_hooks.context("claude")
+            block = json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"]
+            event_file, = Path(home).rglob("*.jsonl")
+            receipts = [json.loads(line) for line in event_file.read_text().splitlines()]
+            self.assertEqual(receipts[-1]["kind"], "discipline.injected")
+            self.assertIn('sha256="' + receipts[-1]["content_sha256"] + '"', block)
+            self.assertIn(eos_discipline.NAME, block)
 
     def test_native_hook_writers_keep_complete_records(self):
         worker = (

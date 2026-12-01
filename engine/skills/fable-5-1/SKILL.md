@@ -3,7 +3,7 @@ name: fable-5-1
 description: "EOS working discipline for complex agent work: scope and do-not-regress, task-graph orchestration (dependencies, parallel fan-out, single writer, merge owner, bounded repair), capability-aware runtime execution (async tools, steering, subagents), conditional knowledge-graph work, and evidence-first completion."
 ---
 
-# EOS working discipline (`fable-5-1`)
+# EOS Unified Engineering Discipline
 
 `fable-5-1` is the canonical working methodology shipped with Engineering OS.
 The identifier is kept for router and package compatibility; the content is

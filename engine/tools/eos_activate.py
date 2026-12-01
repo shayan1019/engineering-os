@@ -137,7 +137,8 @@ def nexus_metadata(ctx):
     project_path = ctx.get("project_path")
     resolved = bool(ctx.get("project") and project_path and os.path.isdir(os.path.join(ctx["workspace"], project_path)))
     return {"routed": ctx["route_available"], "resolved": resolved,
-            "skills": [skill["name"] for skill in ctx["skills"] if skill.get("name")]}
+            "skills": [{"name": skill["name"], "reason": skill.get("reason")}
+                       for skill in ctx["skills"] if skill.get("name")]}
 
 
 def build(task: str, project: str, host: str, max_skills: int, session: str = "") -> dict:
@@ -153,6 +154,7 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
     # to the same question.
     router_skills = routed.get("skills") or {}
     primary = [s for s in (router_skills.get("primary") or [])][:max_skills]
+    reasons = router_skills.get("selection_reasons") or {}
     ranked = {e.get("name"): e for e in (router_skills.get("ranked") or []) if isinstance(e, dict)}
     skill_list = []
     for name in primary:
@@ -183,6 +185,7 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
             "path": skill_path,
             "trust": (ranked.get(name) or {}).get("trust"),
             "reasons": (ranked.get(name) or {}).get("reasons"),
+            "reason": reasons.get(name),
         })
     if not skill_list:
         skill_list = skills_for(task, resolved_project, max_skills)

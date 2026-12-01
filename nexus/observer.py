@@ -48,6 +48,7 @@ EVENT_STATES = {
     "tool.denied": "DENIED",
     "model.reported": "OBSERVED", "mcp.reported": "OBSERVED",
     "context.resolved": "OBSERVED", "query.routed": "OBSERVED",
+    "discipline.injected": "INJECTED", "discipline.unavailable": "UNAVAILABLE",
     "graph.reported": "OBSERVED", "orchestrator.reported": "OBSERVED",
     "security.denied": "DENY", "security.allowed": "ALLOW",
     "gate.verified": "OBSERVED", "evidence.recorded": "OBSERVED",
@@ -242,6 +243,25 @@ def read_registry(engine: Path) -> dict:
                     and isinstance(row.get("execution"), dict) and row["execution"].get("protocol") is None})
         except (OSError, ValueError, RecursionError):
             result[name] = {"state": "unavailable"}
+    policy_path = engine / "skills" / "fable-5-1" / "core" / "activation-discipline.md"
+    result["DISCIPLINE"] = {"state": "unavailable"}
+    try:
+        raw = bounded_bytes(policy_path, 1601)
+        policy = raw.decode("utf-8").replace("\r\n", "\n").strip()
+        header, _, body = policy.partition("\n")
+        revision = re.fullmatch(r"<!-- eos-discipline revision=([1-9][0-9]{0,3}) -->", header)
+        manifest_path = engine.parent / "install-manifest.json"
+        if manifest_path.is_file():
+            manifest = json.loads(bounded_bytes(manifest_path, MAX_REGISTRY).decode("utf-8"))
+            rel = "engine/" + policy_path.relative_to(engine).as_posix()
+            matching = [entry.get("sha256") for entry in manifest["entries"] if entry.get("rel") == rel]
+            if matching != [hashlib.sha256(raw).hexdigest().upper()]:
+                revision = None
+        if revision and 0 < len(body.strip()) <= 1500:
+            result["DISCIPLINE"] = {"state": "available", "version": f"revision-{revision[1]}",
+                                    "content_sha256": hashlib.sha256(body.strip().encode("utf-8")).hexdigest()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
     installed_skills = []
     for _, skill, _ in list_candidates(engine / "skills", "", Counter(), directories=True):
         item = identifier(skill.name, LOCAL_NAME)
@@ -486,6 +506,19 @@ def typed_event(value: dict, issues: Counter) -> dict | None:
     if required and required not in result:
         issues["invalid_host_event"] += 1
         return None
+    if kind == "discipline.injected":
+        content = value.get("content_sha256")
+        if (not isinstance(content, str) or not re.fullmatch(r"[0-9a-f]{64}", content)
+                or not re.fullmatch(r"revision-[1-9][0-9]{0,3}", result.get("version", ""))
+                or (host, result.get("mechanism")) not in {
+                    ("opencode", "opencode-system-context"), ("claude", "native-session-context"),
+                    ("codex", "native-session-context")}):
+            issues["invalid_host_event"] += 1
+            return None
+        result["content_sha256"] = content
+    reason = value.get("reason")
+    if kind == "skill.selected" and reason in ("routing-map", "explicit-request", "project-preference", "shared-methodology"):
+        result["reason"] = reason
     severity = value.get("severity")
     if isinstance(severity, str) and severity.upper() in {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
         result["severity"] = severity.upper()

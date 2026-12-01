@@ -64,6 +64,12 @@ def context(host):
     if session and discipline["status"] == "AVAILABLE":
         nexus_event.emit(root, f"{host}-{session}", host, "context.resolved",
                          mechanism="activation-discipline", version=f"revision-{discipline['revision']}")
+        nexus_event.emit(root, f"{host}-{session}", host, "discipline.injected",
+                         mechanism="native-session-context", version=f"revision-{discipline['revision']}",
+                         content_sha256=discipline["content_sha256"], model=nexus_event.identifier(event.get("model")))
+    elif session:
+        nexus_event.emit(root, f"{host}-{session}", host, "discipline.unavailable",
+                         mechanism="native-session-context")
 
 
 def main():

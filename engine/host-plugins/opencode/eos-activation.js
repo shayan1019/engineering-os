@@ -93,7 +93,7 @@ function runtimePython(prefix) {
   return join(prefix, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3")
 }
 
-function activeEngine(home) {
+function activeEngine(home, verifyTools = true) {
   if (existsSync(join(home, "state", "activation-txn.json"))) {
     throw new Error("an EOS version change was interrupted; run: eos recover")
   }
@@ -125,6 +125,7 @@ function activeEngine(home) {
   if (digest(feed) !== String(records[0].engine_manifest_sha256).toUpperCase()) {
     throw new Error(`install manifest hash does not match config.json for ${active}`)
   }
+  if (!verifyTools) return { engine: join(dir, "engine"), entries }
   for (const item of entries) {
     if (!/^engine\/tools\/[^/]+\.py$/.test(item.rel)) continue
     if (digest(readFileSync(join(dir, item.rel))) !== item.sha256) {
@@ -136,7 +137,7 @@ function activeEngine(home) {
     python = runtimePython(dir)
     if (!existsSync(python)) throw new Error(`bundled runtime is missing for ${active}`)
   }
-  return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active }
+  return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
 function locateEngine(workspace) {
@@ -263,7 +264,7 @@ async function activateBlock(task, cwd, session) {
     if (metadataSupported) args.push("--nexus-metadata")
     if (session) args.push("--session", String(session))
     let block = await run(args, cwd)
-    if (!block) return unavailableBlock("the engine returned no context")
+    if (!block) block = unavailableBlock("the engine returned no context")
     if (metadataSupported && block.startsWith("EOS_NEXUS_V1 ")) {
       const newline = block.indexOf("\n")
       if (newline > 0) {
@@ -277,10 +278,10 @@ async function activateBlock(task, cwd, session) {
       nexusActivated(cwd, session, { resolved, routed: resolved })
     }
     debugStatus("context rendered")
-    return block.length > MAX_BLOCK_CHARS ? block.slice(0, MAX_BLOCK_CHARS) : block
+    return withDiscipline(block)
   } catch (error) {
     debug(error)
-    return unavailableBlock(error && error.message ? error.message : "unknown error")
+    return withDiscipline(unavailableBlock(error && error.message ? error.message : "unknown error"))
   } finally {
     if (taskFile) {
       try {
@@ -288,6 +289,45 @@ async function activateBlock(task, cwd, session) {
       } catch {}
     }
   }
+}
+
+function withDiscipline(block) {
+  const envelope = /^<eos-discipline(?: [^>\r\n]*)?>\r?\n?[\s\S]*?<\/eos-discipline>\r?\n?/
+  const original = block.match(envelope)?.[0]
+  let policy = original
+  const home = nexusHome()
+  if (existsSync(join(home, "config.json"))) {
+    policy = ""
+    try {
+      const active = activeEngine(home, false)
+      const rel = "skills/fable-5-1/core/activation-discipline.md"
+      const path = join(active.engine, rel)
+      const entry = active.entries.find((item) => item.rel === "engine/" + rel)
+      if (entry && statSync(path).size <= 1601) {
+        const bytes = readFileSync(path)
+        const parsed = /^<!-- eos-discipline revision=([1-9][0-9]{0,3}) -->\n([\s\S]+)$/
+          .exec(bytes.toString("utf8").replace(/\r\n/g, "\n").trim())
+        if (parsed && digest(bytes) === entry.sha256 && parsed[2].trim().length <= 1500) {
+          const body = parsed[2].trim()
+          policy = `<eos-discipline revision="${parsed[1]}" sha256="${digest(body).toLowerCase()}">\n${body}\n</eos-discipline>\n`
+        }
+      }
+    } catch (error) { debug(error) }
+  }
+  const receipt = /^<eos-discipline revision="([1-9][0-9]{0,3})" sha256="([0-9a-f]{64})">\n([\s\S]+)\n<\/eos-discipline>/
+    .exec(policy || "")
+  const fields = receipt && digest(receipt[3]).toLowerCase() === receipt[2]
+    ? { version: "revision-" + receipt[1], content_sha256: receipt[2] } : null
+  const text = ((policy || "") + (original ? block.slice(original.length) : block)).slice(0, MAX_BLOCK_CHARS)
+  return { text, fields, observed: false }
+}
+
+function observeDiscipline(cwd, event, block) {
+  if (block.observed) return
+  block.observed = true
+  const model = safeIdentifier(event?.model?.id || event?.model?.modelID || event?.model)
+  nexusEvent(cwd, sessionKey(event), block.fields ? "discipline.injected" : "discipline.unavailable",
+    { ...block.fields, model, mechanism: "opencode-system-context" })
 }
 
 function unavailableBlock(reason) {
@@ -480,8 +520,9 @@ function nexusActivated(cwd, session, metadata) {
   if (process.platform === "win32") setImmediate(() => void tryNexusOpen(cwd, session))
   if (metadata.routed === true) nexusEvent(cwd, session, "query.routed")
   if (metadata.resolved === true) nexusEvent(cwd, session, "context.resolved")
-  for (const skill of (Array.isArray(metadata.skills) ? metadata.skills : []).slice(0, 8)) {
-    if (safeIdentifier(skill)) nexusEvent(cwd, session, "skill.selected", { skill })
+  for (const entry of (Array.isArray(metadata.skills) ? metadata.skills : []).slice(0, 8)) {
+    const skill = safeIdentifier(typeof entry === "string" ? entry : entry?.name)
+    if (skill) nexusEvent(cwd, session, "skill.selected", { skill, reason: entry?.reason })
   }
 }
 
@@ -663,7 +704,7 @@ async function resolveBlock(event, cwd) {
   const task = taskText(event && event.prompt && event.prompt.text) || latestUserTask(event && event.messages)
   if (task) return await activationFor(key, task, cwd, key)
   const known = activations.get(key)
-  return known ? await known.block : ""
+  return known ? await known.block : null
 }
 
 async function install(ctx) {
@@ -693,7 +734,10 @@ async function install(ctx) {
     try {
       const block = await resolveBlock(event, cwd)
       if (!block) return
-      if (Array.isArray(event.system)) event.system.push({ type: "text", text: block })
+      if (Array.isArray(event.system)) {
+        event.system.push({ type: "text", text: block.text })
+        observeDiscipline(cwd, event, block)
+      }
     } catch (error) {
       debug(error)
     }
@@ -718,8 +762,10 @@ async function serveV1(input, output, cwd) {
     if (!task) return
     const block = await activationFor(sessionKey(input), task, cwd, sessionKey(input))
     if (!block) return
-    if (Array.isArray(output?.system)) output.system.push(block)
-    else if (typeof output?.system === "string") output.system = output.system + "\n" + block
+    if (Array.isArray(output?.system)) output.system.push(block.text)
+    else if (typeof output?.system === "string") output.system = output.system + "\n" + block.text
+    else return
+    observeDiscipline(cwd, input, block)
   } catch (error) {
     debug(error)
   }

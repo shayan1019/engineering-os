@@ -100,7 +100,8 @@ namespace Eos.Nexus
     {
         private static readonly string[] FieldNames = { "id", "ts", "project", "session", "host", "family", "kind", "status",
             "verdict", "agent", "parent", "skill", "tool", "provider", "model", "server", "query", "task", "correlation",
-            "mechanism", "version", "severity", "evidence", "source", "artifact_sha256", "connection_status", "duration_seconds", "input_bytes",
+            "mechanism", "version", "severity", "evidence", "source", "artifact_sha256", "content_sha256", "reason",
+            "connection_status", "duration_seconds", "input_bytes",
             "output_bytes", "argument_count", "input_tokens", "output_tokens", "cost", "currency" };
         internal readonly Dictionary<string, object> Fields;
         internal readonly string Id, Project, Session, Host, Family, Kind, Status, Verdict;
