@@ -99,7 +99,7 @@ def _dedupe_sources(candidates):
     """Drop a source whose directory an earlier source already covers.
 
     `.claude/skills` is a junction onto `.agents/skills`, and in the workspace
-    layout ENGINE_ROOT *is* `.agents`, so the same 210 skills were indexed
+    layout ENGINE_ROOT *is* `.agents`, so the same library was indexed
     three times (633 entries). Every skill then collided with itself, which
     applied the name-collision penalty to the whole library and made the trust
     label meaningless. `project-agents` is listed first because it is the
@@ -204,13 +204,13 @@ def collect_entries():
     # One file, one entry. A directory-level check is not enough: ~/.claude/skills
     # can hold a per-skill link onto ~/.agents/skills, so two distinct source
     # roots still resolve to the same SKILL.md. Left alone, that file collided
-    # with itself and the same 210-skill library was reported as 423 collisions.
+    # with itself and the same library was reported hundreds of times.
     seen_files = set()
     for source_id, base, scope in SOURCES:
         if not os.path.isdir(base):
             continue
-        for name in sorted(os.listdir(base)):
-            skill_dir = os.path.join(base, name)
+        for dir_name in sorted(os.listdir(base)):
+            skill_dir = os.path.join(base, dir_name)
             skill_md = os.path.join(skill_dir, "SKILL.md")
             if not os.path.isfile(skill_md):
                 continue
@@ -219,12 +219,13 @@ def collect_entries():
                 continue
             seen_files.add(real_file)
             try:
-                text = open(skill_md, encoding="utf-8", errors="replace").read()
+                with open(skill_md, encoding="utf-8", errors="replace") as stream:
+                    text = stream.read()
             except OSError:
                 continue
             fm, _body = parse_frontmatter(text)
             meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
-            name = str(fm.get("name") or name).strip()
+            name = str(fm.get("name") or dir_name).strip()
             curated = known.get(name, {})
             domains = split_list(meta.get("domains") or meta.get("domain") or fm.get("domains"))
             for d in curated.get("domains", []):
@@ -232,7 +233,7 @@ def collect_entries():
                     domains.append(d)
             entry = {
                 "name": name,
-                "dir_name": name,
+                "dir_name": dir_name,
                 "path": display_path(skill_md),
                 "source": source_id,
                 "scope": scope,
@@ -436,7 +437,7 @@ def find_profile(project: str):
 def infer_profile(task: str):
     """The project a task is about, when the task names it.
 
-    `eos skills resolve "BigHero'da entry bug var"` has to land on the BigHero
+    `eos skills resolve "demo project entry bug"` has to land on the demo project
     profile, otherwise the ranking silently degrades to "no project". The same
     alias rule the router uses is applied here: a name that appears in the task
     text wins, and an ambiguous match is refused rather than guessed.
@@ -524,7 +525,8 @@ def diagnose():
                     findings.append({"severity": "WARN", "kind": "TRUST_MARKER_STALE",
                                      "skill": e["name"], "detail": reason})
         if skill_md and os.path.isfile(skill_md):
-            text = open(skill_md, encoding="utf-8", errors="replace").read()
+            with open(skill_md, encoding="utf-8", errors="replace") as stream:
+                text = stream.read()
             # A snippet that *documents* link syntax is not a link, and a
             # template placeholder such as `./src/<pkg>/README.md` is never
             # meant to resolve. Scanning raw text reported three such
@@ -598,6 +600,109 @@ def verify_skill(name: str, extra_checks) -> int:
     return 0
 
 
+
+def provenance_skill(name: str, as_json: bool = False) -> int:
+    """Report source, license, hash, trust and collision info for a skill."""
+    idx = load_index(rebuild=True)
+    entries = [e for e in (idx.get("entries") or []) if e.get("name") == name]
+    if not entries:
+        print(f"NOT FOUND: {name}")
+        return 1
+
+    # Deduplicate by real path
+    seen = set()
+    unique = []
+    for e in entries:
+        ab = entry_abs(e.get("path", ""))
+        key = os.path.normcase(os.path.realpath(ab)) if ab else e.get("path", "")
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(e)
+
+    # Frontmatter
+    fm = {}
+    skill_md = None
+    for e in unique:
+        ab = entry_abs(e.get("path", ""))
+        if ab and os.path.isfile(ab):
+            skill_md = ab
+            try:
+                text = open(ab, encoding="utf-8", errors="replace").read()
+                fm = (parse_frontmatter(text) or ({}, ""))[0]
+            except OSError:
+                pass
+            break
+
+    # Verification record
+    verified = False
+    vinfo = None
+    if skill_md:
+        skill_dir = os.path.dirname(skill_md)
+        vrec = verified_record(skill_dir)
+        verified = vrec[0]
+        vinfo = vrec[1]
+
+    # Collision info
+    collisions = classify_collisions(collect_entries())
+    coll = [c for c in collisions if c.get("name") == name]
+
+    # Hash
+    skill_hash = sha256_file(skill_md) if skill_md else None
+
+    # Determine license
+    shipped_skills = {"fable-5-1", "fable5-thinking", "graph-engineering", "ai-inventor"}
+    license_info = "UNKNOWN"
+    if name in shipped_skills:
+        license_info = "Apache-2.0 (EOS shipped)"
+    elif skill_md and ep.ENGINE_ROOT in os.path.abspath(skill_md):
+        license_info = "Apache-2.0 (EOS shipped)"
+    elif fm.get("license"):
+        license_info = fm.get("license")
+
+    result = {
+        "name": name,
+        "instances": len(unique),
+        "path": skill_md,
+        "trust": unique[0].get("trust") if unique else None,
+        "source": unique[0].get("source") if unique else None,
+        "license": license_info,
+        "frontmatter": {
+            "name": fm.get("name"),
+            "description": (fm.get("description") or "")[:200],
+        },
+        "hash": skill_hash,
+        "verified": verified,
+        "verification": vinfo,
+        "collisions": coll,
+        "instances_detail": [
+            {"path": e.get("path"), "source": e.get("source"), "trust": e.get("trust")}
+            for e in unique
+        ],
+    }
+
+    if as_json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        print(f"skill: {name}")
+        print(f"  instances: {len(unique)}")
+        print(f"  path: {skill_md or 'not found'}")
+        print(f"  trust: {result['trust']}")
+        print(f"  source: {result['source']}")
+        print(f"  license: {result['license']}")
+        print(f"  hash: {skill_hash or 'n/a'}")
+        print(f"  verified: {verified}")
+        if coll:
+            print(f"  collisions: {len(coll)}")
+            for c in coll:
+                print(f"    - {c.get('kind')}: {c.get('detail', '')}")
+        if len(unique) > 1:
+            print("  shadowing:")
+            for e in unique:
+                print(f"    - {e.get('source')}: {e.get('path')}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="skill_index.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -611,6 +716,8 @@ def main() -> int:
     v = sub.add_parser("verify"); v.add_argument("name")
     v.add_argument("--check", action="append", default=[],
                    help="name of a check this badge attests (repeatable)")
+    p = sub.add_parser("provenance"); p.add_argument("name")
+    p.add_argument("--json", action="store_true")
 
     args = ap.parse_args()
     if args.cmd == "verify":
@@ -642,6 +749,8 @@ def main() -> int:
         for c in res["rejected_sample"]:
             print(f"  - {c['name']} score={c['score']}")
         return 0
+    if args.cmd == "provenance":
+        return provenance_skill(args.name, args.json)
     if args.cmd == "doctor":
         idx, findings = diagnose()
         if args.json:

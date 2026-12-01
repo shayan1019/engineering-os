@@ -30,6 +30,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep  # noqa: E402
+import eos_discipline  # noqa: E402
 
 # Roles that may be selected for a task, in the order EOS prefers them. The
 # list is the *candidate* set; the router decides which of them are needed.
@@ -44,7 +45,7 @@ ROLE_HINTS = [
     ("evidence-analyst", "provenance and evidence-chain claims"),
 ]
 
-MAX_BLOCK_CHARS = 2400
+MAX_BLOCK_CHARS = 6000
 
 
 def load_json(path: str, default=None):
@@ -62,10 +63,12 @@ def route(task: str) -> dict:
     router = os.path.join(ep.ENGINE_ROOT, "router", "route_task.py")
     if not os.path.isfile(router):
         return {}
+    workspace = ep.resolve_workspace()
     try:
         proc = subprocess.run(
-            [sys.executable, router, "--task", task, "--root", ep.resolve_workspace()],
-            capture_output=True, text=True, timeout=120, cwd=ep.resolve_workspace(),
+            [sys.executable, router, "--task", task,
+             "--root", workspace, "--cwd", workspace],
+            capture_output=True, text=True, timeout=120, cwd=workspace,
         )
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -104,15 +107,33 @@ def skills_for(task: str, project: str, limit: int) -> list:
             "path": entry.get("path"),
             "trust": entry.get("trust"),
             "score": entry.get("score"),
+            "reason": "skill-index-ranking",
         })
     return out
 
 
 def gate_for(project: str) -> dict:
-    """The gate suite that will judge a change in this project."""
+    """The gate suite that will judge a change in this project.
+
+    Prefer a real suite over a self-test fixture. `blocked`, `pass`, `fail` and
+    their siblings exist to test the gate itself; suggesting one as the project
+    gate would be a false instruction.
+    """
     gates = load_json(os.path.join(ep.REGISTRY, "GATES.json"), {}) or {}
     suites = ((gates.get("projects") or {}).get(project) or {}).get("suites") or {}
+    fixtures = {"pass", "fail", "mixed", "timeout", "blocked", "missing_binary",
+                "optional_failure"}
+    preferred = {
+        "eos": ("vnext", "engine", "regression", "security"),
+        "bighero": ("market_intel", "thesis_exit", "unit"),
+    }.get(project, ())
+    for name in preferred:
+        suite = suites.get(name) or {}
+        if (suite.get("commands") or []) and suite.get("status") != "NOT_CONFIGURED":
+            return {"suite": name, "description": (suite.get("description") or "")[:160]}
     for name, suite in sorted(suites.items()):
+        if name in fixtures:
+            continue
         if (suite.get("commands") or []) and suite.get("status") != "NOT_CONFIGURED":
             return {"suite": name, "description": (suite.get("description") or "")[:160]}
     for name, suite in sorted(suites.items()):
@@ -132,7 +153,16 @@ def rules_files(workspace: str) -> list:
     return found
 
 
-def build(task: str, project: str, host: str, max_skills: int) -> dict:
+def nexus_metadata(ctx):
+    project_path = ctx.get("project_path")
+    resolved = bool(ctx.get("project") and project_path and os.path.isdir(os.path.join(ctx["workspace"], project_path)))
+    return {"routed": ctx["route_available"], "resolved": resolved,
+            "skills": [{"name": skill["name"], "reason": skill.get("reason")}
+                       for skill in ctx["skills"] if skill.get("name")],
+            "agents": list(ctx.get("specialists") or [])}
+
+
+def build(task: str, project: str, host: str, max_skills: int, session: str = "") -> dict:
     workspace = ep.resolve_workspace()
     routed = route(task)
     resolved = routed.get("resolved") or {}
@@ -150,6 +180,8 @@ def build(task: str, project: str, host: str, max_skills: int) -> dict:
         {
             "name": name,
             "trust": (ranked.get(name) or {}).get("trust"),
+            "path": (ranked.get(name) or {}).get("path"),
+            "reason": (router_skills.get("selection_reasons") or {}).get(name),
             "reasons": (ranked.get(name) or {}).get("reasons"),
         }
         for name in primary
@@ -160,10 +192,20 @@ def build(task: str, project: str, host: str, max_skills: int) -> dict:
     agents = routed.get("agents") or {}
     selected = [a for a in (agents.get("specialists") or [])]
     not_needed = [a for a in (agents.get("not_needed") or [])]
-    orchestrator = agents.get("orchestrator") or "chief-architect"
+    orchestrator = agents.get("orchestrator") or "host-session"
     rationale = agents.get("rationale") or {}
 
     gate = gate_for(resolved_project) if resolved_project else {}
+
+    preflight_ctx = {}
+    try:
+        import preflight as pf
+        project_path = resolved.get("path") or ""
+        cwd = os.path.join(workspace, project_path) if project_path else workspace
+        preflight_ctx = pf.run(task, workspace, resolved_project, cwd, session, use_route=False)
+    except Exception as exc:  # noqa: BLE001 - activation must not crash the host
+        preflight_ctx = {"verdict": "UNKNOWN",
+                         "error": f"{type(exc).__name__}: {exc}"}
 
     return {
         "task": task,
@@ -171,6 +213,8 @@ def build(task: str, project: str, host: str, max_skills: int) -> dict:
         "project": resolved_project or None,
         "project_path": resolved.get("path"),
         "project_source": resolved.get("source"),
+        "tech": resolved.get("tech") or [],
+        "confidence": resolved.get("confidence") or "UNKNOWN",
         "risk": risk.get("level") or "unknown",
         "risk_gate": (risk.get("policy") or {}).get("gate"),
         "kg_required": kg,
@@ -185,6 +229,10 @@ def build(task: str, project: str, host: str, max_skills: int) -> dict:
         "rationale": rationale,
         "roles": [{"name": n, "purpose": p} for n, p in ROLE_HINTS],
         "gate": gate,
+        "preflight": preflight_ctx,
+        "session": session,
+        "route_available": bool(routed),
+        "discipline": eos_discipline.describe(ep.ENGINE_ROOT),
         "host": host,
         "engine": ep.ENGINE_ROOT,
     }
@@ -197,6 +245,7 @@ def render(ctx: dict) -> str:
     how an agent framework becomes unusable.
     """
     lines = ["<eos-context>"]
+    engine_tools = os.path.join(str(ctx.get("engine") or ""), "tools")
     project = ctx.get("project")
     if project:
         lines.append(f"project: {project} (matched by {ctx.get('project_source') or 'unknown'})"
@@ -207,6 +256,23 @@ def render(ctx: dict) -> str:
         lines.append(f"project: unresolved (routing did not match a known project) | risk: {ctx.get('risk')}")
     if ctx.get("domains"):
         lines.append("domains: " + ", ".join(ctx["domains"][:8]))
+    if ctx.get("tech"):
+        lines.append("tech: " + ", ".join(str(item) for item in ctx["tech"][:8]))
+    preflight = ctx.get("preflight") or {}
+    if preflight:
+        map_state = (preflight.get("map") or {}).get("state", "UNKNOWN")
+        work = preflight.get("work") or {}
+        edr_ctx = preflight.get("edr") or {}
+        lines.append(f"preflight: {preflight.get('verdict')} | map={map_state} | "
+                     f"work={work.get('state', 'UNKNOWN')} | edr={edr_ctx.get('state', 'UNKNOWN')}")
+        if work.get("task"):
+            lines.append(f"work: {work.get('task')} [{work.get('state')}] "
+                         f"next: {work.get('next_action') or 'UNKNOWN'}")
+        for blocker in (preflight.get("blockers") or [])[:3]:
+            lines.append(f"preflight blocker: {blocker}")
+        excerpt = (preflight.get("map") or {}).get("excerpt") or ""
+        if excerpt:
+            lines.extend("  " + row for row in excerpt.splitlines()[:12])
     if ctx.get("rules"):
         lines.append("rules in effect: " + ", ".join(ctx["rules"]))
     if ctx.get("skills"):
@@ -215,9 +281,16 @@ def render(ctx: dict) -> str:
             for s in ctx["skills"][:8]
         )
         lines.append("relevant skills: " + names)
-        lines.append("  read a skill file only when the task actually needs it")
+        lines.append("  selection is not usage: if a skill is required, read only its SKILL.md "
+                     "with the host read/skill tool; the guard records the read. If not required, "
+                     "record an explicit SKIPPED reason with "
+                     f'python "{engine_tools}\\skill_usage.py" skipped --skill <name> --reason <why>. '
+                     "Do not load every skill.")
+        for skill in ctx["skills"][:3]:
+            if skill.get("path"):
+                lines.append(f"  skill source: {skill['name']} -> {skill['path']}")
     if ctx.get("specialists"):
-        lines.append("orchestrator: " + str(ctx.get("orchestrator")))
+        lines.append("orchestrator: host session (EOS Core coordinates; no Chief mode required)")
         lines.append("specialists to use: " + ", ".join(ctx["specialists"]))
         purposes = {r["name"]: r["purpose"] for r in ctx["roles"]}
         rationale = ctx.get("rationale") or {}
@@ -232,7 +305,22 @@ def render(ctx: dict) -> str:
             lines.append(f"gate: {ctx['gate']['suite']} is NOT_CONFIGURED - report BLOCKED, never PASS")
         else:
             lines.append(f"gate for this project: eos gate run --project {ctx['project']} --suite {ctx['gate']['suite']}")
+    lines.append("scope input: every approved path must be workspace-relative; "
+                 "pass multiple paths as repeated --scope arguments or a JSON scope array, "
+                 "never as a comma-joined string")
+    lines.append("recovery after BLOCKED: run "
+                 f'python "{engine_tools}\\recovery.py" diagnose --path <path> --task <task>; '
+                 "apply only the returned safe next step, retry at most twice, preserve sealed "
+                 "EDR history, and never bypass another session's ownership, a reviewer, or a "
+                 "CRITICAL human gate")
     lines.append("permissions: only the implementer may write; the others are read-only")
+    lines.append("write gate: EOS prepares the EDR automatically; ATOMIC is auto-approved, "
+                 "STANDARD needs specialist review, CRITICAL needs a human")
+    lines.append("completion: CLOSED decision + PASS gate + tool/skill evidence "
+                 "(`completion.py check`)")
+    lines.append("review: STANDARD/CRITICAL must record inspected and not-inspected surfaces, "
+                 "falsification tests and unknown dispositions (`review_contract.py check`); "
+                 "zero open blockers alone is not completion")
     lines.append("procedure: use the specialists above, delegate the change to the implementer, "
                  "review it, then verify with the gate")
     lines.append("a PASS claim requires a gate artifact; an agent's own statement is never evidence")
@@ -240,7 +328,7 @@ def render(ctx: dict) -> str:
     block = "\n".join(lines)
     if len(block) > MAX_BLOCK_CHARS:
         block = block[: MAX_BLOCK_CHARS - 20] + "\n...(truncated)</eos-context>"
-    return block
+    return eos_discipline.render(ctx.get("discipline") or {}) + "\n" + block
 
 
 def main() -> int:
@@ -251,8 +339,10 @@ def main() -> int:
                          "task with quotes or shell characters never reaches a command line)")
     ap.add_argument("--project", default="")
     ap.add_argument("--host", default="opencode")
+    ap.add_argument("--session", default="")
     ap.add_argument("--max-skills", type=int, default=6)
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--nexus-metadata", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     task = args.task
@@ -268,10 +358,12 @@ def main() -> int:
     if not task:
         print("BLOCKED: empty task")
         return 1
-    ctx = build(task, args.project, args.host, max(1, args.max_skills))
+    ctx = build(task, args.project, args.host, max(1, args.max_skills), args.session)
     if args.json:
         print(json.dumps(ctx, indent=2, ensure_ascii=False))
     else:
+        if args.nexus_metadata:
+            print("EOS_NEXUS_V1 " + json.dumps(nexus_metadata(ctx)))
         print(render(ctx))
     return 0
 

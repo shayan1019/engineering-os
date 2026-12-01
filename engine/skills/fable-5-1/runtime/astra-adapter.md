@@ -1,19 +1,10 @@
-# Astra Adapter (optional, provenance/reference only)
+# GPT-6.2 Astra public guidance
 
-*New synthesis (Stage 4). Provider-mapping reference only — nothing in `core/*.md`, `graph/*.md`, or the other `runtime/*.md` files reads this file or branches on it.*
+EOS applies [the shared activation discipline](../core/activation-discipline.md) for each provider. `fable-5-1` remains the skill identifier for existing routing, installation and evidence references. Its companion `fable5-thinking` remains available on existing routes.
 
-## Evidence status: external reference only, not repository-verified
+The current GPT-6.2 guidance informs explicit outcome criteria, reversible assumptions, end-to-end ownership and regression evidence. The reasoning and tools guides also inform concise context, native tool contracts, batching independent calls and retaining durable work state across host or model changes. Provider capabilities require evidence from the actual host. A context supplied to one host is not evidence that the agent used a skill, delegated a task or passed a gate.
 
-GPT Astra is **not installed, not configured, and not present anywhere in this repository** — it does not appear in `.agents/registry/COMPATIBILITY.json`'s `runtime_matrix` at all (that file covers opencode, claude, codex, gemini only). Every statement below is sourced from an external research document's description of Astra's public API guidance, pasted into this workspace's conversation history — it is **not** authoritative runtime evidence per `runtime/capability-model.md`'s tier system, and does not qualify as `known`, `runtime-detected`, or `configured`. It is included only because that research document is what originally motivated Astra as a capability-model inspiration for this package.
-
-| Flag | Tier | Basis |
-|---|---|---|
-| `async_tools` | unknown (external doc only) | The source research document describes asynchronous tool calling as a documented Astra feature. No independent verification exists in this repository. |
-| `mid_turn_steering` | unknown (external doc only) | The source research document describes mid-turn steering as a documented Astra feature. No independent verification exists in this repository. |
-| `subagents` | unknown (external doc only) | The source research document describes multi-agent orchestration support. No independent verification exists in this repository. |
-| `structured_output` | unknown (external doc only) | The source research document describes structured-output support. No independent verification exists in this repository. |
-| `persistent_state` | unknown (external doc only) | The source research document describes persisted reasoning/compaction-aware operation. No independent verification exists in this repository. |
-| `parallel_tool_support` | unknown (external doc only) | Not independently confirmed. |
-| `history_constraints` | unknown (external doc only) | Not independently confirmed. |
-
-**Every row is `unknown` by this repository's own evidence standard.** `runtime/fallback-behavior.md`'s conservative path applies across the board for Astra until (if ever) it is actually installed/configured in this workspace and produces `runtime-detected` or `configured` evidence, per `runtime/capability-model.md`. This file exists to document the inspiration honestly, not to grant Astra a privileged capability profile it hasn't earned in this repository.
+- [Using GPT-6.2 Astra](https://developers.openai.com/api/docs/guides/latest-model/gpt-6.2-astra)
+- [Reasoning best practices](https://developers.openai.com/api/docs/guides/reasoning-best-practices)
+- [Using tools](https://developers.openai.com/api/docs/guides/tools)
+- [Building agents](https://developers.openai.com/tracks/building-agents)

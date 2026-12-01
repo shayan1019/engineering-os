@@ -32,15 +32,140 @@
 // shapes share the same core, and neither imports anything the host has to
 // provide.
 
-import { spawn } from "node:child_process"
-import { mkdtempSync, writeFileSync, rmSync, readdirSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join, dirname, resolve } from "node:path"
+import { spawn, spawnSync } from "node:child_process"
+import { mkdtempSync, writeFileSync, rmSync, readFileSync, realpathSync, statSync, existsSync } from "node:fs"
+import { appendFile, mkdir, readFile, realpath, rename, stat } from "node:fs/promises"
+import { createHash, randomUUID } from "node:crypto"
+import { homedir, tmpdir } from "node:os"
+import { join, dirname, resolve, isAbsolute } from "node:path"
 
-const MAX_BLOCK_CHARS = 2400
+const MAX_BLOCK_CHARS = 8000
 const MAX_TASK_CHARS = 4000
-const TIMEOUT_MS = 20000
+const TIMEOUT_MS = 60000
 const CACHE_LIMIT = 32
+
+// ENGINE-RESOLVER BEGIN
+// This block is identical in eos-guard.js and eos-activation.js (a test enforces
+// it). It is duplicated because the host loads every file in the plugin
+// directory as a plugin, so a shared helper module cannot live there.
+//
+// Order, and nothing else:
+//   1. <workspace>/.agents     the project's own control plane, explicit
+//   2. EOS_ENGINE              explicit operator override
+//   3. EOS_HOME/config.json    active_version, verified against its manifest
+// Anything invalid returns `problem` and an empty engine. There is no fallback
+// to another installed version: running an engine nobody activated is worse
+// than refusing to run.
+const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/
+const samePath = (a, b) => {
+  const left = realpathSync.native(a)
+  const right = realpathSync.native(b)
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
+}
+const readJson = (path) => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, ""))
+const digest = (data) => createHash("sha256").update(data).digest("hex").toUpperCase()
+
+function usablePython(candidate) {
+  if (!candidate) return false
+  try {
+    const probe = spawnSync(candidate, ["-c", "import sys; print(sys.version_info[0])"], {
+      windowsHide: true, timeout: 1500, encoding: "utf8",
+    })
+    return probe.status === 0 && /^3\s*$/.test(String(probe.stdout || "").trim())
+  } catch { return false }
+}
+
+function systemPython() {
+  const configured = process.env.EOS_PYTHON || ""
+  if (configured && isAbsolute(configured)) return configured
+  const candidates = configured ? [configured] : []
+  if (process.platform === "win32") {
+    try {
+      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8" })
+      candidates.push(...String(located.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
+    } catch {}
+  }
+  candidates.push(process.platform === "win32" ? "python" : "python3")
+  return candidates.find(usablePython) || candidates[0]
+}
+
+function runtimePython(prefix) {
+  return join(prefix, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3")
+}
+
+function activeEngine(home, verifyTools = true) {
+  if (existsSync(join(home, "state", "activation-txn.json"))) {
+    throw new Error("an EOS version change was interrupted; run: eos recover")
+  }
+  let config
+  try {
+    config = readJson(join(home, "config.json"))
+  } catch (error) {
+    throw new Error(`config.json is missing or invalid: ${error.message}`)
+  }
+  const active = config && config.active_version
+  if (typeof active !== "string" || !VERSION_NAME.test(active)) {
+    throw new Error("config.json has no valid active_version")
+  }
+  const records = (Array.isArray(config.versions) ? config.versions : [])
+    .filter((item) => item && item.version === active)
+  if (records.length !== 1) {
+    throw new Error(`config.json has ${records.length} record(s) for active_version ${active}`)
+  }
+  const dir = join(home, "versions", active)
+  if (!samePath(String(records[0].dir), dir)) {
+    throw new Error(`active_version ${active} is not recorded at ${dir}`)
+  }
+  const manifest = readJson(join(dir, "install-manifest.json"))
+  if (manifest.version !== active || !Array.isArray(manifest.entries)) {
+    throw new Error(`install manifest does not describe ${active}`)
+  }
+  const entries = manifest.entries.filter((item) => String(item.rel).startsWith("engine/"))
+  const feed = entries.map((item) => `${item.rel.slice(7)}:${item.sha256}\n`).join("")
+  if (digest(feed) !== String(records[0].engine_manifest_sha256).toUpperCase()) {
+    throw new Error(`install manifest hash does not match config.json for ${active}`)
+  }
+  if (!verifyTools) return { engine: join(dir, "engine"), entries }
+  for (const item of entries) {
+    if (!/^engine\/tools\/[^/]+\.py$/.test(item.rel)) continue
+    if (digest(readFileSync(join(dir, item.rel))) !== item.sha256) {
+      throw new Error(`installed engine file was changed: ${item.rel}`)
+    }
+  }
+  let python = process.env.EOS_PYTHON || ""
+  if (!python && manifest.runtime_mode === "bundled") {
+    python = runtimePython(dir)
+    if (!existsSync(python)) throw new Error(`bundled runtime is missing for ${active}`)
+  }
+  return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
+}
+
+function locateEngine(workspace) {
+  try {
+    const local = workspace ? join(workspace, ".agents") : ""
+    if (local && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
+      const bundled = [
+        join(workspace, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
+        join(workspace, "engineering-os", "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
+      ].find((candidate) => existsSync(candidate))
+      return { engine: local, python: bundled || systemPython(), source: bundled ? "workspace-bundled" : "workspace", version: "" }
+    }
+    const override = process.env.EOS_ENGINE
+    if (override) {
+      if (!["decision.py", "eos_activate.py"].every((name) => existsSync(join(override, "tools", name)))) {
+        throw new Error(`EOS_ENGINE is not an EOS engine: ${override}`)
+      }
+      const bundled = runtimePython(dirname(resolve(override)))
+      const python = process.env.EOS_PYTHON || (existsSync(bundled) ? bundled : systemPython())
+      return { engine: override, python, source: "EOS_ENGINE", version: "" }
+    }
+    return activeEngine(process.env.EOS_HOME ||
+      join(process.env.USERPROFILE || process.env.HOME || "", ".eos"))
+  } catch (error) {
+    return { engine: "", python: "", source: "", version: "", problem: error.message }
+  }
+}
+// ENGINE-RESOLVER END
 
 /**
  * The command that produces the context block.
@@ -50,7 +175,7 @@ const CACHE_LIMIT = 32
  * of them may reach a command interpreter. `EOS_ACTIVATE_COMMAND` (a JSON
  * array) exists so the test can substitute a fake engine.
  */
-function activateCommand() {
+function activateCommand(cwd) {
   const override = process.env.EOS_ACTIVATE_COMMAND
   if (override) {
     try {
@@ -60,29 +185,9 @@ function activateCommand() {
       // A broken override is ignored; the normal resolution continues.
     }
   }
-  const home = process.env.EOS_HOME || (process.env.USERPROFILE || process.env.HOME || "") + "/.eos"
-  const versions = join(home, "versions")
-  let python = process.env.EOS_PYTHON || ""
-  if (!python) {
-    let newest = ""
-    try {
-      for (const name of readdirSync(versions)) {
-        if (name > newest) newest = name
-      }
-    } catch {
-      // No versions directory: fall back to the interpreter on PATH.
-    }
-    if (newest) {
-      python = join(versions, newest, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3")
-    }
-  }
-  if (!python) python = process.platform === "win32" ? "python" : "python3"
-  let engine = process.env.EOS_ENGINE || ""
-  if (!engine && python.includes("versions")) {
-    engine = resolve(dirname(python), "..", "..", "engine")
-  }
-  if (!engine) engine = join(home, "engine")
-  return [python, join(engine, "tools", "eos_activate.py")]
+  const live = locateEngine(cwd)
+  if (live.problem) throw new Error(live.problem)
+  return [live.python, join(live.engine, "tools", "eos_activate.py")]
 }
 
 function run(args, cwd) {
@@ -96,7 +201,8 @@ function run(args, cwd) {
     let child
     try {
       child = spawn(args[0], args.slice(1), { cwd, windowsHide: true })
-    } catch {
+    } catch (error) {
+      debug(error)
       done(null)
       return
     }
@@ -108,7 +214,10 @@ function run(args, cwd) {
     child.stderr?.on("data", (d) => {
       if (err.length < 2000) err += d.toString()
     })
-    child.on("error", () => done(null))
+    child.on("error", (error) => {
+      debug(error)
+      done(null)
+    })
     const timer = setTimeout(() => {
       try {
         child.kill()
@@ -118,7 +227,10 @@ function run(args, cwd) {
     child.on("close", (code) => {
       clearTimeout(timer)
       if (code === 0 && out.trim()) done(out.trim())
-      else done(null)
+      else {
+        debug(new Error(`EOS activation subprocess exited ${code}; stdout=${out.length} bytes, stderr=${err.length} bytes`))
+        done(null)
+      }
     })
   })
 }
@@ -132,7 +244,11 @@ function debug(error) {
   console.error("EOS activation error:", error && error.stack ? error.stack : error)
 }
 
-async function activateBlock(task, cwd) {
+function debugStatus(message) {
+  if (process.env.EOS_ACTIVATION_DEBUG) console.error("EOS activation:", message)
+}
+
+async function activateBlock(task, cwd, session) {
   let taskFile = null
   try {
     // The task is handed over in a file, never on a command line: a task may
@@ -141,18 +257,92 @@ async function activateBlock(task, cwd) {
     const dir = mkdtempSync(join(tmpdir(), "eos-task-"))
     taskFile = join(dir, "task.txt")
     writeFileSync(taskFile, task, "utf8")
-    const block = await run([...activateCommand(), "--task-file", taskFile], cwd)
-    if (!block) return ""
-    return block.length > MAX_BLOCK_CHARS ? block.slice(0, MAX_BLOCK_CHARS) : block
+    const args = [...activateCommand(cwd), "--task-file", taskFile]
+    const metadataSupported = args[1] && await stat(join(dirname(args[1]), "eos_discipline.py"))
+      .then((file) => file.isFile(), () => false)
+    debugStatus(`request received; observation metadata ${metadataSupported ? "available" : "unavailable"}`)
+    if (metadataSupported) args.push("--nexus-metadata")
+    if (session) args.push("--session", String(session))
+    let block = await run(args, cwd)
+    if (!block) block = unavailableBlock("the engine returned no context")
+    if (metadataSupported && block.startsWith("EOS_NEXUS_V1 ")) {
+      const newline = block.indexOf("\n")
+      if (newline > 0) {
+        const metadata = JSON.parse(block.slice(13, newline))
+        block = block.slice(newline + 1)
+        nexusActivated(cwd, session, metadata)
+      }
+    } else {
+      // Older workspace engines return the rendered context without the metadata envelope.
+      const resolved = /^<eos-context>\r?\nproject: [^\r\n]+ \(matched by [^\r\n]+\) \| risk: /u.test(block)
+      nexusActivated(cwd, session, { resolved, routed: resolved })
+    }
+    debugStatus("context rendered")
+    return withDiscipline(block)
   } catch (error) {
     debug(error)
-    return ""
+    return withDiscipline(unavailableBlock(error && error.message ? error.message : "unknown error"))
   } finally {
     if (taskFile) {
       try {
         rmSync(dirname(taskFile), { recursive: true, force: true })
       } catch {}
     }
+  }
+}
+
+function withDiscipline(block) {
+  const envelope = /^<eos-discipline(?: [^>\r\n]*)?>\r?\n?[\s\S]*?<\/eos-discipline>\r?\n?/
+  const original = block.match(envelope)?.[0]
+  let policy = original?.replace(/\r\n/g, "\n")
+  const home = nexusHome()
+  if (existsSync(join(home, "config.json"))) {
+    policy = ""
+    try {
+      const active = activeEngine(home, false)
+      const rel = "skills/fable-5-1/core/activation-discipline.md"
+      const path = join(active.engine, rel)
+      const entry = active.entries.find((item) => item.rel === "engine/" + rel)
+      if (entry && statSync(path).size <= 1601) {
+        const bytes = readFileSync(path)
+        const parsed = /^<!-- eos-discipline revision=([1-9][0-9]{0,3}) -->\n([\s\S]+)$/
+          .exec(bytes.toString("utf8").replace(/\r\n/g, "\n").trim())
+        if (parsed && digest(bytes) === entry.sha256 && parsed[2].trim().length <= 1500) {
+          const body = parsed[2].trim()
+          policy = `<eos-discipline revision="${parsed[1]}" sha256="${digest(body).toLowerCase()}">\n${body}\n</eos-discipline>\n`
+        }
+      }
+    } catch (error) { debug(error) }
+  }
+  const receipt = /^<eos-discipline revision="([1-9][0-9]{0,3})" sha256="([0-9a-f]{64})">\n([\s\S]+)\n<\/eos-discipline>/
+    .exec(policy || "")
+  const fields = receipt && digest(receipt[3]).toLowerCase() === receipt[2]
+    ? { version: "revision-" + receipt[1], content_sha256: receipt[2] } : null
+  const text = ((policy || "") + (original ? block.slice(original.length) : block)).slice(0, MAX_BLOCK_CHARS)
+  return { text, fields, observed: false }
+}
+
+function observeDiscipline(cwd, event, block) {
+  if (block.observed) return
+  block.observed = true
+  const model = safeIdentifier(event?.model?.id || event?.model?.modelID || event?.model)
+  nexusEvent(cwd, sessionKey(event), block.fields ? "discipline.injected" : "discipline.unavailable",
+    { ...block.fields, model, mechanism: "opencode-system-context" })
+}
+
+function unavailableBlock(reason) {
+  const text = String(reason || "unknown").slice(0, 300)
+  return "<eos-context status=\"UNAVAILABLE\">EOS activation failed: " + text +
+    ". Do not assume EOS is active. The write guard still enforces decisions.</eos-context>"
+}
+
+function contextEpoch(cwd) {
+  try {
+    const path = join(cwd, ".agents", "state", "context.epoch")
+    if (!existsSync(path)) return "0"
+    return String(statSync(path).mtimeMs) + ":" + readFileSync(path, "utf8").trim()
+  } catch {
+    return "0"
   }
 }
 
@@ -167,12 +357,14 @@ async function activateBlock(task, cwd) {
  */
 const activations = new Map()
 
-function activationFor(key, task, cwd) {
+function activationFor(key, task, cwd, session) {
+  const live = locateEngine(cwd)
+  const epoch = `${contextEpoch(cwd)}|${live.engine}|${live.problem || ""}`
   const known = activations.get(key)
-  if (known && known.task === task) return known.block
-  const block = activateBlock(task, cwd)
+  if (known && known.task === task && known.epoch === epoch) return known.block
+  const block = activateBlock(task, cwd, session || key)
   activations.delete(key)
-  activations.set(key, { task, block })
+  activations.set(key, { task, epoch, block })
   while (activations.size > CACHE_LIMIT) {
     const oldest = activations.keys().next().value
     if (oldest === undefined) break
@@ -183,13 +375,12 @@ function activationFor(key, task, cwd) {
 
 /**
  * A task text, or "" when the turn carries nothing the router can resolve.
- * An empty turn carries no task, and an oversized message is not a task.
  */
 function taskText(value) {
   if (typeof value !== "string") return ""
-  const text = value.trim()
-  if (!text || text.length > MAX_TASK_CHARS) return ""
-  return text
+  // A long request is still a request: dropping it left exactly the biggest tasks
+  // without EOS context. The router needs its beginning, so it is cut, not skipped.
+  return value.trim().slice(0, MAX_TASK_CHARS)
 }
 
 function partText(part) {
@@ -243,15 +434,281 @@ function sessionKey(event) {
   return id || "default"
 }
 
+const NEXUS_STREAM_BYTES = 2 * 1024 * 1024
+const nexusSinks = new Map()
+
+function safeIdentifier(value) {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,95}$/.test(value) &&
+    !/(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]+|xox[baprs]-[A-Za-z0-9-]+|AKIA[A-Z0-9]{16})/i.test(value)
+    ? value : undefined
+}
+
+function nexusHome() {
+  return resolve(process.env.EOS_HOME || join(homedir(), ".eos"))
+}
+
+function nexusEvent(cwd, session, kind, fields = {}) {
+  if (!/^[a-zA-Z0-9_-]{1,95}$/.test(session || "") || session === "default") return
+  let sink = nexusSinks.get(cwd)
+  if (!sink) {
+    if (nexusSinks.size >= CACHE_LIMIT) return
+    sink = { queue: [], losses: new Set(), sessions: new Set(), draining: false }
+    nexusSinks.set(cwd, sink)
+  }
+  // A hot session never waits for disk. The observation queue drops excess
+  // work and reports loss once the consumer can keep up again.
+  if (sink.queue.length >= 128) {
+    if (sink.losses.size < 64) sink.losses.add(session)
+    return
+  }
+  sink.queue.push({ session, kind, fields, ts: new Date().toISOString() })
+  if (sink.draining) return
+  sink.draining = true
+  setImmediate(() => void drainNexus(cwd, sink))
+}
+
+function encodeNexus(kind, fields, ts = new Date().toISOString()) {
+  return JSON.stringify({ schema: 1, id: randomUUID(), ts, host: "opencode", kind, ...fields }) + "\n"
+}
+
+async function drainNexus(cwd, sink) {
+  try {
+    const normalized = (await realpath(cwd)).replace(/\\/g, "/").replace(/\/$/, "")
+    const key = createHash("sha256").update(process.platform === "win32" ? normalized.toLowerCase() : normalized).digest("hex").slice(0, 24)
+    const directory = join(await realpath(nexusHome()).catch(() => nexusHome()), "evidence", "nexus", key)
+    await mkdir(directory, { recursive: true })
+    const equal = (left, right) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right
+    if (!equal(await realpath(directory), directory)) throw new Error("NEXUS evidence path is redirected")
+    while (sink.queue.length || sink.losses.size) {
+      const lost = sink.losses.values().next().value
+      const event = sink.queue.length ? sink.queue.shift() : { session: lost, kind: "telemetry.loss", fields: {} }
+      if (event.kind === "telemetry.loss") sink.losses.delete(event.session)
+      const path = join(directory, `${event.session}.jsonl`)
+      try {
+        const existing = await realpath(path).catch(() => null)
+        if (existing && !equal(existing, path)) continue
+        const info = existing ? await stat(path) : null
+        if (info && (!info.isFile() || info.nlink !== 1)) continue
+        if (info && info.size >= NEXUS_STREAM_BYTES) {
+          await rename(path, path + ".previous")
+          await appendFile(path, encodeNexus("telemetry.loss", {}))
+        }
+        await appendFile(path, encodeNexus(event.kind, event.fields, event.ts))
+      } catch {
+        if (event.kind !== "telemetry.loss" && sink.losses.size < 64) sink.losses.add(event.session)
+      }
+    }
+  } catch (error) {
+    debug(error)
+    for (const event of sink.queue.splice(0)) {
+      if (sink.losses.size < 64) sink.losses.add(event.session)
+    }
+  } finally {
+    sink.draining = false
+  }
+}
+
+function nexusActivated(cwd, session, metadata) {
+  if (!/^[a-zA-Z0-9_-]{1,95}$/.test(session || "") || session === "default") return
+  const first = !nexusSinks.get(cwd)?.sessions.has(session)
+  nexusEvent(cwd, session, first ? "session.started" : "session.resumed")
+  const activeSink = nexusSinks.get(cwd)
+  if (activeSink && !activeSink.sessions.has(session)) {
+    activeSink.sessions.add(session)
+    if (activeSink.sessions.size > 128) activeSink.sessions.delete(activeSink.sessions.values().next().value)
+  }
+  if (process.platform === "win32") setImmediate(() => void tryNexusOpen(cwd, session))
+  if (metadata.routed === true) nexusEvent(cwd, session, "query.routed")
+  if (metadata.resolved === true) nexusEvent(cwd, session, "context.resolved")
+  for (const entry of (Array.isArray(metadata.skills) ? metadata.skills : []).slice(0, 8)) {
+    const skill = safeIdentifier(typeof entry === "string" ? entry : entry?.name)
+    if (skill) nexusEvent(cwd, session, "skill.selected", { skill, reason: entry?.reason })
+  }
+  for (const entry of (Array.isArray(metadata.agents) ? metadata.agents : []).slice(0, 6)) {
+    const agent = safeIdentifier(entry)
+    if (agent) nexusEvent(cwd, session, "agent.selected", { agent })
+  }
+}
+
+async function tryNexusOpen(cwd, session) {
+  try {
+    const home = nexusHome()
+    const prefPath = join(home, "nexus", "preferences.json")
+    if ((await stat(prefPath)).size > 32768) return
+    const preferences = JSON.parse((await readFile(prefPath, "utf8")).replace(/^\uFEFF/, ""))
+    if (preferences.autoOpen !== true) return
+    const configPath = join(home, "config.json")
+    if ((await stat(configPath)).size > 32768) return
+    const config = JSON.parse((await readFile(configPath, "utf8")).replace(/^\uFEFF/, ""))
+    const version = config.active_version
+    if (typeof version !== "string" || !VERSION_NAME.test(version)) return
+    const prefix = join(home, "versions", version)
+    const executable = join(prefix, "eos.exe")
+    const manifest = JSON.parse(await readFile(join(prefix, "install-manifest.json"), "utf8"))
+    const entry = manifest.entries?.find((item) => item.rel === "eos.exe")
+    if (!entry || digest(await readFile(executable)) !== String(entry.sha256).toUpperCase()) return
+    const child = spawn(executable, ["nexus", "--auto", "--workspace", cwd, "--session", session, "--host", "opencode"],
+      { detached: true, stdio: "ignore", windowsHide: true })
+    child.on("error", debug)
+    child.unref()
+  } catch { /* observing has no effect on the host */ }
+}
+
+function toolObservation(cwd, event, mode, children, pendingSkills) {
+  const session = event?.sessionID
+  const tool = safeIdentifier(event?.tool)
+  if (!tool || !session || (!nexusSinks.get(cwd)?.sessions.has(session) && !children.has(session))) return
+  const callId = event.callID || event.toolCallID || event.callId || event.id
+  const correlation = typeof callId === "string" ? createHash("sha256").update(callId).digest("hex").slice(0, 24) : undefined
+  nexusEvent(cwd, session, `tool.${mode}`, { tool, correlation })
+  if (tool !== "skill") return
+  const skill = safeIdentifier(event.input?.id || event.input?.name)
+  const key = correlation ? `${session}:${correlation}` : null
+  if (mode === "started" && skill && key) {
+    if (pendingSkills.size >= 128) pendingSkills.delete(pendingSkills.keys().next().value)
+    pendingSkills.set(key, skill)
+  } else if (mode !== "started") {
+    const loaded = skill || pendingSkills.get(key)
+    pendingSkills.delete(key)
+    if (mode === "completed" && loaded) nexusEvent(cwd, session, "skill.loaded", { skill: loaded, correlation })
+    if (mode === "failed" && loaded) nexusEvent(cwd, session, "skill.unavailable", { skill: loaded, correlation })
+  }
+}
+
+function observeRuntime(cwd, event, children, steps, activeAgents) {
+  const data = event?.data || event?.properties || {}
+  const location = event?.location?.directory || data.location?.directory
+  const normalized = (path) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path)
+  if (typeof location === "string" && normalized(location) !== normalized(cwd)) return
+  const session = data.sessionID
+  if (!session) return
+  const known = (id) => nexusSinks.get(cwd)?.sessions.has(id) || children.has(id)
+  if (event.type === "session.created" && data.parentID && known(data.parentID)) {
+    if (children.size >= 128) children.delete(children.keys().next().value)
+    children.set(session, { parent: data.parentID, agent: safeIdentifier(data.agent), running: false })
+    return
+  }
+  if (!known(session)) return
+  const child = children.get(session)
+  const correlation = safeIdentifier(data.assistantMessageID)
+  if (event.type === "session.step.started") {
+    const provider = safeIdentifier(data.model?.providerID)
+    const model = safeIdentifier(data.model?.id || data.model?.modelID)
+    if (correlation) {
+      if (steps.size >= 256) steps.delete(steps.keys().next().value)
+      steps.set(correlation, { provider, model })
+    }
+    nexusEvent(cwd, session, "session.resumed")
+    const currentAgent = safeIdentifier(data.agent)
+    if (!activeAgents.has(session) && currentAgent) {
+      if (activeAgents.size >= 128) activeAgents.delete(activeAgents.keys().next().value)
+      activeAgents.set(session, currentAgent)
+      if (!child) nexusEvent(cwd, session, "agent.started", { agent: currentAgent, correlation: session })
+    }
+    if (child && !child.running) {
+      const agent = currentAgent || child.agent
+      if (agent) {
+        child.agent = agent
+        child.running = true
+        nexusEvent(cwd, child.parent, "agent.started", { agent, correlation: session,
+          parent: children.get(child.parent)?.agent || activeAgents.get(child.parent) })
+      }
+    }
+    if (model || provider) nexusEvent(cwd, session, "model.reported", { model, provider, correlation })
+  } else if (event.type === "session.step.ended") {
+    const fields = { ...steps.get(correlation), correlation }
+    steps.delete(correlation)
+    for (const [key, value] of [["input_tokens", data.tokens?.input], ["output_tokens", data.tokens?.output], ["cost", data.cost]]) {
+      if (Number.isFinite(value) && value >= 0) fields[key] = value
+    }
+    nexusEvent(cwd, session, "model.reported", fields)
+  } else if (event.type === "session.skill.activated") {
+    const skill = safeIdentifier(data.name)
+    if (skill) nexusEvent(cwd, session, "skill.loaded", { skill, correlation: safeIdentifier(data.id) })
+  } else if (event.type === "permission.replied" && data.reply === "reject") {
+    nexusEvent(cwd, session, "security.denied", { correlation: safeIdentifier(data.requestID) })
+  } else if (event.type === "session.deleted" || event.type?.startsWith("session.execution.")) {
+    const terminal = event.type.split(".").at(-1)
+    nexusEvent(cwd, session, terminal === "deleted" ? "session.ended" : "session.idle")
+    const agent = activeAgents.get(session)
+    if (agent && !child && terminal !== "deleted") {
+      nexusEvent(cwd, session, terminal === "succeeded" ? "agent.completed" : "agent.failed", { agent, correlation: session })
+    }
+    activeAgents.delete(session)
+    if (child?.running && ["succeeded", "failed", "interrupted"].includes(terminal)) {
+      nexusEvent(cwd, child.parent, terminal === "succeeded" ? "agent.completed" : "agent.failed",
+        { agent: child.agent, correlation: session })
+      child.running = false
+    }
+    if (terminal === "deleted") children.delete(session)
+  }
+}
+
+async function observeV2(ctx, cwd) {
+  const children = new Map()
+  const steps = new Map()
+  const activeAgents = new Map()
+  const pendingSkills = new Map()
+  const lastMcpCheck = new Map()
+  await ctx.tool?.hook("execute.before", (event) => toolObservation(cwd, event, "started", children, pendingSkills))
+  await ctx.tool?.hook("execute.after", (event) => {
+    if (event.status === "completed" || event.status === "error") {
+      toolObservation(cwd, event, event.status === "completed" ? "completed" : "failed", children, pendingSkills)
+    }
+  })
+  await ctx.session.hook("model.request", (event) => {
+    if (event.kind !== "primary") return
+    const session = event.sessionID
+    if (!nexusSinks.get(cwd)?.sessions.has(session) && !children.has(session)) return
+    const model = safeIdentifier(event.model?.id)
+    const provider = safeIdentifier(event.model?.providerID)
+    nexusEvent(cwd, session, "session.heartbeat")
+    if (model || provider) nexusEvent(cwd, session, "model.reported", { model, provider })
+    if (typeof ctx.mcp?.list === "function" && Date.now() - (lastMcpCheck.get(session) || 0) > 15000) {
+      if (lastMcpCheck.size >= 128) lastMcpCheck.delete(lastMcpCheck.keys().next().value)
+      lastMcpCheck.set(session, Date.now())
+      void reportMcp(ctx, cwd, session)
+    }
+  })
+  if (typeof ctx.event?.subscribe === "function") {
+    const controller = new AbortController()
+    void (async () => {
+      try {
+        for await (const event of ctx.event.subscribe({ signal: controller.signal,
+          types: ["session.created", "session.deleted", "session.step.started", "session.step.ended", "session.skill.activated",
+            "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.replied"] })) {
+          observeRuntime(cwd, event, children, steps, activeAgents)
+        }
+      } catch (error) { debug(error) }
+    })()
+    return () => controller.abort()
+  }
+}
+
+async function reportMcp(ctx, cwd, session) {
+  try {
+    const result = await ctx.mcp.list()
+    const entries = Array.isArray(result) ? result : result?.data
+    if (!Array.isArray(entries)) return
+    for (const item of entries.slice(0, 64)) {
+      const server = safeIdentifier(item?.name)
+      if (!server) continue
+      const status = typeof item.status === "string" ? item.status : item.status?.type || item.status?.status
+      const observed = ["connected", "pending", "disabled", "failed", "needs_auth"].includes(status) ? status : undefined
+      nexusEvent(cwd, session, "mcp.reported", { server, connection_status: observed })
+    }
+  } catch (error) { debug(error) }
+}
+
 async function resolveBlock(event, cwd) {
   const key = sessionKey(event)
   // The context event carries the transcript, not the prompt draft, so the
   // task comes from the messages when they are readable and from the entry the
   // prompt hook warmed otherwise.
   const task = taskText(event && event.prompt && event.prompt.text) || latestUserTask(event && event.messages)
-  if (task) return await activationFor(key, task, cwd)
+  if (task) return await activationFor(key, task, cwd, key)
   const known = activations.get(key)
-  return known ? await known.block : ""
+  return known ? await known.block : null
 }
 
 async function install(ctx) {
@@ -271,7 +728,7 @@ async function install(ctx) {
         return
       }
       const known = activations.get(key)
-      if (!known || known.task !== task) activationFor(key, task, cwd)
+      if (!known || known.task !== task) activationFor(key, task, cwd, key)
     } catch (error) {
       debug(error)
     }
@@ -281,21 +738,38 @@ async function install(ctx) {
     try {
       const block = await resolveBlock(event, cwd)
       if (!block) return
-      if (Array.isArray(event.system)) event.system.push({ type: "text", text: block })
+      if (Array.isArray(event.system)) {
+        event.system.push({ type: "text", text: block.text })
+        observeDiscipline(cwd, event, block)
+      }
     } catch (error) {
       debug(error)
     }
   })
+
+  // A compacted session must re-read the current map and work state instead of
+  // reusing the block that was valid before compaction.
+  try {
+    if (typeof ctx.session.hook === "function") {
+      await ctx.session.hook("compaction", (event) => {
+        activations.delete(sessionKey(event))
+      })
+    }
+  } catch {
+    // The host may not expose compaction; context epoch still invalidates.
+  }
 }
 
 async function serveV1(input, output, cwd) {
   try {
     const task = taskText(lastUserText(input))
     if (!task) return
-    const block = await activationFor(sessionKey(input), task, cwd)
+    const block = await activationFor(sessionKey(input), task, cwd, sessionKey(input))
     if (!block) return
-    if (Array.isArray(output?.system)) output.system.push(block)
-    else if (typeof output?.system === "string") output.system = output.system + "\n" + block
+    if (Array.isArray(output?.system)) output.system.push(block.text)
+    else if (typeof output?.system === "string") output.system = output.system + "\n" + block.text
+    else return
+    observeDiscipline(cwd, input, block)
   } catch (error) {
     debug(error)
   }
@@ -305,8 +779,15 @@ export default {
   // V2 reads this definition: `id` identifies the plugin in status and
   // diagnostics, `setup` registers hooks on the domains that own them.
   id: "eos.activation",
+  // Exposed on the definition, not as a named export: a V1 host treats every
+  // exported function as a plugin.
+  resolveEngine: locateEngine,
   async setup(ctx) {
+    debugStatus("registering OpenCode hooks")
     await install(ctx)
+    try {
+      return await observeV2(ctx, (ctx?.location?.directory) || process.cwd())
+    } catch (error) { debug(error) }
   },
   // V1 hosts call `server()`; V2 reads `id`/`setup` and ignores it. One
   // deployed file therefore works on either host.
@@ -317,3 +798,5 @@ export default {
     }
   },
 }
+
+
