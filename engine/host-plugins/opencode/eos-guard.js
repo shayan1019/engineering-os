@@ -1535,6 +1535,51 @@ export function classifyShell(command, workspace = "") {
   return shellVerdict(effect, reasons.join("; "), inspectable ? targets : [])
 }
 
+/**
+ * For hosts whose own permission system governs the shell (Claude Code, Codex):
+ * object only when a command reaches EOS state or the engine mirror, or changes
+ * the installed product or its approvals. Everything else is left to the host.
+ */
+export function guardedShell(command, workspace = "", eosHome = "") {
+  const text = String(command || "")
+  const home = process.env.USERPROFILE || process.env.HOME || ""
+  const state = eosHome || process.env.EOS_HOME || join(home, ".eos")
+  const expand = (value) => String(value)
+    .replace(/^~(?=[\\/]|$)/, home)
+    .replace(/\$\{?(env:)?(USERPROFILE|HOME)\}?|%USERPROFILE%/gi, home)
+  const inState = (target) => {
+    const full = realTarget(workspace || process.cwd(), expand(target))
+    const root = realTarget(state, ".")
+    return full === root || full.startsWith(root + "/")
+  }
+  const hit = { effect: "deny", reason: "this command writes EOS state or the managed engine mirror" }
+  for (const part of splitShell(text)) {
+    const inner = unwrapShell(part).text
+    const words = splitTokens(inner)
+    if (!words.length) continue
+    const head = verbName(unquote(words[0]))
+    const redirects = findRedirections(inner)
+    if (mirrorCommand(workspace, words, redirects)?.effect === "deny") return hit
+    const destructive = DESTRUCTIVE_VERBS.has(head)
+    const written = [...redirects]
+    if (WRITE_VERBS.has(head)) written.push(...targetsForVerb(head, words.slice(1)))
+    if (head === "sed" && words.some((word) => /^(-i|--in-place)/.test(bare(word)))) {
+      written.push(...positionals(words.slice(1)).slice(-1))
+    }
+    if (written.filter(Boolean).some((target) => inState(target) || mirrorSurface(workspace, expand(target))
+        || (destructive && holdsMirror(workspace, expand(target))))) return hit
+  }
+  if (/(^|[\s;&|\\/"'])eos(\.exe)?["']?\s+(trust\s+(approve|revoke)|rollback|uninstall|update|repair|recover)\b/i.test(text)) {
+    return { effect: "ask", reason: "changes the installed EOS product or what it trusts" }
+  }
+  // Inline code and other opaque forms that name EOS state cannot be inspected.
+  if (/trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust/i.test(text)
+      && classifyShell(text, workspace).effect !== "allow") {
+    return { effect: "ask", reason: "this command names EOS state and cannot be fully inspected" }
+  }
+  return { effect: "", reason: "" }
+}
+
 const WRITE_ACTIONS = new Set(["write", "edit", "patch", "multiedit", "apply_patch"])
 const SHELL_ACTIONS = new Set(["shell", "bash", "sh", "terminal"])
 

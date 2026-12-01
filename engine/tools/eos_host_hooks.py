@@ -23,6 +23,10 @@ EVENTS = {
 }
 
 
+GUARDED_TOOLS = {"claude": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+                 "codex": "Bash|apply_patch|Edit|Write"}
+
+
 def quote(value, shell):
     if shell == "powershell":
         return "'" + value.replace("'", "''") + "'"
@@ -44,6 +48,12 @@ def config(host, shell):
                                               "command": command("eos_host_hooks.py", "context", host)})
     hooks["UserPromptSubmit"][0]["hooks"].insert(0, {"type": "command", "timeout": 8,
                                                   "command": command("eos_host_hooks.py", "prompt", host)})
+    # The write guard: synchronous, and only for tools that can change files.
+    guard = {"type": "command", "timeout": 120, "command": command("host_guard.py", host)}
+    if host == "claude":
+        # Without this Claude Code runs the call when the hook fails or times out.
+        guard["onFailure"] = "block"
+    hooks["PreToolUse"].insert(0, {"matcher": GUARDED_TOOLS[host], "hooks": [guard]})
     return {"hooks": hooks}
 
 
@@ -113,6 +123,11 @@ def prompt(host):
             return
     except (AttributeError, OSError, ValueError, TypeError):
         return
+    try:
+        import host_guard  # noqa: PLC0415
+        host_guard.remember_task(str(event.get("session_id") or ""), task)
+    except OSError:
+        pass  # without it the guard asks instead of opening a record itself
     routed = route(task.strip()[:8000], root)
     if routed is None:
         return
