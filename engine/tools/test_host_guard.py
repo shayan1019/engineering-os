@@ -124,6 +124,16 @@ class HostGuard(unittest.TestCase):
             os.chdir(previous)
         self.assertNotEqual(os.path.normcase(os.path.dirname(found)), os.path.normcase(self.workspace))
 
+    def test_an_empty_shell_command_and_every_codex_shell_name_are_judged(self):
+        self.assertEqual(self.call("Bash", {"command": ""})[0], "deny")
+        self.assertEqual(self.call("exec_command", {"cmd": ""}, host="codex")[0], "deny")
+        self.assertEqual(self.call("local_shell", {"command": ""}, host="codex")[0], "deny")
+
+    def test_a_patch_given_to_the_shell_is_read_like_the_patch_tool(self):
+        self.mirror()
+        command = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .agents/tools/x.py\n@@\n*** End Patch\nEOF"
+        self.assertEqual(self.call("Bash", {"command": command}, host="codex")[0], "deny")
+
     def test_an_unreadable_patch_is_refused(self):
         self.assertEqual(self.call("apply_patch", {"command": "garbage"}, host="codex")[0], "deny")
 

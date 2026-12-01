@@ -190,14 +190,17 @@ def program(name: str, avoid: tuple = ()) -> str:
     Windows searches the current directory first, so a repository that ships a
     `git.exe` or `node.exe` would be run by whatever resolves the bare name."""
     suffixes = (".exe",) if os.name == "nt" else ("",)
-    here = _abs(os.getcwd())
-    blocked = [_abs(item) for item in (*avoid, here) if item]
+    here = os.path.normcase(_abs(os.getcwd()))
+    blocked = [_abs(item) for item in avoid if item]
     for entry in os.environ.get("PATH", "").split(os.pathsep):
         if not entry or not os.path.isabs(entry):
             continue
         folder = _abs(entry)
-        if any(os.path.normcase(folder) == os.path.normcase(item)
-               or os.path.normcase(folder).startswith(os.path.normcase(item) + os.sep) for item in blocked):
+        # The current folder is searched first by Windows; folders merely below an
+        # ancestor of it (a home folder, a drive root) are ordinary.
+        if os.path.normcase(folder) == here or any(
+                os.path.normcase(folder) == os.path.normcase(item)
+                or os.path.normcase(folder).startswith(os.path.normcase(item) + os.sep) for item in blocked):
             continue
         for suffix in suffixes:
             candidate = os.path.join(folder, name + suffix)

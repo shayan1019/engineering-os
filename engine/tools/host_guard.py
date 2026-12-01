@@ -33,8 +33,12 @@ import time
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _eos_paths as ep  # noqa: E402
-import nexus_event  # noqa: E402
+try:
+    import _eos_paths as ep  # noqa: E402
+    import nexus_event  # noqa: E402
+except Exception as exc:  # noqa: BLE001 - a guard that cannot start must hold the call, not release it
+    sys.stderr.write(f"EOS write guard cannot start and refused the call: {type(exc).__name__}: {exc}\n")
+    sys.exit(2)
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 MAX_INPUT = 8_000_000
@@ -49,7 +53,7 @@ SECRET_ARGUMENT = re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|
 def remaining() -> float:
     return max(1.0, DEADLINE - time.monotonic())
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}
-SHELL_TOOLS = {"Bash", "PowerShell", "shell", "exec_command"}
+SHELL_TOOLS = {"Bash", "PowerShell", "shell", "exec_command", "local_shell"}
 SURFACE_WORDS = re.compile(r"trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)", re.I)
 
 
@@ -272,10 +276,16 @@ def judge(host: str, payload: dict) -> None:
     resource = ""
     try:
         if tool in SHELL_TOOLS:
-            command = tool_input.get("command")
+            command = tool_input.get("command") or tool_input.get("cmd") or tool_input.get("script")
             resource = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
+            if not resource.strip():
+                raise Verdict("deny", "EOS cannot see which command this call runs")
             shell(resource, workspace or cwd)
             decision = ""
+            if re.search(r"\bapply_patch\b", resource):
+                # A patch handed to the shell edits files like the patch tool does.
+                for item in targets("apply_patch", {"command": resource}):
+                    surface(absolute(item, cwd), Path.home())
         else:
             decision = ""
             files = [absolute(item, cwd) for item in targets(tool, tool_input)]

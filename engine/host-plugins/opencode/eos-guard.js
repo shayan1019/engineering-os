@@ -789,6 +789,31 @@ function splitTokens(text) {
   return out
 }
 
+/**
+ * True when the shells this check stands for would read the command differently:
+ * a backslash right before a quote (an escape in bash, a path character in
+ * PowerShell), or a quote that is never closed (a `#` comment with an
+ * apostrophe, a here-document). Such a command is never judged by its parts.
+ */
+function ambiguousQuoting(text) {
+  const source = String(text || "")
+  let quote = ""
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index]
+    if (quote === "'") {
+      if (ch === "'") quote = ""
+      continue
+    }
+    if (ch === "\\" && /["']/.test(source[index + 1] || "")) return true
+    if (quote === '"') {
+      if (ch === '"') quote = ""
+      continue
+    }
+    if (ch === '"' || ch === "'") quote = ch
+  }
+  return quote !== ""
+}
+
 function splitShell(text) {
   const parts = []
   let current = ""
@@ -1055,10 +1080,13 @@ function targetsForVerb(verb, args) {
   }
   if (["copy-item", "copy", "cp", "move-item", "move", "mv"].includes(verb)) {
     const moving = ["move-item", "move", "mv"].includes(verb)
-    const named = optionValue(values, ["-destination", "-t", "--target-directory"])
+    const glued = values.map((value) => value.match(/^-t(.+)$/)).find(Boolean)
+    const abbreviated = values.findIndex((value) => /^-des(t(i(n(a(t(i(o(n)?)?)?)?)?)?)?)?$/i.test(value))
+    const named = glued ? glued[1] : abbreviated >= 0 ? values[abbreviated + 1] || ""
+      : optionValue(values, ["-destination", "-t", "--target-directory"])
     // A move changes its sources too; a copy changes only where it puts things.
     if (named) return moving ? [...all.filter((value) => value !== named), named] : [named]
-    if (values.some((value) => /^-(destination|t|-target-directory)$/i.test(value))) return []
+    if (values.some((value) => /^-(destination|t|-target-directory)$/i.test(value)) || abbreviated >= 0) return []
     return moving ? all : all.length > 1 ? all.slice(-1) : all
   }
   if (["chmod", "chown", "cacls", "attrib"].includes(verb)) {
@@ -1193,7 +1221,7 @@ function unsafeRead(head, args, text, workspace) {
   if (head === "find" && has(/^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/i)) {
     return ask("find with an action changes files or runs programs")
   }
-  if (head === "sort" && has(/^(-o|--output)/)) return ask("sort -o writes a file")
+  if (head === "sort" && has(/^(-o|--o(u(t(p(u(t)?)?)?)?)?(=|$))/)) return ask("sort -o writes a file")
   if (head === "uniq" && positionals(values).length > 1) return ask("uniq with an output file writes it")
   if (head === "rg" && has(/^--pre(=|$)/)) return ask("rg --pre runs a program")
   if (head === "date" && has(/^(-s|--set)/)) return ask("changes the system clock")
@@ -1407,7 +1435,7 @@ function analyzeSegment(segment, workspace) {
     }
   }
   // Before any allow-list: these options turn a read-only git into a writer.
-  if (head === "git" && args.map(bare).some((value) => /^(--output|--ext-diff|--exec)/i.test(value) || value === "-c")) {
+  if (head === "git" && args.map(bare).some((value) => /^--(o(u(t(p(u(t)?)?)?)?)?|e(x(t(-(d(i(f(f)?)?)?)?)?|e(c)?)?)?)(=|$)/i.test(value) || value === "-c")) {
     return protectedPath(args.join(" ")) ? shellVerdict("deny", "protected EOS path in a git command")
       : shellVerdict("ask", "this git option writes a file or runs a program")
   }
@@ -1529,6 +1557,7 @@ export function classifyShell(command, workspace = "") {
   }
   const parts = splitShell(text)
   if (!parts.length) return shellVerdict("deny", "empty shell command")
+  const confusing = ambiguousQuoting(text)
   // The lines of a here-document are data to the shell and commands to this check.
   let effect = /(^|[^<])<<(?!<)/.test(operatorText(text)) ? "ask" : "allow"
   const reasons = []
@@ -1547,6 +1576,11 @@ export function classifyShell(command, workspace = "") {
     if (verdict.moved) inspectable = false
     reasons.push(verdict.reason)
     targets.push(...(verdict.targets || []))
+  }
+  if (confusing && effect === "allow") {
+    effect = "ask"
+    reasons.push("quoting is read differently by bash and PowerShell; not inspectable")
+    inspectable = false
   }
   if (effect === "ask" && !reasons.length) inspectable = false
   return shellVerdict(effect, reasons.join("; "), inspectable && /(^|[^<])<<(?!<)/.test(operatorText(text)) === false ? targets : [])
@@ -1575,7 +1609,7 @@ export function guardedShell(command, workspace = "", eosHome = "") {
   const hit = { effect: "deny", reason: "this command writes EOS state or the managed engine mirror" }
   const question = { effect: "ask", reason: "this command changes a file that decides what EOS or the host guard allows" }
   // Commands that only read or search: the mirror may be named, not written.
-  const readLike = new Set(["find", "diff", "cmp", "sed", "awk", "less", "more", "stat", "file", "wc", "head", "tail", "cat", "type"])
+  const readLike = new Set(["find", "diff", "cmp", "sed", "stat", "file", "wc", "head", "tail", "cat", "type"])
   let asks = false
   for (const part of splitShell(text)) {
     const inner = unwrapShell(part).text
@@ -1584,7 +1618,8 @@ export function guardedShell(command, workspace = "", eosHome = "") {
     const head = verbName(unquote(words[0]))
     const redirects = findRedirections(inner)
     const values = words.slice(1).map(bare)
-    const mutating = values.some((value) => /^(-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-i|--in-place|-o|--output)/.test(value))
+    const mutating = values.some((value) => /^(-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-i|--in-place|-o|--o|-f$|--file)/.test(value))
+      || (head === "sed" && values.some((value) => /(^|[;{\s])[wWe]\s|\/[wWe]\b/.test(value)))
     if (!(readLike.has(head) && !mutating && !redirects.length) && mirrorCommand(workspace, words, redirects)?.effect === "deny") return hit
     const destructive = DESTRUCTIVE_VERBS.has(head) || (head === "find" && values.includes("-delete"))
     const written = [...redirects]
@@ -1599,13 +1634,17 @@ export function guardedShell(command, workspace = "", eosHome = "") {
     }
   }
   if (asks) return question
-  if (/(^|[\s;&|\\/"'])eos(\.exe)?["']?\s+(trust\s+(approve|revoke)|install|rollback|uninstall|update|repair|recover)\b/i.test(text)) {
+  if (ambiguousQuoting(text)) {
+    return { effect: "ask", reason: "quoting is read differently by bash and PowerShell; not inspectable" }
+  }
+  const unquoted = text.replace(/["'`]/g, "")
+  if (/(^|[\s;&|\\/])eos(\.exe)?\s+(trust\s+(approve|revoke)|install|rollback|uninstall|update|repair|recover)\b/i.test(unquoted)) {
     return { effect: "ask", reason: "changes the installed EOS product or what it trusts" }
   }
   // Inline code and other opaque forms that name EOS state cannot be inspected.
   // A commit message or a search pattern that merely mentions it is not that.
   if (!/^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/.test(text)
-      && /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust/i.test(text)
+      && /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust|\.claude[\\/]settings|\.codex[\\/](hooks|config)|registry[\\/](gates|project_profiles)\.json/i.test(unquoted)
       && classifyShell(text, workspace).effect !== "allow") {
     return { effect: "ask", reason: "this command names EOS state and cannot be fully inspected" }
   }

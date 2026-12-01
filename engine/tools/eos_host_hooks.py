@@ -52,7 +52,7 @@ def config(host, shell):
     guard = {"type": "command", "timeout": 120, "command": command("host_guard.py", host)}
     if shell == "powershell":
         # `& program` leaves exit code 2 in $LASTEXITCODE; the host sees 1 unless it is passed on.
-        guard["command"] += "; exit $LASTEXITCODE"
+        guard["command"] += "; if ($null -eq $LASTEXITCODE) { exit 2 } else { exit $LASTEXITCODE }"
     if host == "claude":
         # Without this Claude Code runs the call when the hook fails or times out.
         guard["onFailure"] = "block"

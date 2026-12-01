@@ -119,3 +119,30 @@ test("moving a file out of the mirror is a write to the mirror", async () => {
   assert.equal(classifyShell("mv .agents/tools/a.py elsewhere.py", root).effect, "deny")
   assert.equal(classifyShell("Move-Item -Path .agents/tools/a.py -Destination x.py", root).effect, "deny")
 })
+
+// Security audit round 5.
+test("quoting that bash and PowerShell read differently is never auto-allowed", async () => {
+  const { guardedShell } = await import("./eos-guard.js")
+  for (const command of ["echo \\' ; rm -rf x ; echo \\'", 'echo "a\\"; rm x; \\""', "echo ok # don't\nrm x",
+    "echo 'unterminated", 'echo "unterminated']) {
+    assert.notEqual(effect(command), "allow", command)
+    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "ask", command)
+  }
+  assert.equal(effect("echo 'C:\\dir\\'"), "allow")
+})
+
+test("abbreviated options and glued destinations are still the destination", () => {
+  for (const command of ["git log --outp=a.txt", "git log --o=a.txt", "sort --out=a.txt b", "git diff --ext=x"]) {
+    assert.notEqual(effect(command), "allow", command)
+  }
+  assert.deepEqual(classifyShell("cp -tdest app.py", ws).targets, ["dest"])
+  assert.deepEqual(classifyShell("Copy-Item -Dest other.txt -Path app.py", ws).targets, ["other.txt"])
+})
+
+test("the host hook sees through spliced eos commands, sed writes and opaque authority edits", async () => {
+  const { guardedShell } = await import("./eos-guard.js")
+  const verdict = (command) => guardedShell(command, ws, "C:/nowhere/.eos").effect
+  assert.equal(verdict('e""os install --source x'), "ask")
+  assert.equal(verdict("python -c \"open('.claude/settings.json','w')\""), "ask")
+  assert.equal(verdict("git checkout -- .agents/registry/GATES.json"), "ask")
+})
