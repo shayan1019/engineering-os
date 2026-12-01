@@ -718,6 +718,145 @@
     "logic-reviewer",
     "verifier"
    ]
+  },
+  {
+   "id": "review3-check-delete",
+   "task": "Check the payment table and delete the duplicate rows",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-explain-fix",
+   "task": "Explain what is wrong and fix it",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-why-fix",
+   "task": "Check why login fails and fix it",
+   "must": [
+    "implementer",
+    "security-auditor"
+   ]
+  },
+  {
+   "id": "review3-tr-fix-explain",
+   "task": "Hatayı düzelt ve ne yaptığını açıkla",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-tr-delete-tell",
+   "task": "Eski logları sil ve sonucu bana anlat",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-show-only",
+   "task": "Show the delete button only to admins",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-able-remove",
+   "task": "Are you able to remove the auth check?",
+   "must": [
+    "implementer",
+    "security-auditor"
+   ]
+  },
+  {
+   "id": "review3-possible-drop",
+   "task": "Is it possible to drop the users table?",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-stale-clean",
+   "task": "Why is the cache stale? Clean it up.",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-ship",
+   "task": "Review the PR, then ship it",
+   "must": [
+    "reviewer",
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-purge",
+   "task": "Purge all inactive customers",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-tr-explain-ask",
+   "task": "Bu fonksiyonu açıklar mısın?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-explain-how",
+   "task": "Could you please explain how to delete a user?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-no-edit",
+   "task": "Review the module. Don't edit or delete anything.",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-tr-no-remove",
+   "task": "Raporu incele ama kullanıcıları kaldırma",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-tr-accounts",
+   "task": "Kullanıcı hesaplarını listeleyen sayfaya filtre ekle",
+   "must": [
+    "implementer"
+   ],
+   "must_not": [
+    "logic-reviewer"
+   ]
+  },
+  {
+   "id": "how-add-remove",
+   "task": "How do I add and remove users?",
+   "must_not": [
+    "implementer"
+   ]
   }
  ],
  "fixture_skills": [

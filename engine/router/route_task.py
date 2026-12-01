@@ -397,32 +397,43 @@ _FORBIDDING = (r"^(please )?(do not|don't) (change|edit|modify|write|touch)\w* a
                r"^sadece (oku|incele|a[cç][iı]kla|raporla|bak)\s*$", r"^hi[cç]bir [sş]ey(i)? (de[gğ]i[sş]tirme|silme|yapma)",
                r"de[gğ]i[sş]iklik yapma$")
 _POLITE = (r"^\s*((can|could|would|will|should|shall) (you|we|i)\b|please\b|how about\b|why don't (you|we)\b|let's\b|"
-           r"l[uü]tfen\b)\s*")
+           r"are you able to\b|is it possible to\b|l[uü]tfen\b)\s*")
 _ASKING = r"\bm[iıuü]s[iı]n(iz)?\b|(elim|al[iı]m) m[iı]\b"
-_EXPLAINING = (r"^\s*(what|why|how|where|which|who|explain|describe|summari[sz]e|show|tell|check|does|did|is|are|was|"
-               r"were|has|have|do (you|we|they|i))\b",
-               r"nas[iı]l\b[^.]*$", r"\bneden\b[^,]*\?\s*$", r"\bnedir\b", r"a[cç][iı]kla\b", r"\banlat\b",
+_EXPLAINING = (r"^\s*(what|why|how|where|which|who|explain|describe|summari[sz]e|show(?!.*\bonly (to|for|when)\b)|tell|"
+               r"check|does|did|is|are|was|were|has|have|do (you|we|they|i))\b",
+               r"nas[iı]l\b[^.]*$", r"\bneden\b[^,]*\?\s*$", r"\bnedir\b", r"a[cç][iı]kla(r|y[iı]n)?\b", r"\banlat",
                r"ne yap[iı]yor", r"\bm[iıuü](y?d[iıuü])?\s*\?\s*$")
 _REVIEWING = (r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir", r"\bresearch",
               r"ara[sş]t[iı]r")
 _CHANGE = (r"\b(fix|add|implement|writ|creat|refactor|updat|build|remov|delet|renam|migrat|optimi[sz]|chang|edit|repair|"
            r"patch|replac|upgrad|instal|invent|design|drop|truncat|purg|wip|disabl|enabl|rotat|revok|merg|deploy|reset|"
-           r"mak|standardi[sz]|flush|clear|overwrit|destroy|eras|kill|turn|giv)(e|es|ed|ing|s|ping|ting|led|ling)?\b",
-           r"d[uü]zelt(?!m[ei]\b|il)", r"\bekle(?!nti)", r"\byaz(?![iı]l[iı]m)", r"olu[sş]tur", r"kald[iı]r",
+           r"mak|standardi[sz]|flush|clear|overwrit|destroy|eras|kill|turn|giv|clean|ship|publish|releas|mov|hid|bump|"
+           r"sync|archiv|rewrit)(e|es|ed|ing|s|ping|ting|led|ling)?\b",
+           r"d[uü]zelt(?!m[ei]\b|il)", r"\bekle(?!nti)", r"\byaz(?![iı]l[iı]m)", r"olu[sş]tur", r"kald[iı]r(?!ma(y[iı]n)?\b)",
            r"\bsil(?=$|\W|in\b|iniz|er\b|elim|ebil|ecek|di\b|sin)", r"g[uü]ncelle(?!me\b)", r"de[gğ]i[sş]tir(?!me)",
            r"\byap(?!ma\b|[iı]yor|[iı]\b)", r"tamamla", r"\bonar", r"h[iı]zland[iı]r", r"\bkapat", r"temizle",
            r"\bta[sş][iı]", r"\buygula", r"\byenile", r"s[iı]f[iı]rla", r"bo[sş]alt")
-_NEGATION = r"\b(do not|don't|never|without|avoid)\s+\w+"
+_NEGATION = r"\b(do not|don't|never|without|avoid)\s+\w+(\s+(or|nor)\s+\w+)*"
 _DESTRUCTIVE = (r"\b(drop|delet|truncat|purg|wip|remov|eras|flush|clear|reset|overwrit|destroy)\w*\b",
-                r"\bsil(?!ent)", r"temizle", r"kald[iı]r", r"s[iı]f[iı]rla", r"bo[sş]alt")
-_DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|account|session|folder|file|log|upload)s?\b",
+                r"\bsil(?!ent)", r"temizle", r"kald[iı]r(?!ma(y[iı]n)?\b)", r"s[iı]f[iı]rla", r"bo[sş]alt")
+_DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|account|session|folder|file|log|upload|"
+         r"customer|invoice|order|payment|subscription|message)s?\b",
          r"\bdb\b", r"kay[iı]t", r"veri(?!fi)", r"tablo", r"kullan[iı]c[iı]", r"yedek", r"hesaplar[iı]", r"dosya",
          r"klas[oö]r")
 
 
 def _clauses(text):
-    return [part.strip() for part in re.split(r"(?<=[.;!?])\s+|,\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b|\bthen\b", text)
-            if part.strip()]
+    parts = [part.strip() for part in re.split(r"(?<=[.;!?])\s+|,\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b|\bthen\b", text)
+             if part.strip()]
+    clauses = []
+    for part in parts:
+        # "check X and delete Y" is a question and an order. A how-question keeps
+        # its verbs together: "how do I add and remove users?" asks only.
+        if re.match(r"\s*(please\s+)?(how (do|can|to|does|should)|what happens)\b", part):
+            clauses.append(part)
+        else:
+            clauses.extend(piece.strip() for piece in re.split(r"\band\b|\bve\b", part) if piece.strip())
+    return clauses
 
 
 def _intent(text):
@@ -432,11 +443,15 @@ def _intent(text):
         if _hit(clause, *_FORBIDDING):
             informational = True
             continue
-        polite = re.match(_POLITE, clause)
-        body = clause[polite.end():] if polite else clause
+        body, polite = clause, False
+        while True:
+            found = re.match(_POLITE, body)
+            if not found or not found.end():
+                break
+            body, polite = body[found.end():], True
         asking = bool(re.search(_ASKING, body))
         verbs = _hit(re.sub(_NEGATION, " ", body), *_CHANGE)
-        if not asking and _hit(body, *_EXPLAINING):
+        if _hit(body, *_EXPLAINING) and (not asking or _hit(body, r"a[cç][iı]kla", r"\banlat", r"[oö]zetle")):
             informational = True
         elif verbs:
             commands += 1
@@ -479,7 +494,7 @@ def _select_agents(task, domains, risk, kg, tech=None):
     performance = _hit(t, r"performan", r"latency", r"\bslow", r"\bfaster\b", r"profil", r"benchmark",
                        r"bellek", r"\bmemory (leak|usage)", r"h[iı]zland", r"yava[sş]")
     numeric = _hit(t, r"formul", r"formül", r"rounding", r"\bpnl\b", r"leverage", r"kald[iı]ra[cç]",
-                   r"\blot(?!\s+of)\b", r"\blot(u|lar)", r"position siz", r"hesapla", r"hesab[iı]n[iı] (d[uü]zelt|g[uü]ncelle)", r"calculat", r"\bround(s|ed|ing)?\b", r"\bvat\b",
+                   r"\blot(?!\s+of)\b", r"\blot(u|lar)", r"position siz", r"hesapla(?!r)", r"hesab[iı]n[iı] (d[uü]zelt|g[uü]ncelle)", r"calculat", r"\bround(s|ed|ing)?\b", r"\bvat\b",
                    r"stop[- ]loss", r"pozisyon b[uü]y[uü]kl", r"\bmath(s|ematics|ematical)?\b", r"matematik",
                    r"\bratio\b")
     structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign",
