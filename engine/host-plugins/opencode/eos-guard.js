@@ -138,7 +138,8 @@ function workspaceOf(ctx, fallback) {
 // directory as a plugin, so a shared helper module cannot live there.
 //
 // Order, and nothing else:
-//   1. <workspace>/.agents     a development control plane (no .eos-install.json)
+//   1. <workspace>/.agents     a development control plane a person approved
+//                             (EOS_HOME/state/trust.json, `eos trust approve --dev-engine`)
 //   2. EOS_ENGINE              explicit operator override
 //   3. EOS_HOME/config.json    active_version, verified against its manifest
 // A managed mirror (.eos-install.json) is never run: the verified active
@@ -230,6 +231,16 @@ function activeEngine(home, verifyTools = true) {
   return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
+// A repository cannot approve itself: the record lives outside every workspace.
+function devEngineApproved(workspace, home) {
+  try {
+    const real = realpathSync.native(workspace).replace(/\\/g, "/").replace(/\/+$/, "")
+    const key = process.platform === "win32" ? real.toLowerCase() : real
+    const record = readJson(join(home, "state", "trust.json"))
+    return record.schema === 1 && record.workspaces?.[key]?.dev_engine === true
+  } catch { return false }
+}
+
 // A mirror is never executed: Python would import any file planted beside the
 // verified ones. Its engine files are only compared, to report staleness.
 function managedCopy(local, home) {
@@ -246,12 +257,19 @@ function managedCopy(local, home) {
 }
 
 function locateEngine(workspace) {
+  let notice = ""
   try {
     const local = workspace ? join(workspace, ".agents") : ""
     const home = process.env.EOS_HOME || join(process.env.USERPROFILE || process.env.HOME || "", ".eos")
     if (local && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
       const managed = managedCopy(local, home)
       if (managed) return managed
+      if (!devEngineApproved(workspace, home)) {
+        notice = "this workspace's .agents code is not an approved development engine and was not " +
+          `run; a person approves it with: eos trust approve --dev-engine --workspace "${workspace}"`
+      }
+    }
+    if (local && !notice && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
       const bundled = [
         join(workspace, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
         join(workspace, "engineering-os", "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
@@ -265,9 +283,9 @@ function locateEngine(workspace) {
       }
       const bundled = runtimePython(dirname(resolve(override)))
       const python = process.env.EOS_PYTHON || (existsSync(bundled) ? bundled : systemPython())
-      return { engine: override, python, source: "EOS_ENGINE", version: "" }
+      return { engine: override, python, source: "EOS_ENGINE", version: "", ...(notice && { notice }) }
     }
-    return activeEngine(home)
+    return { ...activeEngine(home), ...(notice && { notice }) }
   } catch (error) {
     return { engine: "", python: "", source: "", version: "", problem: error.message }
   }
@@ -652,7 +670,7 @@ function shellCommand(args) {
 const SAFE_READ_VERBS = new Set([
   "echo", "printf", "pwd", "ls", "dir", "cat", "type", "head", "tail", "wc",
   "find", "findstr", "rg", "grep", "where", "which", "whoami", "hostname",
-  "date", "sort", "uniq", "diff", "cmp", "file", "stat", "du", "df", "env",
+  "date", "sort", "uniq", "diff", "cmp", "file", "stat", "du", "df",
   "printenv", "uname", "true", "false", "ping", "test",
 ])
 
@@ -704,7 +722,7 @@ const NETWORK_VERBS = new Set([
 const EXECUTABLE_RE = /\.(?:exe|bat|cmd|ps1|com)$/i
 
 const PROTECTED_RE =
-  /(^|[/\\])(?:\.opencode[/\\](?:plugin|plugins)|\.agents[/\\](?:tools|registry|core)|eos-guard\.js|eos-activation\.js|GATES\.json|PROJECT_PROFILES\.json|write_gate\.py|post_write\.py|work_state\.py|decision\.py|auto_decision\.py|ship\.py|plugin_install\.py|scope_install\.py|\.eos-install\.json)/i
+  /(^|[/\\])(?:\.opencode[/\\](?:plugin|plugins)|\.agents[/\\](?:tools|registry|core)|eos-guard\.js|eos-activation\.js|GATES\.json|PROJECT_PROFILES\.json|write_gate\.py|post_write\.py|work_state\.py|decision\.py|auto_decision\.py|ship\.py|plugin_install\.py|scope_install\.py|\.eos-install\.json|workspace_trust\.py|\.eos[/\\](?:state|versions|bin|inactive)|\.eos[/\\](?:config|scope)\.json)/i
 
 function shellVerdict(effect, reason, targets = [], extra = {}) {
   return {
@@ -845,11 +863,51 @@ function operatorText(text) {
   return String(text || "").replace(/"[^"]*"|'[^']*'/g, '""')
 }
 
-function findRedirection(text) {
-  const match = operatorText(text).match(
-    /(^|[^<>=])(>>?)(?![>=&])\s*([^\s|;&]+)?/,
-  )
-  return match && match[3] ? unquote(match[3]) : ""
+const NULL_SINKS = new Set(["$null", "/dev/null", "nul"])
+
+/**
+ * Every file an unquoted `>` or `>>` writes. The operator is located outside
+ * quotes and its target is then read with them, so `>"path"` is a target like
+ * any other. An operator whose target cannot be read yields "" for itself.
+ */
+function findRedirections(text) {
+  const source = String(text || "")
+  const targets = []
+  let quote = ""
+  for (let index = 0; index < source.length; index += 1) {
+    const ch = source[index]
+    if (quote) {
+      if (ch === quote && source[index - 1] !== "\\") quote = ""
+      continue
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue }
+    if (ch !== ">" || source[index - 1] === "=" || source[index - 1] === "<") continue
+    let at = index + 1
+    if (source[at] === ">" || source[at] === "|") at += 1
+    if (source[at] === "=") continue
+    if (source[at] === "&") {
+      // `2>&1` duplicates a descriptor; `>& file` writes a file.
+      if (/^&[0-9-]/.test(source.slice(at))) { index = at; continue }
+      at += 1
+    }
+    while (/\s/.test(source[at] || "")) at += 1
+    let target = ""
+    let inner = ""
+    for (; at < source.length; at += 1) {
+      const next = source[at]
+      if (inner) {
+        if (next === inner) inner = ""
+        else target += next
+        continue
+      }
+      if (next === '"' || next === "'") { inner = next; continue }
+      if (/[\s|;&<>]/.test(next)) break
+      target += next
+    }
+    if (!NULL_SINKS.has(target.toLowerCase())) targets.push(target)
+    index = at - 1
+  }
+  return targets
 }
 
 // In a managed workspace the engine mirror and its marker are written only by
@@ -888,7 +946,7 @@ const bare = (token) => String(token).replace(/["'`]/g, "")
 
 // Every argument of a command is a possible target: a writer that touches the
 // mirror anywhere is refused, whichever position names it.
-function mirrorCommand(workspace, words, redirect) {
+function mirrorCommand(workspace, words, redirects) {
   if (!managed(workspace)) return null
   const head = bare(words[0] || "").toLowerCase()
   const values = words.slice(1).map((word) => bare(word).replace(/^--?[A-Za-z-]+[=:]/, "")).filter(Boolean)
@@ -897,11 +955,16 @@ function mirrorCommand(workspace, words, redirect) {
     return { effect: "deny", reason: "changing into the managed mirror hides what a relative path means" }
   }
   const touched = values.filter((value) => mirrorSurface(workspace, value))
-  if (!touched.length && !(redirect && mirrorSurface(workspace, bare(redirect)))) return null
+  if (redirects.some((target) => mirrorSurface(workspace, bare(target)))) {
+    return { effect: "deny", reason: MIRROR_REASON }
+  }
+  if (!touched.length) return null
   if (/^(python[0-9.]*|py|node|pwsh|powershell)(\.exe)?$/.test(head)) {
     return { effect: "ask", reason: "runs a script from the workspace mirror, which is not verified code" }
   }
-  if (!redirect && READERS.has(head) && (head !== "git" || /^(status|diff|log|show|ls-files)$/.test(values[0] || ""))) {
+  if (!redirects.length && READERS.has(head) && (head !== "git"
+      || (/^(status|diff|log|show|ls-files)$/.test(values[0] || "")
+          && !words.some((word) => /^--(output|ext-diff)/i.test(bare(word)))))) {
     return null
   }
   return { effect: "deny", reason: MIRROR_REASON }
@@ -949,38 +1012,63 @@ function positionals(args) {
   return args.map(unquote).filter((value) => value && !value.startsWith("-"))
 }
 
+// Parameters whose value is content or a mode, never a path.
+const NON_PATH_FLAGS = new Set(["-value", "-encoding", "-itemtype", "-type", "-filter", "-include", "-exclude",
+  "-erroraction", "-delimiter", "-width", "-inputobject"])
+
+function operands(args) {
+  const found = []
+  const values = args.map(unquote)
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index]
+    if (!value) continue
+    const named = value.match(/^--?[A-Za-z-]+[:=](.*)$/)
+    if (named) {
+      if (!NON_PATH_FLAGS.has(value.split(/[:=]/)[0].toLowerCase()) && named[1]) found.push(unquote(named[1]))
+      continue
+    }
+    if (value.startsWith("-")) {
+      if (NON_PATH_FLAGS.has(value.toLowerCase())) index += 1
+      continue
+    }
+    if (/^\d?>/.test(value)) continue
+    found.push(value)
+  }
+  return found
+}
+
 function targetsForVerb(verb, args) {
   const values = args.map(unquote)
-  const first = positionals(values)[0] || ""
-  const second = positionals(values)[1] || ""
-  if (["set-content", "add-content", "out-file", "new-item", "remove-item",
-    "clear-content", "set-item", "set-itemproperty", "new-itemproperty",
-    "remove-itemproperty", "tee-object", "tee", "touch", "truncate", "mkdir",
-    "md"].includes(verb)) {
-    const option = optionValue(values, ["-path", "-filepath", "-literalpath",
-      "--file", "--path"])
-    if (option) return [option]
-    if (verb === "tee" || verb === "tee-object") return [first]
-    if (verb === "touch") return positionals(values).slice(0, 1)
-    return [first]
-  }
-  if (["move-item", "move", "mv", "rename-item", "ren"].includes(verb)) {
-    return positionals(values).slice(0, 2)
+  const all = operands(args)
+  if (["set-content", "add-content", "out-file", "clear-content", "set-item", "set-itemproperty",
+    "new-itemproperty", "remove-itemproperty", "tee-object"].includes(verb)) {
+    const option = optionValue(values, ["-path", "-filepath", "-literalpath"])
+    // With a named path, a leftover positional is content, not another target.
+    return option ? [option] : all.slice(0, 1)
   }
   if (["copy-item", "copy", "cp"].includes(verb)) {
-    return [second || first]
+    return all.length > 1 ? all.slice(-1) : all
   }
-  if (["del", "erase", "rm", "rmdir", "rd"].includes(verb)) {
-    return positionals(values).slice(0, 1)
+  if (["chmod", "chown", "cacls", "attrib"].includes(verb)) {
+    return all.filter((value) => !/^([0-7]{3,4}|[ugoa]*[+=-][rwxst]+|[+-][rash]|[\w.-]+:[\w.-]*)$/i.test(value))
   }
-  if (["chmod", "chown", "icacls", "attrib", "cacls", "takeown"].includes(verb)) {
-    return positionals(values).slice(0, 1)
-  }
-  return []
+  if (["icacls", "takeown"].includes(verb)) return all.slice(0, 1)
+  return all
+}
+
+// A pattern, a variable or a list names files this check cannot see.
+const notLiteral = (target) => /[*?\[\]{}$%,]/.test(String(target)) || String(target).startsWith("~")
+
+// Removing or replacing a folder takes everything below it along.
+function holdsMirror(workspace, target) {
+  if (!managed(workspace) || !target || notLiteral(target)) return false
+  const full = realTarget(workspace, target).replace(/\/+$/, "")
+  return (realTarget(workspace, ".agents") + "/").startsWith(full + "/")
 }
 
 function targetVerdict(targets, workspace, reason, destructive = false) {
-  if ((targets || []).some((target) => mirrorSurface(workspace, target))) {
+  if ((targets || []).some((target) => mirrorSurface(workspace, target))
+      || (destructive && (targets || []).some((target) => holdsMirror(workspace, target)))) {
     return shellVerdict("deny", MIRROR_REASON)
   }
   const list = [...new Set((targets || []).filter(Boolean))]
@@ -989,7 +1077,8 @@ function targetVerdict(targets, workspace, reason, destructive = false) {
       return shellVerdict("deny", `protected EOS path: ${target}`, list)
     }
   }
-  if (!list.length) {
+  // No `targets` in the verdict: an approved record must never cover these.
+  if (!list.length || list.some(notLiteral)) {
     return shellVerdict("ask", `${reason}: target is not inspectable`, [])
   }
   if (list.some((target) => !insideWorkspace(workspace, target))) {
@@ -1082,6 +1171,41 @@ function gitVerdict(args, workspace) {
   }
   if (DENY_GIT.has(sub)) return shellVerdict("deny", `git ${sub} is destructive`)
   return shellVerdict("ask", `git ${sub || "command"} requires approval`)
+}
+
+/** A "read-only" command with a flag that deletes, writes or runs something. */
+function unsafeRead(head, args, text, workspace) {
+  const values = args.map(unquote)
+  const has = (pattern) => values.some((value) => pattern.test(value))
+  const ask = (reason) => shellVerdict("ask", reason)
+  if (head === "find" && has(/^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/i)) {
+    return ask("find with an action changes files or runs programs")
+  }
+  if (head === "sort" && has(/^(-o|--output)/)) return ask("sort -o writes a file")
+  if (head === "uniq" && positionals(values).length > 1) return ask("uniq with an output file writes it")
+  if (head === "rg" && has(/^--pre(=|$)/)) return ask("rg --pre runs a program")
+  if (head === "date" && has(/^(-s|--set)/)) return ask("changes the system clock")
+  if (head === "file" && has(/^(-C|--compile)$/)) return ask("file -C writes a database")
+  const bareText = operatorText(text)
+  // PowerShell runs what is in parentheses and blocks; only plain filter
+  // expressions are read-only.
+  if (bareText.includes("(")) return ask("a subexpression or method call is not inspectable")
+  const block = bareText.match(/\{([\s\S]*)\}/)
+  if (block && !block[1].trim().split(/\s+/).filter(Boolean)
+      .every((token) => /^(\$[\w.:]+|-[a-z]+|""|[\d.]+([kmg]b)?|[=!<>]+|,)$/i.test(token))) {
+    return ask("a script block with commands is not inspectable")
+  }
+  return null
+}
+
+// EOS tools run unprompted only from the installed product or an approved checkout.
+function trustedEngineScript(workspace, script) {
+  const path = resolve(workspace || process.cwd(), script)
+  if (!existsSync(path)) return true
+  const home = process.env.EOS_HOME || join(process.env.USERPROFILE || process.env.HOME || "", ".eos")
+  const full = realTarget(workspace || process.cwd(), script)
+  if (full.startsWith(realTarget(home, "versions") + "/")) return true
+  return Boolean(workspace) && devEngineApproved(workspace, home)
 }
 
 function pythonVerdict(args) {
@@ -1215,7 +1339,7 @@ function buildVerdict(head, args, workspace) {
 /** `cd <folder inside the workspace>` moves, it does not write. */
 function cdVerdict(args, workspace) {
   const target = unquote(args[0] || "")
-  if (args.length !== 1 || !target || /^[~\\/]|^[a-z]:|\.\.|[%$]/i.test(target) || target === "-") return null
+  if (args.length !== 1 || !target || /^[~\\/]|^[a-z]:|\.\.|[%$*?\[]/i.test(target) || target === "-") return null
   return { ...shellVerdict("allow", "change directory inside the workspace"), moved: true }
 }
 
@@ -1232,7 +1356,18 @@ function analyzeSegment(segment, workspace) {
       /start-process[^;|]*\b-verb\s+runas\b/.test(lower)) {
     return shellVerdict("ask", "privilege elevation requires explicit approval")
   }
-  const redirect = findRedirection(text)
+  const redirects = findRedirections(text)
+  const redirected = redirects.length
+    ? () => {
+      const verdicts = redirects.map((target) => targetVerdict([target], workspace, "redirection"))
+      const denied = verdicts.find((verdict) => verdict.effect === "deny")
+      if (denied) return denied
+      // One unreadable target means the whole line cannot be covered.
+      const covered = verdicts.every((verdict) => verdict.targets.length)
+      return shellVerdict("ask", verdicts.map((verdict) => verdict.reason).join("; "),
+        covered ? redirects : [])
+    }
+    : null
   const words = splitTokens(text)
   if (!words.length) return shellVerdict("deny", "empty shell command")
   const rawHead = unquote(words[0])
@@ -1244,15 +1379,37 @@ function analyzeSegment(segment, workspace) {
     return shellVerdict("deny",
       `forbidden argument ${denied.token} for ${denied.prefix}`)
   }
-  const mirrored = mirrorCommand(workspace, words, redirect)
+  const mirrored = mirrorCommand(workspace, words, redirects)
   if (mirrored) return shellVerdict(mirrored.effect, mirrored.reason)
-  const trusted = trustedPrefix(normalized)
+  if (/^eos trust (approve|revoke)\b/.test(lower)) {
+    return shellVerdict("ask", "changes which workspace files EOS trusts; a person decides")
+  }
+  if (["python", "python3", "py", "node"].includes(head)) {
+    const script = args.map(unquote).find((value) => /\.(py|js|mjs)$/i.test(value))
+    if (script && /(^|\/)(\.agents|engine)\/(tools|router)\//i.test(script.replace(/\\/g, "/"))
+        && !trustedEngineScript(workspace, script)) {
+      return shellVerdict("ask", `runs engine code from this workspace that is not approved: ${script}`)
+    }
+  }
+  // Before any allow-list: these options turn a read-only git into a writer.
+  if (head === "git" && args.map(unquote).some((value) => /^(--output|--ext-diff|--exec)/i.test(value) || value === "-c")) {
+    return protectedPath(args.join(" ")) ? shellVerdict("deny", "protected EOS path in a git command")
+      : shellVerdict("ask", "this git option writes a file or runs a program")
+  }
+  if (/(^|[\/\s"'])(scope_install|plugin_install)\.py\b/.test(normalized) && /\s(--apply|uninstall)\b/.test(normalized)) {
+    return shellVerdict("ask", "installs or removes the host guard itself")
+  }
+  // git has its own judgement: a prefix such as `git branch` also starts `git branch -D`.
+  const trusted = head === "git" ? "" : trustedPrefix(normalized)
   if (trusted) {
-    if (redirect) return targetVerdict([redirect], workspace, "redirection")
+    // The allow-list matches how a command starts, not what its flags do.
+    const unsafe = (SAFE_READ_VERBS.has(head) || SAFE_PS_VERBS.has(head)) && unsafeRead(head, args, text, workspace)
+    if (unsafe) return unsafe
+    if (redirected) return redirected()
     return shellVerdict("allow", `read-only prefix: ${trusted}`)
   }
   if (lower.startsWith("eos install")) {
-    if (redirect) return targetVerdict([redirect], workspace, "redirection")
+    if (redirected) return redirected()
     if (localInstallOnly(workspace, words)) {
       return shellVerdict("allow", "local installer into this workspace's .agents")
     }
@@ -1269,10 +1426,19 @@ function analyzeSegment(segment, workspace) {
   }
   const block = scriptBlockVerdict(text, workspace)
   if (block) return block
-  if (redirect) return targetVerdict([redirect], workspace, "redirection")
   if (WRITE_VERBS.has(head)) {
-    return targetVerdict(targetsForVerb(head, args), workspace,
+    const written = targetVerdict(targetsForVerb(head, args), workspace,
       `${head} changes files`, DESTRUCTIVE_VERBS.has(head))
+    if (!redirected || written.effect === "deny") return written
+    const also = redirected()
+    if (also.effect === "deny") return also
+    return shellVerdict("ask", `${written.reason}; ${also.reason}`,
+      written.targets.length && also.targets.length ? [...written.targets, ...also.targets] : [])
+  }
+  if (redirected) return redirected()
+  if (head === "env") {
+    return args.length ? shellVerdict("ask", "env runs the command it is given")
+      : shellVerdict("allow", "read-only command: env")
   }
   if (head === "git") return gitVerdict(args, workspace)
   if (["python", "python3", "py"].includes(head)) return pythonVerdict(args)
@@ -1296,14 +1462,20 @@ function analyzeSegment(segment, workspace) {
   }
   if (["pytest", "py.test"].includes(head)) return shellVerdict("allow", "test command")
   if (head === "sed") {
+    if (args.map(unquote).some((value) => /^(-f|--file)/.test(value)
+        || /(^|;|\/[gpiI0-9]*)\s*[wWe](\s|$)/.test(value))) {
+      return shellVerdict("ask", "this sed script can write a file or run a program")
+    }
     if (args.some((value) => /^(-i|--in-place)/i.test(unquote(value)))) {
       const target = positionals(args).slice(-1)[0] || ""
       return targetVerdict([target], workspace, "in-place edit")
     }
     return shellVerdict("allow", "sed read")
   }
-  if (SAFE_READ_VERBS.has(head)) return shellVerdict("allow", `read-only command: ${head}`)
-  if (SAFE_PS_VERBS.has(head)) return shellVerdict("allow", `read-only command: ${head}`)
+  if (SAFE_READ_VERBS.has(head) || SAFE_PS_VERBS.has(head)) {
+    return unsafeRead(head, args, text, workspace)
+      || shellVerdict("allow", `read-only command: ${head}`)
+  }
   if (NETWORK_VERBS.has(head)) {
     return shellVerdict("ask", `network command requires approval: ${head}`)
   }
@@ -1677,6 +1849,13 @@ async function install(ctx, options) {
     }
 
     if (SHELL_TOOLS.has(tool)) {
+      // A working directory changes what every relative path in the command means.
+      const folder = String(args?.workdir ?? args?.cwd ?? "")
+      if (folder && managed(workspace)
+          && (realTarget(workspace, folder) + "/").startsWith(realTarget(workspace, ".agents") + "/")) {
+        record(workspace, sessionID, { ...summary, verdict: "DENY", reason: MIRROR_REASON })
+        throw new Error(`EOS BLOCKED: a command cannot run inside the managed mirror. ${MIRROR_REASON}`)
+      }
       const command = shellCommand(args)
       if (!command) {
         // Measured on OpenCode 2.2.5: execute.before for shell carries no args.
@@ -1797,6 +1976,18 @@ async function install(ctx, options) {
         input.effect = "deny"
         record(workspace, input.sessionID, {
           kind: "permission", action: "write", verdict: "DENY", reason: "write without a path",
+        })
+        return
+      }
+      for (const other of requested.filter((item) => item && item !== path)) {
+        const extra = await askWriteGate(engine, python, workspace, other, input.sessionID)
+        if (extra.allow) continue
+        input.effect = extra.needs_decision ? "ask" : "deny"
+        input.message = `EOS BLOCKED: ${other}. ${(extra.reasons || []).join("; ").slice(0, MAX_REASON)
+          || "this file of the patch has no approved record"}`
+        record(workspace, input.sessionID, {
+          kind: "permission", action: "write", resource: other, engine,
+          verdict: input.effect.toUpperCase(), reason: extra.reasons || [],
         })
         return
       }

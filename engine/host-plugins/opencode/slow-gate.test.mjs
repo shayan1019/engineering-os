@@ -3,12 +3,23 @@
 // for the verdict instead of reporting its own impatience as a DENY.
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import guard from "./eos-guard.js"
 
 const DELAY = 13000
+
+// The fixture's `.agents` is a development engine, which a person must approve.
+function approvedHome(workspace) {
+  const home = mkdtempSync(join(tmpdir(), "eos-trust-"))
+  const real = realpathSync.native(workspace).replace(/\\/g, "/").replace(/\/+$/, "")
+  const key = process.platform === "win32" ? real.toLowerCase() : real
+  mkdirSync(join(home, "state"), { recursive: true })
+  writeFileSync(join(home, "state", "trust.json"),
+    JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
+  return home
+}
 
 async function host(verdicts) {
   const workspace = mkdtempSync(join(tmpdir(), "eos-slow-"))
@@ -20,6 +31,7 @@ async function host(verdicts) {
       `setTimeout(() => console.log(JSON.stringify(${JSON.stringify(value)})), ${DELAY})\n`)
   }
   process.env.EOS_PYTHON = process.execPath
+  process.env.EOS_HOME = approvedHome(workspace)
   const hooks = {}
   const hook = async (name, fn) => { hooks[name] = fn }
   await guard.setup({ location: { directory: workspace },

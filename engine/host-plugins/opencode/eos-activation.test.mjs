@@ -15,7 +15,7 @@
  *
  * Run: node engine/host-plugins/opencode/eos-activation.test.mjs
  */
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from "node:fs"
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -306,6 +306,13 @@ async function main() {
     const originalOverride = process.env.EOS_ACTIVATE_COMMAND
     process.env.EOS_PYTHON = "python"
     process.env.EOS_HOME = join(dir, "no-global-home")
+    {
+      const real = realpathSync.native(dir).replace(/\\/g, "/").replace(/\/+$/, "")
+      const key = process.platform === "win32" ? real.toLowerCase() : real
+      mkdirSync(join(process.env.EOS_HOME, "state"), { recursive: true })
+      writeFileSync(join(process.env.EOS_HOME, "state", "trust.json"),
+        JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
+    }
     delete process.env.EOS_ACTIVATE_COMMAND
     const plugin = await loadPlugin()
     const host = fakeHost(dir)

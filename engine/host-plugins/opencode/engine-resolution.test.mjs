@@ -3,7 +3,7 @@
 // disagree about the live engine.
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
@@ -104,13 +104,22 @@ for (const [name, resolveEngine] of resolvers) {
     }
   })
 
-  test(`${name}: project-local .agents precedes EOS_ENGINE and the global engine`, () => {
+  test(`${name}: an approved project-local .agents precedes EOS_ENGINE and the global engine`, () => {
     const f = fixture("1.0.2", ["1.0.2"])
     const tools = join(f.workspace, ".agents", "tools")
     mkdirSync(tools, { recursive: true })
     writeFileSync(join(tools, "decision.py"), "")
     writeFileSync(join(tools, "eos_activate.py"), "")
-    const got = run(f, { EOS_ENGINE: join(f.records[0].dir, "engine") })
+    const engine = join(f.records[0].dir, "engine")
+    const refused = run(f, { EOS_ENGINE: engine })
+    assert.equal(refused.engine, engine)
+    assert.match(refused.notice, /not an approved development engine/)
+    const real = realpathSync.native(f.workspace).replace(/\\/g, "/").replace(/\/+$/, "")
+    const key = process.platform === "win32" ? real.toLowerCase() : real
+    mkdirSync(join(f.home, "state"), { recursive: true })
+    writeFileSync(join(f.home, "state", "trust.json"),
+      JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
+    const got = run(f, { EOS_ENGINE: engine })
     assert.equal(got.engine, join(f.workspace, ".agents"))
     assert.equal(got.source, "workspace")
   })

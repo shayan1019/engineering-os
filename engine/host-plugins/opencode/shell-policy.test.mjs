@@ -33,3 +33,44 @@ test("a covered write target never answers for another command on the line", () 
     assert.deepEqual(verdict.targets || [], [], command)
   }
 })
+
+// Security audit round 3: each of these ran without a prompt.
+test("a read-only verb that writes, deletes or runs something is never auto-allowed", () => {
+  for (const command of ['echo x >"a.txt"', "echo x>'a.txt'", 'cat a >> "b" 2>&1', "find . -name x -delete",
+    "find . -exec rm {} ;", "env rm -rf x", "Get-ChildItem | ForEach-Object { $_.Delete() }",
+    "Write-Output (Remove-Item a.txt)", "Get-ChildItem | Where-Object { Remove-Item $_ }",
+    "git log --format=x --output=a.txt", "git -c core.pager=evil log", "sort -o a.txt b.txt",
+    "uniq a.txt b.txt", "rg --pre evil x", "sed -n 'w out.txt' a", "rm a.txt other*", "rm -rf a.txt .",
+    "Remove-Item a.txt,b.txt"]) {
+    assert.notEqual(effect(command), "allow", command)
+  }
+})
+
+test("an approved record can only cover targets the check actually saw", () => {
+  assert.deepEqual(classifyShell("rm a.txt b.txt", ws).targets, ["a.txt", "b.txt"])
+  assert.deepEqual(classifyShell("echo x >a.txt >b.txt", ws).targets, ["a.txt", "b.txt"])
+  assert.deepEqual(classifyShell("rm a.txt .agents/.eos*", ws).targets, [])
+  assert.deepEqual(classifyShell('echo x >"$HOME/a"', ws).targets, [])
+})
+
+test("EOS state under the user profile is not writable by redirect", () => {
+  for (const command of ['echo x > "C:/Users/u/.eos/state/trust.json"', "echo x >~/.eos/config.json",
+    "rm ~/.eos/state/gate.key"]) {
+    assert.equal(effect(command), "deny", command)
+  }
+})
+
+test("plain filters and reads stay unprompted", () => {
+  for (const command of ["Get-ChildItem | Where-Object { $_.Length -gt 0 } | Select-Object -First 3",
+    "git log --oneline -3", "find . -name x", "sort a.txt", "sed -n 1,5p a.txt", "cat a.txt 2>&1",
+    "npm test 2>$null", "env", 'rg "a (b)" src']) {
+    assert.equal(effect(command), "allow", command)
+  }
+})
+
+test("removing the guard or a branch is never unprompted", () => {
+  for (const command of ["python .agents/tools/scope_install.py uninstall --apply",
+    "python .agents/tools/plugin_install.py install --apply", "git branch -D main", "eos trust approve"]) {
+    assert.notEqual(effect(command), "allow", command)
+  }
+})

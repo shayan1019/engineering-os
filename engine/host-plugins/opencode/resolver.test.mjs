@@ -1,7 +1,7 @@
 // The canonical engine contract, exercised against both plugins.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { test } from "node:test"
@@ -33,6 +33,12 @@ function install(home, version = "2.0.0") {
   return join(dir, "engine")
 }
 
+function approveDevEngine(home, root) {
+  const real = realpathSync.native(root).replace(/\\/g, "/").replace(/\/+$/, "")
+  const key = process.platform === "win32" ? real.toLowerCase() : real
+  put(join(home, "state", "trust.json"), JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
+}
+
 function workspace(root, { managed, stale }) {
   for (const [rel, content] of Object.entries(FILES)) {
     put(join(root, ".agents", rel), stale && rel.startsWith("router/") ? "# router v1\n" : content)
@@ -53,6 +59,7 @@ for (const [name, resolve] of [["activation", activation.resolveEngine], ["guard
       const engine = options.installed === false ? "" : install(home)
       if (options.corrupt) put(join(home, "config.json"), "{")
       const root = workspace(join(base, "ws"), options)
+      if (options.approved) approveDevEngine(home, root)
       check(resolve(root), { engine, local: join(root, ".agents") })
     } finally {
       for (const [key, value] of [["EOS_HOME", before.home], ["EOS_ENGINE", before.engine]]) {
@@ -77,8 +84,19 @@ for (const [name, resolve] of [["activation", activation.resolveEngine], ["guard
     assert.equal(found.engine, "")
     assert.match(found.problem, /config\.json/)
   })
-  run("a development checkout keeps its explicit engine", { managed: false, stale: true }, (found, paths) => {
+  run("an approved development checkout keeps its own engine", { managed: false, stale: true, approved: true }, (found, paths) => {
     assert.equal(found.engine, paths.local)
+  })
+  run("an unapproved workspace engine is never executed", { managed: false, stale: true }, (found, paths) => {
+    assert.equal(found.engine, paths.engine)
+    assert.match(found.notice, /not an approved development engine/)
+  })
+  run("approval of a managed mirror does not run it", { managed: true, approved: true }, (found, paths) => {
+    assert.equal(found.engine, paths.engine)
+  })
+  run("an unapproved workspace engine without an install fails closed", { managed: false, installed: false }, (found) => {
+    assert.equal(found.engine, "")
+    assert.match(found.problem, /config\.json/)
   })
   run("a managed copy without an installed product fails closed", { managed: true, installed: false }, (found) => {
     assert.equal(found.engine, "")

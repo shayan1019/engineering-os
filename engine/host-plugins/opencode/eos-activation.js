@@ -50,7 +50,8 @@ const CACHE_LIMIT = 32
 // directory as a plugin, so a shared helper module cannot live there.
 //
 // Order, and nothing else:
-//   1. <workspace>/.agents     a development control plane (no .eos-install.json)
+//   1. <workspace>/.agents     a development control plane a person approved
+//                             (EOS_HOME/state/trust.json, `eos trust approve --dev-engine`)
 //   2. EOS_ENGINE              explicit operator override
 //   3. EOS_HOME/config.json    active_version, verified against its manifest
 // A managed mirror (.eos-install.json) is never run: the verified active
@@ -142,6 +143,16 @@ function activeEngine(home, verifyTools = true) {
   return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
+// A repository cannot approve itself: the record lives outside every workspace.
+function devEngineApproved(workspace, home) {
+  try {
+    const real = realpathSync.native(workspace).replace(/\\/g, "/").replace(/\/+$/, "")
+    const key = process.platform === "win32" ? real.toLowerCase() : real
+    const record = readJson(join(home, "state", "trust.json"))
+    return record.schema === 1 && record.workspaces?.[key]?.dev_engine === true
+  } catch { return false }
+}
+
 // A mirror is never executed: Python would import any file planted beside the
 // verified ones. Its engine files are only compared, to report staleness.
 function managedCopy(local, home) {
@@ -158,12 +169,19 @@ function managedCopy(local, home) {
 }
 
 function locateEngine(workspace) {
+  let notice = ""
   try {
     const local = workspace ? join(workspace, ".agents") : ""
     const home = process.env.EOS_HOME || join(process.env.USERPROFILE || process.env.HOME || "", ".eos")
     if (local && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
       const managed = managedCopy(local, home)
       if (managed) return managed
+      if (!devEngineApproved(workspace, home)) {
+        notice = "this workspace's .agents code is not an approved development engine and was not " +
+          `run; a person approves it with: eos trust approve --dev-engine --workspace "${workspace}"`
+      }
+    }
+    if (local && !notice && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
       const bundled = [
         join(workspace, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
         join(workspace, "engineering-os", "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
@@ -177,9 +195,9 @@ function locateEngine(workspace) {
       }
       const bundled = runtimePython(dirname(resolve(override)))
       const python = process.env.EOS_PYTHON || (existsSync(bundled) ? bundled : systemPython())
-      return { engine: override, python, source: "EOS_ENGINE", version: "" }
+      return { engine: override, python, source: "EOS_ENGINE", version: "", ...(notice && { notice }) }
     }
-    return activeEngine(home)
+    return { ...activeEngine(home), ...(notice && { notice }) }
   } catch (error) {
     return { engine: "", python: "", source: "", version: "", problem: error.message }
   }

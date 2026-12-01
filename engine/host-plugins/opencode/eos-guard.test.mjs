@@ -4,7 +4,7 @@
 // hook is actually invoked.
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs"
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import guard, { classifyShell, summaryOf, permissionDecision, createWriteQueue, skillFromReadOutput, skillFromPath, readTarget } from "./eos-guard.js"
@@ -232,6 +232,17 @@ test("an execute.after call id pairs with a permission entry that had none", () 
   assert.equal(queue.take("s1", { path: "" }, "call-after"), null)
 })
 
+// The fixture's `.agents` is a development engine, which a person must approve.
+function approvedHome(workspace) {
+  const home = mkdtempSync(join(tmpdir(), "eos-trust-"))
+  const real = realpathSync.native(workspace).replace(/\\/g, "/").replace(/\/+$/, "")
+  const key = process.platform === "win32" ? real.toLowerCase() : real
+  mkdirSync(join(home, "state"), { recursive: true })
+  writeFileSync(join(home, "state", "trust.json"),
+    JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
+  return home
+}
+
 async function harness(gateAllow) {
   const workspace = mkdtempSync(join(tmpdir(), "eos-guard-"))
   const tools = join(workspace, ".agents", "tools")
@@ -250,6 +261,8 @@ async function harness(gateAllow) {
     `require("fs").appendFileSync(process.env.EOS_WORK_LOG,` +
     `process.argv.slice(2).join(" ")+"\\n");` +
     `console.log(JSON.stringify({ok:true,status:"recorded",record_id:"rid-test"}))\n`)
+  const previousHome = process.env.EOS_HOME
+  process.env.EOS_HOME = approvedHome(workspace)
   const previousPython = process.env.EOS_PYTHON
   const previousLog = process.env.EOS_TOUCH_LOG
   const previousWorkLog = process.env.EOS_WORK_LOG
@@ -270,6 +283,8 @@ async function harness(gateAllow) {
     before: (input, output) => handlers["execute.before"](input, output),
     after: (input, output) => handlers["execute.after"](input, output),
     restore: () => {
+      if (previousHome === undefined) delete process.env.EOS_HOME
+      else process.env.EOS_HOME = previousHome
       if (previousPython === undefined) delete process.env.EOS_PYTHON
       else process.env.EOS_PYTHON = previousPython
       if (previousLog === undefined) delete process.env.EOS_TOUCH_LOG

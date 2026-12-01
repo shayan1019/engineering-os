@@ -42,8 +42,9 @@ def resolver_parity() -> tuple[str, bool, str]:
 
 
 def clean_runtime_discovery() -> tuple[str, bool, str]:
-    # The plugin's exported resolver must select a runtime shipped inside a
-    # checkout before consulting a machine PATH alias.
+    # The plugin's exported resolver must select a runtime shipped inside an
+    # approved checkout before consulting a machine PATH alias. An unapproved one
+    # must never supply the interpreter.
     node = "node.exe" if os.name == "nt" else "node"
     if subprocess.run([node, "--version"], capture_output=True).returncode != 0:
         return check("clean_runtime_discovery", False, "node runtime unavailable")
@@ -64,7 +65,24 @@ def clean_runtime_discovery() -> tuple[str, bool, str]:
             'process.stdout.write(JSON.stringify({source:r.source, python:r.python}));\n',
             encoding="utf-8",
         )
-        run = subprocess.run([node, str(probe), str(workspace)], capture_output=True, text=True, timeout=10)
+        home = workspace / "eos-home"
+        env = {**os.environ, "EOS_HOME": str(home), "EOS_ENGINE": ""}
+
+        def resolve():
+            return subprocess.run([node, str(probe), str(workspace)], capture_output=True, text=True,
+                                  timeout=10, env=env)
+
+        run = resolve()
+        if run.returncode != 0:
+            return check("clean_runtime_discovery", False, run.stderr.strip()[:300])
+        if "workspace" in run.stdout:
+            return check("clean_runtime_discovery", False, "an unapproved checkout was selected")
+        key = os.path.realpath(workspace).replace("\\", "/").rstrip("/")
+        (home / "state").mkdir(parents=True)
+        (home / "state" / "trust.json").write_text(json.dumps(
+            {"schema": 1, "workspaces": {key.lower() if os.name == "nt" else key: {"dev_engine": True}}}),
+            encoding="utf-8")
+        run = resolve()
         if run.returncode != 0:
             return check("clean_runtime_discovery", False, run.stderr.strip()[:300])
         try:
