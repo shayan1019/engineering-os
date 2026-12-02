@@ -281,7 +281,7 @@ namespace Eos.Nexus
             int half = (outer.Count + 1) / 2;
             // The scene is height-limited on a wide control: spread the two node columns over the free
             // width instead of leaving the sides empty. Never narrower than the original +-312 layout.
-            float baseScale = Math.Max(.1f, Math.Min(Width / 872f, Height / 500f));
+            float baseScale = Math.Max(.1f, Math.Min(Width / 872f, Height / 545f));
             float reach = Math.Max(312f, Math.Min(620f, Width / (2f * baseScale) - 125f));
             for (int index = 0; index < outer.Count; index++)
             {
@@ -442,7 +442,7 @@ namespace Eos.Nexus
             return new RectangleF(point.X - radius, point.Y - radius, radius * 2, radius * 2);
         }
 
-        private float WorldScale() { return Math.Max(.1f, Math.Min(Width / 872f, Height / 500f)) * zoom; }
+        private float WorldScale() { return Math.Max(.1f, Math.Min(Width / 872f, Height / 545f)) * zoom; }
         private PointF World(Point point)
         {
             float scale = WorldScale();

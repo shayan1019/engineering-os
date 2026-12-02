@@ -23,9 +23,9 @@ namespace Eos.Nexus
         private readonly List<string> workspaces = new List<string>();
         private readonly Topology topology = new Topology { Dock = DockStyle.Fill };
         private readonly Radar radar = new Radar { Dock = DockStyle.Fill };
-        private readonly ComboBox session = new ComboBox();
+        private readonly ComboBox session = new NexusCombo();
         private readonly TextBox search = new TextBox();
-        private readonly ComboBox family = new ComboBox();
+        private readonly ComboBox family = new NexusCombo();
         private readonly ListBox timeline = new ListBox();
         private readonly SkillPanel skillsFull, skillsCompact;
         private readonly List<InventoryCard> cardControls = new List<InventoryCard>();
@@ -35,7 +35,9 @@ namespace Eos.Nexus
         private readonly RichTextBox promotionBox = new RichTextBox();
         private readonly Label contextLine = new Label();
         private readonly Label runtimeFooter = new Label();
-        private readonly ComboBox hostFilter = new ComboBox();
+        private readonly HostTabs hostTabs = new HostTabs();
+        private readonly ChipRow chips = new ChipRow();
+        private readonly Badge modeBadge = new Badge();
         private readonly Panel scroller = new Panel();
         private readonly RuntimeSampler sampler = new RuntimeSampler();
         private List<CardData> cardData = new List<CardData>();
@@ -55,10 +57,10 @@ namespace Eos.Nexus
         private readonly Label footer = new Label();
         private readonly Label securityText = new Label();
         private readonly TrackBar seek = new TrackBar();
-        private readonly ComboBox speed = new ComboBox();
-        private readonly Button pause = new Button();
-        private readonly Button replayButton = new Button();
-        private readonly Button play = new Button();
+        private readonly ComboBox speed = new NexusCombo();
+        private readonly Button pause = new NexusButton();
+        private readonly Button replayButton = new NexusButton();
+        private readonly Button play = new NexusButton();
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly Timer pulse = new Timer { Interval = 250 };
         private readonly Stopwatch benchmark = Stopwatch.StartNew();
@@ -107,7 +109,7 @@ namespace Eos.Nexus
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
             Build();
-            ActiveControl = hostFilter;
+            ActiveControl = hostTabs;
 
             Shown += (sender, args) =>
             {
@@ -139,7 +141,7 @@ namespace Eos.Nexus
         private void Build()
         {
             int cardHeight = (InventoryCard.RequiredHeight() + UiScale.Px(8)) * 2;
-            int headerHeight = UiScale.Px(132), lowerRow = UiScale.Px(174), footerHeight = UiScale.Px(64);
+            int headerHeight = UiScale.Px(166), lowerRow = UiScale.Px(174), footerHeight = UiScale.Px(64);
             int lowerHeight = lowerRow * 2;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1,
                 BackColor = Palette.Obsidian, Margin = new Padding(0), Padding = UiScale.Px(12, 5, 12, 0) };
@@ -237,43 +239,45 @@ namespace Eos.Nexus
 
         private Control BuildHeader()
         {
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1,
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1,
                 Margin = new Padding(0), BackColor = Palette.Obsidian };
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(48)));
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(24)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(52)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(34)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(40)));
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var line = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false,
-                FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0), Padding = UiScale.Px(1, 5, 0, 0) };
-            var title = new Label { Text = "EOS NEXUS", AutoSize = true, ForeColor = Palette.Text,
-                Font = new Font("Segoe UI Semibold", 22 * UiScale.FontRatio), Margin = new Padding(0, 0, UiScale.Px(13), 0) };
-            line.Controls.Add(title);
-            modeLabel.AutoSize = true;
-            modeLabel.Font = Palette.Mono;
-            modeLabel.Margin = new Padding(0, UiScale.Px(12), UiScale.Px(12), 0);
-            modeLabel.AccessibleName = L("Connection mode", "Bağlantı modu");
-            line.Controls.Add(modeLabel);
+            var line = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var title = new Label { Text = "EOS NEXUS", AutoSize = true, ForeColor = Palette.Text, Anchor = AnchorStyles.Left,
+                Font = new Font("Segoe UI Semibold", 26 * UiScale.FontRatio), Margin = new Padding(0, 0, UiScale.Px(16), 0) };
+            line.Controls.Add(title, 0, 0);
+            modeBadge.Font = Palette.Label;
+            modeBadge.Size = new Size(UiScale.Px(118), UiScale.Px(28));
+            modeBadge.Anchor = AnchorStyles.Left;
+            modeBadge.Margin = new Padding(0);
+            modeBadge.AccessibleName = L("Connection mode", "Bağlantı modu");
+            line.Controls.Add(modeBadge, 1, 0);
             header.Controls.Add(line, 0, 0);
 
-            contextLine.Dock = DockStyle.Fill;
-            contextLine.Font = Palette.Small;
-            contextLine.ForeColor = Palette.Muted;
-            contextLine.TextAlign = ContentAlignment.MiddleLeft;
-            contextLine.Padding = new Padding(UiScale.Px(2), 0, 0, 0);
-            contextLine.AccessibleName = L("Project, host, session, engine and model context", "Proje, host, oturum, motor ve model bağlamı");
-            header.Controls.Add(contextLine, 0, 1);
+            chips.Dock = DockStyle.Fill;
+            chips.Margin = new Padding(0, UiScale.Px(2), 0, UiScale.Px(4));
+            header.Controls.Add(chips, 0, 1);
 
-            var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true,
-                Margin = new Padding(0), Padding = UiScale.Px(0, 4, 0, 0) };
-            SetupCombo(hostFilter, 112, L("Host filter", "Host süzgeci"));
-            hostFilter.SelectedIndexChanged += (sender, args) =>
+            hostTabs.Dock = DockStyle.Fill;
+            hostTabs.Margin = new Padding(0, UiScale.Px(2), 0, UiScale.Px(4));
+            hostTabs.Changed += key =>
             {
                 if (updating) return;
-                hostSelection = (hostFilter.SelectedItem as Choice ?? Choice.Overview).Key;
+                hostSelection = key;
                 RefreshSessions();
                 RenderState();
             };
-            controls.Controls.Add(hostFilter);
-            SetupCombo(session, 265, L("Project and session", "Proje ve oturum"));
+            header.Controls.Add(hostTabs, 0, 2);
+
+            var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true,
+                Margin = new Padding(0), Padding = UiScale.Px(0, 4, 0, 0) };
+            SetupCombo(session, 300, L("Project and session", "Proje ve oturum"));
             session.SelectedIndexChanged += (sender, args) =>
             {
                 if (updating) return;
@@ -296,7 +300,7 @@ namespace Eos.Nexus
             controls.Controls.Add(ButtonFor(L("Tray", "Tepsi"), ToTray));
             controls.Controls.Add(ButtonFor(L("Settings", "Ayarlar"), ChangePreferences));
             controls.Controls.Add(ButtonFor(L("Exit", "Çıkış"), Exit));
-            header.Controls.Add(controls, 0, 2);
+            header.Controls.Add(controls, 0, 3);
             return header;
         }
 
@@ -506,7 +510,7 @@ namespace Eos.Nexus
 
         private static Button ButtonFor(string caption, Action click, string accessibility = null)
         {
-            var button = new Button();
+            var button = new NexusButton();
             SetupButton(button, caption, click, accessibility);
             return button;
         }
@@ -677,8 +681,7 @@ namespace Eos.Nexus
             var allSessions = last.Sessions.Concat(knownArchives.Where(x => !liveKeys.Contains(x.Key))).ToList();
             var hostNames = allSessions.Select(x => x.Host).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal)
                 .OrderBy(x => x, StringComparer.Ordinal).ToList();
-            if (hostSelection.Length > 0 && !hostNames.Contains(hostSelection)) hostSelection = "";
-            choices.AddRange(allSessions.Where(x => hostSelection.Length == 0 || x.Host == hostSelection)
+                        choices.AddRange(allSessions.Where(x => hostSelection.Length == 0 || HostTabs.Group(x.Host) == hostSelection)
                 .OrderByDescending(x => x.LastSeen).Select(x =>
                 {
                     string project;
@@ -715,12 +718,8 @@ namespace Eos.Nexus
             session.Items.AddRange(choices.Cast<object>().ToArray());
             session.SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Key == selection));
             session.EndUpdate();
-            hostFilter.BeginUpdate();
-            hostFilter.Items.Clear();
-            hostFilter.Items.Add(new Choice("", L("All hosts", "Tüm hostlar")));
-            foreach (string name in hostNames) hostFilter.Items.Add(new Choice(name, name));
-            hostFilter.SelectedIndex = Math.Max(0, hostNames.IndexOf(hostSelection) + 1);
-            hostFilter.EndUpdate();
+            hostTabs.Selected = hostSelection;
+            hostTabs.SetCounts(allSessions.GroupBy(x => HostTabs.Group(x.Host)).ToDictionary(g => g.Key, g => g.Count()));
             updating = false;
         }
 
@@ -752,8 +751,10 @@ namespace Eos.Nexus
         {
             string mode = CurrentMode();
             modeLabel.Text = "●  " + ModeName(mode) + (paused ? L("  ·  PAUSED", "  ·  DURAKLATILDI") : "");
+            modeBadge.Text = modeLabel.Text;
             modeLabel.ForeColor = mode == "LIVE" ? Palette.Cyan : mode == "DEMO" || mode == "REPLAY"
                 ? Palette.Violet : mode == "STALE" ? Palette.Amber : Palette.Muted;
+            modeBadge.ForeColor = modeLabel.ForeColor;
             var info = SelectedSession;
             if (replay) displayed = replayEvents.Take(seek.Value).ToList();
             else if (info == null)
@@ -785,6 +786,9 @@ namespace Eos.Nexus
             SetText(gateBox, LedgerView.Gates(last, info, cardData, L));
             SetText(promotionBox, LedgerView.Promotion(last, info, L));
             contextLine.Text = ContextText(mode, info);
+            Color[] chipTones;
+            var chipData = ChipData(mode, info, out chipTones);
+            chips.Show(chipData, chipTones);
             activationLatency = ActivationLatency();
             string endpoint = info == null ? L("Select a session to inspect events", "Olayları incelemek için oturum seçin")
                 : L("Read-only local observation", "Salt okunur yerel gözlem");
@@ -794,6 +798,21 @@ namespace Eos.Nexus
                         .Select(x => x + " " + DisplayValue(Wire.Get(last.IssueCounts, x)))) : "");
             UpdateRendering();
             UpdateRuntimeFooter();
+        }
+
+        private string[][] ChipData(string mode, SessionInfo info, out Color[] tones)
+        {
+            string label = "";
+            if (info != null && !last.Projects.TryGetValue(info.Project, out label)) label = "";
+            string project = info == null ? L("All projects", "Tüm projeler") : label.Length > 0 ? label : Inventory.Short(info.Project);
+            string sessionText = info == null ? L("overview", "genel görünüm") : Inventory.Short(info.Id);
+            string engine = Wire.String(last.Engine, "version").Length == 0 ? Inventory.Unknown : Wire.String(last.Engine, "version");
+            tones = new[] { Palette.Cyan, Palette.Violet, modeLabel.ForeColor, Palette.Text };
+            return new[]
+            {
+                new[] { "PROJECT", project }, new[] { "ENGINE", engine },
+                new[] { "MODE", ModeName(mode) }, new[] { "SESSION", sessionText },
+            };
         }
 
         private string ContextText(string mode, SessionInfo info)
