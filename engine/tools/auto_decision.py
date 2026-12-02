@@ -328,6 +328,10 @@ def selftest() -> int:
     @case("a deploy request is CRITICAL and never auto-approves")
     def _():
         root = fixture()
+        # The case is about a strict project; it registers its own rather than relying on a shipped one.
+        os.makedirs(os.path.join(root, ".agents", "registry"), exist_ok=True)
+        with open(os.path.join(root, ".agents", "registry", "PROJECT_PROFILES.json"), "w", encoding="utf-8") as handle:
+            json.dump({"profiles": [{"id": "eos", "path": ".", "risk": "strict"}]}, handle)
         result = prepare(root, "eos", "deploy to production", ["app.py"],
                          approve=True, use_impact=False, session="ses_auto")
         assert result["risk"] == "CRITICAL", result
