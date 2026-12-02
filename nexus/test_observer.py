@@ -132,7 +132,7 @@ class ObserverStreamTest(StreamFixture):
             self.row('gate.verified', 'c-verified', verdict='PASS', artifact_sha256='a' * 64),
         ]))
         snap = self.observer.scan(self.now)
-        self.assertEqual([row['status'] for row in snap['events']], ['SELECTED', 'LOADED', 'OBSERVED', 'PASS'])
+        self.assertEqual([row['status'] for row in snap['events']], ['SELECTED', 'LOADED', 'OBSERVED', 'REPORTED_PASS'])
         self.assertEqual(snap['events'][-1]['artifact_sha256'], 'a' * 64)
 
     def test_future_receipt_cannot_establish_live(self):
@@ -386,7 +386,7 @@ class MissionControlContractTest(StreamFixture):
         self.assertEqual(stats['tools'], {'completed': 1, 'failed': 1, 'denied': 1, 'names': 4})
         self.assertEqual(stats['servers'], {'connected': 1, 'failed': 1})
         self.assertEqual(stats['serverCount'], 2)
-        self.assertEqual(stats['gates'], {'PASS': 1, 'RUNNING': 1, 'UNVERIFIED': 1})
+        self.assertEqual(stats['gates'], {'RUNNING': 1, 'UNVERIFIED': 2})
         self.assertEqual(stats['security'], {'ALLOW': 1, 'ASK': 1, 'DENY': 2})
 
     def test_stream_counts_live_historical_rejected_and_pending(self):
@@ -470,6 +470,47 @@ class MissionControlContractTest(StreamFixture):
         rendered = json.dumps(snap)
         self.assertNotIn('SECRET-PRIVATE-PROMPT', rendered)
         self.assertNotIn('private item', rendered)
+
+    def test_gate_pass_counts_only_with_matching_on_disk_artifact(self):
+        import hashlib
+        gates = self.project / '.agents' / 'evidence' / 'gates' / 'proj'
+        gates.mkdir(parents=True)
+        artifact = gates / 'gate-unit-1.json'
+        artifact.write_text(json.dumps({'kind': 'quality_gate', 'verdict': 'PASS'}), encoding='utf8')
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        self.append(self.log, b''.join([
+            self.row('gate.verified', verdict='PASS', artifact_sha256=digest, correlation='real'),
+            self.row('gate.verified', verdict='PASS', artifact_sha256='d' * 64, correlation='forged'),
+        ]))
+        snap = self.observer.scan(self.now)
+        self.assertEqual(snap['sessions'][0]['stats']['gates'], {'PASS': 1, 'UNVERIFIED': 1})
+        self.assertEqual(sorted(row['status'] for row in snap['events']), ['PASS', 'REPORTED_PASS'])
+
+    def test_later_gate_start_cannot_overwrite_pass(self):
+        later = (self.now + timedelta(seconds=1)).isoformat()
+        self.append(self.log, self.row('gate.verified', verdict='FAIL', correlation='g') +
+                    self.row('gate.started', correlation='g', ts=later))
+        self.assertEqual(self.observer.scan(self.now + timedelta(seconds=2))['sessions'][0]['stats']['gates'], {'FAIL': 1})
+
+    def test_started_agent_is_not_running_from_context_events(self):
+        self.append(self.log, self.row('agent.started', agent='a') + self.row('skill.selected', skill='s', agent='a')
+                    + self.row('context.resolved', agent='a'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['agentCounts'], {'STARTED': 1})
+
+    def test_path_like_model_identifiers_are_rejected(self):
+        self.append(self.log, self.row('model.reported', model='Users/name/x') + self.row('model.reported', model='vendor/model-1'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['model'], 'vendor/model-1')
+        self.assertNotIn('Users/name', json.dumps(self.observer.scan(self.now)))
+
+    def test_snapshot_is_capped_below_the_ui_limit(self):
+        from observer import MAX_SNAPSHOT, fit_snapshot
+        events = [{'id': f'{n}', 'pad': 'x' * 400} for n in range(5000)]
+        sessions = [{'id': 's', 'lastSeen': '2026-01-01T00:00:00Z', 'stats': {'pad': 'y' * 2_000_000}}]
+        result = fit_snapshot({'events': events, 'sessions': sessions, 'issues': [], 'issueCounts': {}})
+        self.assertLessEqual(len(json.dumps(result)), MAX_SNAPSHOT)
+        self.assertIn('snapshot_truncated', result['issues'])
+        small = {'events': [], 'sessions': [], 'issues': [], 'issueCounts': {}}
+        self.assertIs(fit_snapshot(small), small)
 
     def test_missing_ledger_sources_are_unknown_not_zero(self):
         ledger = self.observer.scan(self.now)['projects'][0]['ledger']

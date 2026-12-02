@@ -355,7 +355,7 @@ namespace Eos.Nexus
         private Control BuildTimeline()
         {
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1,
-                Margin = new Padding(0), Padding = new Padding(3, 0, 3, 0) };
+                Margin = new Padding(0), Padding = UiScale.Px(3, 0, 3, 0) };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(29)));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(29)));
@@ -422,7 +422,7 @@ namespace Eos.Nexus
             securityText.Font = Palette.Body;
             securityText.ForeColor = Palette.Muted;
             securityText.TextAlign = ContentAlignment.MiddleLeft;
-            securityText.Padding = new Padding(7, 0, 0, 0);
+            securityText.Padding = UiScale.Px(7, 0, 0, 0);
             panel.Controls.Add(securityText, 0, 0);
             panel.Controls.Add(radar, 1, 0);
             return Card(L("SECURITY RADAR", "GÜVENLİK RADARI"), Palette.Green, panel);
@@ -435,7 +435,7 @@ namespace Eos.Nexus
             table.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(24)));
             table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var title = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                Text = caption, ForeColor = accent, Font = Palette.Label, Margin = new Padding(1, 0, 0, 0) };
+                Text = caption, ForeColor = accent, Font = Palette.Label, Margin = UiScale.Px(1, 0, 0, 0) };
             table.Controls.Add(title, 0, 0);
             table.Controls.Add(body, 0, 1);
             return table;
@@ -913,7 +913,8 @@ namespace Eos.Nexus
                 items.Where(x => Matches(x, "recovery", "promotion", "rollback", "ledger")).ToList(), "UNKNOWN", mode));
 
             foreach (string agent in agentIds.Where(x => x != "chief-architect")
-                .OrderByDescending(x => items.Any(e => e.Agent == x && e.Status == "ACTIVE"))
+                .OrderByDescending(x => lifecycle.ContainsKey(x) && (lifecycle[x] == "STARTED" || lifecycle[x] == "RUNNING"))
+                .ThenByDescending(x => items.Any(e => e.Agent == x && e.Status == "ACTIVE"))
                 .ThenByDescending(x => items.Any(e => e.Agent == x)).Take(10))
             {
                 var evidence = items.Where(x => x.Agent == agent).ToList();
@@ -1211,6 +1212,8 @@ namespace Eos.Nexus
                 var events = displayed.Where(x => x.Agent == id).ToList();
                 bool found = last.Items("AGENT_REGISTRY").Contains(id);
                 model = Node(selectedNode, id, Palette.Cyan, events, found ? "DISCOVERED" : "UNKNOWN", CurrentMode());
+                string state;
+                if (AgentStates().TryGetValue(id, out state)) model.Status = state;
             }
             if (model == null) return;
 
@@ -1582,6 +1585,13 @@ namespace Eos.Nexus
             finishing = true;
             pulse.Stop();
             scroller.AutoScrollPosition = Point.Empty;
+            if (options.Show == "overview")
+            {
+                followLive = false;
+                selection = "";
+                RefreshSessions();
+                RenderState();
+            }
             if (options.Show != null && options.Show.StartsWith("skills", StringComparison.Ordinal))
             {
                 SelectInspector(skillsTab);

@@ -121,7 +121,7 @@ $autoFlags = @('--workspace', $workspace, '--auto', '--session', $sessionName, '
 $file = Join-Path $runRoot 'transport.json'
 $transport = New-Nexus ($config + @('--eos-home', $homePath, '--perf-output', $file) + $benchmark + $autoFlags)
 Start-Sleep -Milliseconds 2000
-$duplicate = New-Nexus ($config + @('--eos-home', $homePath) + $autoFlags)
+$duplicate = New-Nexus ($config + @('--eos-home', $homePath, '--smoke-seconds', '2') + $autoFlags)
 Close-Smoke $duplicate
 if ($transport.HasExited) { throw 'Duplicate launch stopped the first instance.' }
 Write-HostEvent $targetLog @{ kind = 'agent.completed'; agent = 'reviewer'; correlation = 'review-a' }
@@ -167,7 +167,11 @@ $policyBody = $policyText.Substring($policyText.IndexOf("`n") + 1).Trim()
 $sha = [Security.Cryptography.SHA256]::Create()
 $policyHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($policyBody))).Replace('-', '').ToLowerInvariant()
 $sha.Dispose()
-$artifact = 'c' * 64
+$gateDir = Join-Path $invWorkspace '.agents\evidence\gates\p1'
+New-Item -ItemType Directory -Path $gateDir -Force | Out-Null
+$gateFile = Join-Path $gateDir 'gate-unit-1.json'
+[IO.File]::WriteAllText($gateFile, '{"kind":"quality_gate","verdict":"PASS","suite":"unit","created_at":"2026-11-28T04:00:00Z"}')
+$artifact = (Get-FileHash -LiteralPath $gateFile -Algorithm SHA256).Hash.ToLowerInvariant()
 $hostEvents = @(
     @{ kind = 'session.started' },
     @{ kind = 'query.routed'; duration_seconds = 0.42 },
@@ -189,16 +193,14 @@ $hostEvents = @(
     @{ kind = 'security.asked' },
     @{ kind = 'security.denied'; severity = 'HIGH' },
     @{ kind = 'gate.started'; correlation = 'gate-running' },
-    @{ kind = 'gate.verified'; verdict = 'PASS'; artifact_sha256 = $artifact; correlation = 'gate-passed' }
+    @{ kind = 'gate.verified'; verdict = 'PASS'; artifact_sha256 = $artifact; correlation = 'gate-passed' },
+    @{ kind = 'gate.verified'; verdict = 'PASS'; artifact_sha256 = ('e' * 64); correlation = 'gate-forged' }
 )
 foreach ($item in $hostEvents) { Write-HostEvent $invLog $item }
 $workDir = Join-Path $invWorkspace '.agents\evidence\work\p1'
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 [IO.File]::WriteAllText((Join-Path $workDir 'objective.json'), '{"kind":"objective","status":"open","task":"PRIVATE-PROMPT-TEXT","items":[{"text":"private one","done":true},{"text":"private two","done":false}]}')
 [IO.File]::WriteAllText((Join-Path $workDir 'state.json'), '{"status":"blocked"}')
-$gateDir = Join-Path $invWorkspace '.agents\evidence\gates\p1'
-New-Item -ItemType Directory -Path $gateDir -Force | Out-Null
-[IO.File]::WriteAllText((Join-Path $gateDir 'gate-unit-1.json'), '{"kind":"quality_gate","verdict":"PASS","suite":"unit","created_at":"2026-11-28T04:00:00Z"}')
 New-Item -ItemType Directory -Path (Join-Path $invWorkspace '.agents\backups\baseline_2026-11-01') -Force | Out-Null
 
 $invFlags = @('--workspace', $invWorkspace, '--auto', '--session', $invSession, '--host', 'opencode', '--eos-home', $invHome)
@@ -213,12 +215,12 @@ if ($m.cardClippedLines -ne 0) { throw "Inventory cards clip $($m.cardClippedLin
 if ($m.mode -ne 'LIVE' -or $m.cardCount -ne 8) { throw "Inventory scenario is not live with eight cards. Inspect $inventory." }
 $expected = @(
     @('skills', 'selected', '2'), @('skills', 'loaded (host)', '1'), @('skills', 'used (host)', '0'), @('skills', 'completed', '0'),
-    @('agents', 'selected', '1'), @('agents', 'running', '1'), @('agents', 'completed', '1'), @('agents', 'failed', '1'),
+    @('agents', 'selected', '1'), @('agents', 'started/running', '1'), @('agents', 'completed', '1'), @('agents', 'failed / denied', '1 / 0'),
     @('tools', 'servers connected', '1'), @('tools', 'tools observed', '3'), @('tools', 'real calls', '2'), @('tools', 'failed calls', '1'),
     @('projects', 'total', '1'), @('projects', 'active (live session)', '1'), @('projects', 'pending (no session)', '0'),
     @('hosts', 'total observed', '1'), @('hosts', 'active', '1'), @('hosts', 'hosts', 'opencode 1'), @('hosts', 'models', 'test-model 1'),
     @('objectives', 'open', '1'), @('objectives', 'in progress', '1'), @('objectives', 'blocked', '1'), @('objectives', 'completed', '0'),
-    @('gates', 'PASS', '1'), @('gates', 'FAIL', '0'), @('gates', 'BLOCKED', '0'), @('gates', 'RUNNING', '1'),
+    @('gates', 'PASS', '1'), @('gates', 'FAIL', '0'), @('gates', 'BLOCKED', '0'), @('gates', 'RUNNING', '1'), @('gates', 'UNVERIFIED', '1'),
     @('events', 'security decisions', '3'), @('events', 'allow/ask/deny', '1/1/1')
 )
 foreach ($row in $expected) { Assert-Card $m $row[0] $row[1] $row[2] }
@@ -226,7 +228,10 @@ foreach ($key in 'skills', 'agents') {
     $catalogTotal = Get-CardValue $m $key ($(if ($key -eq 'skills') { 'catalog total' } else { 'registered' }))
     if ($catalogTotal -eq 'UNKNOWN' -or [int]($catalogTotal -replace ',', '') -lt 1) { throw "Registry catalog for $key was not read." }
 }
-if ([int]((Get-CardValue $m 'events' 'processed') -replace ',', '') -lt $hostEvents.Count) { throw 'Live event counter lags the receipts written.' }
+$liveHist = (Get-CardValue $m 'events' 'live / hist') -split ' / '
+if (([int]($liveHist[0] -replace ',', '') + [int]($liveHist[1] -replace ',', '')) -lt $hostEvents.Count) { throw 'Event counters lag the receipts written.' }
+if ([int]($liveHist[1] -replace ',', '') -lt 1) { throw 'Receipts already on disk at attach were not labelled historical.' }
+if ($m.gates -notmatch 'UNVERIFIED') { throw 'Gate panel does not separate unverified PASS claims.' }
 if ($m.skillRows -lt 1 -or $m.skillHeader -notmatch 'selected 2' -or $m.skillHeader -notmatch 'loaded 1' -or $m.skillHeader -notmatch 'showing') {
     throw "Skill Intelligence header is inconsistent: $($m.skillHeader)"
 }
@@ -316,6 +321,34 @@ foreach ($variant in @(@{ name = 'reduced-motion'; prefs = '{"autoOpen":true,"cl
         throw 'Low-resource mode did not cap the animation rate.'
     }
     $scaled += $v
+}
+
+# Test-only options are rejected outside smoke mode or when malformed.
+foreach ($bad in @(@('--dpi-scale', 'NaN', '--smoke-seconds', '2'), @('--dpi-scale', 'Infinity', '--smoke-seconds', '2'),
+                   @('--instance', 'abc'))) {
+    $probe = Start-Process -FilePath $program -ArgumentList (($config + $bad) | ForEach-Object { Quote-Argument $_ }) -PassThru -WindowStyle Hidden
+    if (-not $probe.WaitForExit(15000)) { $probe.Kill(); throw "Malformed option $($bad -join ' ') was accepted." }
+    if ($probe.ExitCode -ne 2) { throw "Option $($bad -join ' ') exited $($probe.ExitCode), expected 2." }
+}
+
+# More live sessions than carry detailed telemetry: the overview scope must say it is partial.
+$manyHome = Join-Path $runRoot 'many-eos'
+$manyWorkspace = Join-Path $runRoot 'many-project'
+New-Item -ItemType Directory -Path (Join-Path $manyHome 'nexus'), $manyWorkspace -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $manyHome 'nexus\preferences.json'), '{"retentionDays":0}')
+$manyId = Get-ShortHash ($manyWorkspace.Replace('\', '/').ToLowerInvariant())
+for ($n = 0; $n -lt 27; $n++) {
+    $manyLog = Join-Path $manyHome ("evidence\nexus\$manyId\many-$n.jsonl")
+    New-Item -ItemType Directory -Path (Split-Path $manyLog -Parent) -Force | Out-Null
+    Write-HostEvent $manyLog @{ kind = 'session.started' }
+    Write-HostEvent $manyLog @{ kind = 'skill.loaded'; skill = 'fable-5-1'; mechanism = 'native-skill-tool' }
+}
+$manyFile = Join-Path $runRoot 'many.json'
+$run = New-Nexus ($config + @('--workspace', $manyWorkspace, '--eos-home', $manyHome, '--perf-output', $manyFile, '--show', 'overview', '--size', '1900x1040') + $benchmark)
+Close-Smoke $run
+$many = Read-Measurement $manyFile
+if ((Get-CardValue $many 'skills' 'loaded (host)') -ne '1+' -or $many.skillHeader -notmatch 'reporting') {
+    throw "Partial ALL scope is not marked: $((Get-CardValue $many 'skills' 'loaded (host)')) / $($many.skillHeader)"
 }
 
 [ordered] @{

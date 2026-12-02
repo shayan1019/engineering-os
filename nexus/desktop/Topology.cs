@@ -32,7 +32,7 @@ namespace Eos.Nexus
         {
             if (status == "DENIED" || status == "DENY" || status == "FAIL" || status == "FAILED") return Red;
             if (status == "PASS" || status == "VERIFIED" || status == "COMPLETED" || status == "ALLOW") return Green;
-            if (status == "BLOCKED" || status == "STALE" || status == "REJECTED" || status == "UNAVAILABLE"
+            if (status == "BLOCKED" || status == "STALE" || status == "REJECTED" || status == "REPORTED_PASS" || status == "UNAVAILABLE"
                 || status == "CONTEXT_EMITTED" || status == "ASK" || status == "UNVERIFIED") return Amber;
             if (status == "ACTIVE" || status == "IN_USE" || status == "LIVE" || status == "STARTED"
                 || status == "RUNNING" || status == "INJECTED") return Cyan;
@@ -408,10 +408,24 @@ namespace Eos.Nexus
             return path;
         }
 
+        private static readonly Dictionary<string, Font> WorldFonts = new Dictionary<string, Font>();
+
+        private static Font WorldFont(Font font, float factor)
+        {
+            string key = font.FontFamily.Name + "|" + font.Size.ToString("0.###") + "|" + (int)font.Style + "|" + factor.ToString("0.####");
+            Font cached;
+            if (!WorldFonts.TryGetValue(key, out cached))
+            {
+                if (WorldFonts.Count > 32) { foreach (var old in WorldFonts.Values) old.Dispose(); WorldFonts.Clear(); }
+                cached = WorldFonts[key] = new Font(font.FontFamily, font.Size * factor, font.Style);
+            }
+            return cached;
+        }
+
         private static void TextAt(Graphics graphics, string value, Font font, Color color, float x, float y, float width = 170)
         {
+            var world = WorldFont(font, UiScale.WorldFont(graphics));
             using (var brush = new SolidBrush(color))
-            using (var world = new Font(font.FontFamily, font.Size * UiScale.WorldFont(graphics), font.Style))
             using (var style = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center,
                 Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 graphics.DrawString(value, world, brush, new RectangleF(x - width / 2, y - 29, width, 58), style);

@@ -160,7 +160,9 @@ namespace Eos.Nexus
                     throw new ArgumentException();
                 if (options.Instance != null && !System.Text.RegularExpressions.Regex.IsMatch(options.Instance, "^[A-Za-z0-9]{1,24}$"))
                     throw new ArgumentException();
-                if (options.DpiScale != 0 && (options.DpiScale < 0.75f || options.DpiScale > 3f)) throw new ArgumentException();
+                if (options.DpiScale != 0 && (float.IsNaN(options.DpiScale) || float.IsInfinity(options.DpiScale)
+                    || options.DpiScale < 0.75f || options.DpiScale > 3f)) throw new ArgumentException();
+                if (options.Instance != null && options.SmokeSeconds == 0) throw new ArgumentException();
                 return options;
             }
             catch (FormatException) { throw new ArgumentException(); }

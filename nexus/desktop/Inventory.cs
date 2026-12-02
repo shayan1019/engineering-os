@@ -72,7 +72,7 @@ namespace Eos.Nexus
     {
         internal string Tag, Label;
         internal List<SessionInfo> Sessions = new List<SessionInfo>();
-        internal bool Single;
+        internal bool Single, Partial;
         internal bool Available { get { return Sessions.Count > 0; } }
     }
 
@@ -117,8 +117,10 @@ namespace Eos.Nexus
             {
                 scope.Tag = "ALL";
                 var live = snapshot.Sessions.Where(x => x.Mode == "live").ToList();
-                scope.Label = "all live sessions (" + live.Count.ToString(Invariant) + ")";
                 scope.Sessions = live.Where(x => x.Stats != null).ToList();
+                scope.Partial = scope.Sessions.Count < live.Count;
+                scope.Label = "all live sessions (" + (scope.Partial ? scope.Sessions.Count.ToString(Invariant) + "/"
+                    + live.Count.ToString(Invariant) + " reporting" : live.Count.ToString(Invariant)) + ")";
             }
             return scope;
         }
@@ -173,16 +175,46 @@ namespace Eos.Nexus
                         item.LoadedAt = Wire.Time(loaded, "ts");
                     }
                     SkillObservation previous;
-                    if (!result.TryGetValue(id, out previous) || previous.Timestamp <= item.Timestamp) result[id] = item;
+                    if (!result.TryGetValue(id, out previous)) { result[id] = item; continue; }
+                    // Merge across live sessions: evidence of selection or load in any session is kept, and the
+                    // furthest lifecycle state wins, so a skill loaded anywhere stays loaded and pinned.
+                    var keep = StateRank(item.State) < StateRank(previous.State) ? item
+                        : StateRank(item.State) > StateRank(previous.State) ? previous
+                        : (previous.Timestamp <= item.Timestamp ? item : previous);
+                    var other = keep == item ? previous : item;
+                    keep.WasSelected |= other.WasSelected;
+                    keep.WasLoaded |= other.WasLoaded;
+                    if (other.WasSelected && keep.SelectedEvidence.Length == 0)
+                    { keep.SelectedReason = other.SelectedReason; keep.SelectedTask = other.SelectedTask; keep.SelectedEvidence = other.SelectedEvidence; keep.SelectedAt = other.SelectedAt; }
+                    if (other.WasLoaded && keep.LoadedEvidence.Length == 0)
+                    { keep.LoadedMechanism = other.LoadedMechanism; keep.LoadedEvidence = other.LoadedEvidence; keep.LoadedAt = other.LoadedAt; }
+                    if (other.Timestamp > keep.Timestamp) keep.Timestamp = other.Timestamp;
+                    result[id] = keep;
                 }
             }
             return result;
         }
 
+        internal static int StateRank(string state)
+        {
+            switch (state)
+            {
+                case "IN_USE": return 0;
+                case "LOADED": return 1;
+                case "SELECTED": return 2;
+                case "COMPLETED": return 3;
+                case "FAILED": return 4;
+                case "REJECTED": return 5;
+                case "UNAVAILABLE": return 6;
+                case "DISCOVERED": return 8;
+                default: return 7;
+            }
+        }
+
         private static string FormatCounts(IEnumerable<KeyValuePair<string, long>> pairs)
         {
             var text = String.Join(" · ", pairs.Where(x => x.Value > 0).OrderByDescending(x => x.Value)
-                .ThenBy(x => x.Key, StringComparer.Ordinal).Take(4).Select(x => x.Key + " " + x.Value.ToString(Invariant)));
+                .ThenBy(x => x.Key, StringComparer.Ordinal).Take(2).Select(x => x.Key + " " + x.Value.ToString(Invariant)));
             return text.Length == 0 ? Unknown : text;
         }
 
@@ -234,23 +266,26 @@ namespace Eos.Nexus
             Func<string[], long?> agentCount = states => scope.Available
                 ? scope.Sessions.Sum(x => CountAt(Group(x, "agentCounts"), states)) : (long?)null;
             agents.Add(scope.Tag, t("selected", "seçili"), Number(agentCount(new[] { "SELECTED" })));
-            agents.Add(scope.Tag, t("running", "çalışıyor"), Number(agentCount(new[] { "STARTED", "RUNNING" })));
+            agents.Add(scope.Tag, t("started/running", "başladı/çalışıyor"), Number(agentCount(new[] { "STARTED", "RUNNING" })));
             agents.Add(scope.Tag, t("completed", "tamamlanan"), Number(agentCount(new[] { "COMPLETED" })));
-            var failed = agents.Add(scope.Tag, t("failed", "başarısız"), Number(agentCount(new[] { "FAILED" })));
-            if (failed.Value != Unknown && failed.Value != "0") failed.Tone = Palette.Red;
+            var failedCount = agentCount(new[] { "FAILED" });
+            var failed = agents.Add(scope.Tag, t("failed / denied", "başarısız / red"),
+                failedCount.HasValue ? Number(failedCount) + " / " + Number(agentCount(new[] { "DENIED" })) : Unknown);
+            if (failedCount.HasValue && failedCount.Value > 0) failed.Tone = Palette.Red;
             agents.Detail = DetailAgents(snapshot, scope, agents, t);
             cards.Add(agents);
 
             // MCP / TOOLS
             var tools = new CardData { Key = "tools", Title = t("MCP / TOOLS", "MCP / ARAÇLAR"), Accent = Palette.Violet,
                 Scope = scopeName.ToLowerInvariant() };
+            string sigma = scope.Single ? "" : " Σ";
             long? serverCount = Sum(scope, null, "serverCount");
             long? connectedServers = !scope.Available ? (long?)null
                 : scope.Sessions.Sum(x => CountAt(Group(x, "servers"), "connected"));
-            tools.Add(scope.Tag, t("servers connected", "bağlı sunucu"),
+            tools.Add(scope.Tag, t("servers connected", "bağlı sunucu") + sigma,
                 serverCount.HasValue && serverCount.Value > 0 ? Number(connectedServers) : Unknown);
             long? names = Sum(scope, "tools", "names");
-            tools.Add(scope.Tag, t("tools observed", "gözlenen araç"), names.HasValue && names.Value > 0 ? Number(names) : Unknown);
+            tools.Add(scope.Tag, t("tools observed", "gözlenen araç") + sigma, names.HasValue && names.Value > 0 ? Number(names) : Unknown);
             long? done = Sum(scope, "tools", "completed"), failedCalls = Sum(scope, "tools", "failed");
             long? calls = done.HasValue ? done.Value + (failedCalls ?? 0) : (long?)null;
             tools.Add(scope.Tag, t("real calls", "gerçek çağrı"), Number(calls));
@@ -300,7 +335,7 @@ namespace Eos.Nexus
             objectives.Detail = DetailObjectives(snapshot, objectives, reporting.Count, t);
             cards.Add(objectives);
 
-            // QUALITY GATES (host-verified, session scope)
+            // QUALITY GATES (PASS only when the digest matches an on-disk artifact)
             var gates = new CardData { Key = "gates", Title = t("QUALITY GATES", "KALİTE KAPILARI"), Accent = Palette.Green,
                 Scope = scopeName.ToLowerInvariant() };
             bool gateEvidence = scope.Available && scope.Sessions.Any(x => Group(x, "gates").Count > 0);
@@ -311,6 +346,7 @@ namespace Eos.Nexus
             var gateBlocked = gates.Add(scope.Tag, "BLOCKED", gate("BLOCKED"));
             if (gateBlocked.Value != Unknown && gateBlocked.Value != "0") gateBlocked.Tone = Palette.Amber;
             gates.Add(scope.Tag, "RUNNING", gate("RUNNING"), Palette.Cyan);
+            gates.Add(scope.Tag, "UNVERIFIED", gate("UNVERIFIED"), Palette.Amber);
             gates.Detail = DetailGates(snapshot, scope, gates, t);
             cards.Add(gates);
 
@@ -318,7 +354,8 @@ namespace Eos.Nexus
             var live = new CardData { Key = "events", Title = t("LIVE EVENTS", "CANLI OLAYLAR"), Accent = Palette.Cyan,
                 Scope = "stream + " + scopeName.ToLowerInvariant() };
             var stream = snapshot.Stream;
-            live.Add("STR", t("processed", "işlenen"), stream == null ? Unknown : Number(Wire.Count(stream, "processed")));
+            live.Add("STR", t("live / hist", "canlı / geçmiş"), stream == null ? Unknown
+                : Number(Wire.Count(stream, "live")) + " / " + Number(Wire.Count(stream, "historical")));
             live.Add("STR", t("pending files", "bekleyen dosya"), stream == null ? Unknown : Number(Wire.Count(stream, "pendingFiles")));
             long? lost = stream == null ? (long?)null
                 : Wire.Map(Wire.Get(stream, "rejected")).Values.Sum(x => Wire.Number(x) ?? 0)
@@ -337,6 +374,10 @@ namespace Eos.Nexus
             live.Add(scope.Tag, t("allow/ask/deny", "izin/sor/ret"), split);
             live.Detail = DetailEvents(snapshot, scope, live, t);
             cards.Add(live);
+            if (!scope.Single && scope.Partial)
+                foreach (var card in cards)
+                    foreach (var line in card.Lines)
+                        if (line.Tag == "ALL" && line.Value != Unknown) line.Value += "+";
             return cards;
         }
 
@@ -352,6 +393,10 @@ namespace Eos.Nexus
             foreach (var line in card.Lines)
                 sb.AppendLine("[" + line.Tag + "] " + line.Label + "  " + line.Value);
             sb.AppendLine();
+            if (scope.Partial) sb.AppendLine(t("Partial scope: only sessions with detailed telemetry are included; values with + are lower bounds.",
+                "Kısmi kapsam: yalnızca ayrıntılı telemetrisi olan oturumlar dahildir; + işaretli değerler alt sınırdır."));
+            sb.AppendLine(t("Session tallies include receipts already on disk when NEXUS attached (historical tail).",
+                "Oturum sayımları NEXUS bağlanırken diskte olan (geçmiş) makbuzları da içerir."));
             sb.AppendLine(t("UNKNOWN means the source did not report the value; it is never shown as 0.",
                 "UNKNOWN, kaynağın değeri bildirmediği anlamına gelir; asla 0 olarak gösterilmez."));
             return sb.ToString();
@@ -427,8 +472,8 @@ namespace Eos.Nexus
         private static string DetailGates(Snapshot snapshot, ScopeInfo scope, CardData card, Func<string, string, string> t)
         {
             var sb = new StringBuilder(Header(card, scope, t));
-            sb.AppendLine(t("Counts are host-verified gate receipts only (PASS needs a verified artifact digest).",
-                "Sayımlar yalnızca host tarafından doğrulanmış kapı makbuzlarıdır (PASS doğrulanmış artifact özeti gerektirir)."));
+            sb.AppendLine(t("Counts are host-reported gate receipts. PASS is counted only when its artifact digest matches a gate artifact on disk for the project; otherwise it is UNVERIFIED.",
+                "Sayımlar host tarafından bildirilen kapı makbuzlarıdır. PASS yalnızca artifact özeti diskteki kapı artifactiyle eşleşirse sayılır; aksi halde UNVERIFIED."));
             sb.AppendLine(t("RUNNING appears only when the host reports a gate start.",
                 "RUNNING yalnızca host bir kapı başlangıcı bildirirse görünür."));
             return sb.ToString();
@@ -603,7 +648,7 @@ namespace Eos.Nexus
             {
                 bool truncated;
                 observed = Inventory.SkillRows(scope, out truncated);
-                model.Truncated = truncated;
+                model.Truncated = truncated || scope.Partial;
                 model.Label = (kind == "all" ? "ALL PROJECTS · " : "SCOPE ") + scope.Label;
                 model.SessionEvidence = scope.Available;
             }
@@ -622,7 +667,7 @@ namespace Eos.Nexus
                 if (Inventory.LegacyAlias.TryGetValue(name, out alias)) aliases.Insert(0, "legacy alias of " + alias);
                 var item = new SkillItem { Id = name, Display = DisplayName(name), State = state,
                     Legacy = String.Join(", ", aliases),
-                    Source = meta == null ? (catalog.Count > 0 || model.CatalogKnown ? "UNKNOWN" : "UNKNOWN") : meta[1],
+                    Source = meta == null ? "UNKNOWN" : meta[1],
                     Scope = meta == null ? "UNKNOWN" : meta[2], Revision = meta == null || meta[3].Length == 0 ? "UNKNOWN" : meta[3],
                     Observed = seen };
                 item.Pinned = state == "SELECTED" || state == "LOADED" || state == "IN_USE";
@@ -658,7 +703,9 @@ namespace Eos.Nexus
         private static int Compare(SkillItem left, SkillItem right)
         {
             int order = Rank(left).CompareTo(Rank(right));
-            return order != 0 ? order : String.Compare(left.Display, right.Display, StringComparison.OrdinalIgnoreCase);
+            if (order != 0) return order;
+            order = String.Compare(left.Display, right.Display, StringComparison.OrdinalIgnoreCase);
+            return order != 0 ? order : String.CompareOrdinal(left.Id, right.Id);
         }
 
         internal int Count(string filter)
@@ -710,8 +757,8 @@ namespace Eos.Nexus
     {
         private sealed class FilterChoice
         {
-            internal string Key; internal int Count;
-            public override string ToString() { return Key.Replace('_', ' ') + " (" + Count + ")"; }
+            internal string Key; internal int Count; internal bool Bound;
+            public override string ToString() { return Key.Replace('_', ' ') + " (" + Count + (Bound ? "+" : "") + ")"; }
         }
 
         private sealed class ScopeChoice
@@ -887,6 +934,7 @@ namespace Eos.Nexus
             {
                 var choice = (FilterChoice)filter.Items[n];
                 choice.Count = model.Count(choice.Key);
+                choice.Bound = model.Truncated && choice.Key != "ALL" && choice.Key != "DISCOVERED";
                 filter.Items[n] = choice;
             }
             filter.SelectedIndex = index;
@@ -904,12 +952,14 @@ namespace Eos.Nexus
                 || (x.Display + " " + x.Id + " " + x.Legacy + " " + x.Source).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
             string previous = pickedId;
             updating = true;
+            int top = list.TopIndex;
             list.BeginUpdate();
             list.Items.Clear();
             foreach (var item in shown) list.Items.Add(item);
             if (shown.Count == 0) list.Items.Add(t("No skills match this filter", "Bu süzgece uyan beceri yok"));
             int selected = shown.FindIndex(x => x.Id == previous);
             if (selected >= 0) list.SelectedIndex = selected;
+            if (top > 0 && top < list.Items.Count) list.TopIndex = top;
             list.EndUpdate();
             updating = false;
 
@@ -928,17 +978,20 @@ namespace Eos.Nexus
             }
             header.Text = counts + "\n" + t("showing", "gösterilen") + " " + shown.Count + " / " + model.Count("ALL")
                 + " (" + key.Replace('_', ' ') + (query.Length > 0 ? ", \"" + query + "\"" : "") + ")";
-            bool pinned = model.Items.Any(x => x.Pinned);
-            empty.Visible = model.Mode != "catalog" && !pinned;
+            bool observedAny = model.Items.Any(x => x.Observed != null);
+            empty.Visible = model.Mode != "catalog" && !observedAny;
             empty.Text = !empty.Visible ? "" : model.SessionEvidence
                 ? t("No skill has been selected or loaded in this scope yet. The catalog is listed below.",
                     "Bu kapsamda henüz seçilen veya yüklenen beceri yok. Katalog aşağıda listelenir.")
                 : t("No session evidence in this scope (select a live session). The catalog is listed below.",
                     "Bu kapsamda oturum kanıtı yok (canlı bir oturum seçin). Katalog aşağıda listelenir.");
             if (!compact)
-                detail.Text = selected >= 0 ? SkillModel.Detail(shown[selected], t)
+            {
+                string text = selected >= 0 ? SkillModel.Detail(shown[selected], t)
                     : t("Select a skill to see its evidence, selection reason and provenance.",
                         "Kanıtını, seçim gerekçesini ve kaynağını görmek için bir beceri seçin.");
+                if (detail.Text != text.Replace("\r\n", "\n")) detail.Text = text;
+            }
         }
 
         private void Pick(bool user)
@@ -1063,7 +1116,7 @@ namespace Eos.Nexus
         {
             var sb = new StringBuilder();
             var gate = cards.FirstOrDefault(x => x.Key == "gates");
-            sb.AppendLine(t("Host-verified receipts", "Host tarafından doğrulanmış makbuzlar") + " ("
+            sb.AppendLine(t("Host-reported receipts (PASS only if the digest matches an on-disk artifact)", "Host bildirimli makbuzlar (PASS yalnızca özet diskteki artifactle eşleşirse)") + " ("
                 + Inventory.Scope(snapshot, selected).Label + ")");
             if (gate != null) foreach (var line in gate.Lines) sb.AppendLine("  " + line.Label + "  " + line.Value);
             var scope = Inventory.Scope(snapshot, selected);
