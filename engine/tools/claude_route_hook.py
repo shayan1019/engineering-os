@@ -19,6 +19,12 @@ so it fires for EVERY Claude Code prompt on this machine, including projects
 that have nothing to do with this control plane. If cwd falls outside this
 workspace's parent directory, the hook is a silent no-op (no stdout at all) —
 it must never inject noise into unrelated repos.
+
+Robustness contract (root cause of 128 "UserPromptSubmit hook failed" reports):
+the payload is read as BYTES and decoded with errors="replace", so stray
+non-UTF-8 bytes can never become lone surrogates. Output is pure ASCII JSON,
+and any unexpected exception is logged (type only, never prompt text) and the
+hook still exits 0 — routing advice must never fail a user's prompt.
 """
 import hashlib
 import json
@@ -51,6 +57,11 @@ def _in_scope(cwd):
     return cwd_n == boundary_n or cwd_n.startswith(boundary_n + os.sep)
 
 
+def _clean(text):
+    """Return text that is guaranteed encodable as UTF-8 (lone surrogates -> '?')."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _log_telemetry(record):
     record["ts"] = time.time()
     try:
@@ -62,12 +73,14 @@ def _log_telemetry(record):
 
 
 def _emit(additional_context):
-    print(json.dumps({
+    # ensure_ascii=True: the host receives \uXXXX escapes, so stdout encoding never matters.
+    sys.stdout.write(json.dumps({
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": additional_context,
         }
-    }, ensure_ascii=False))
+    }, ensure_ascii=True) + "\n")
+    sys.stdout.flush()
 
 
 def _summarize(route):
@@ -94,16 +107,20 @@ def _summarize(route):
 
 def main():
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
         payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            sys.exit(0)
     except Exception:
         # Can't even parse the hook's own input — fail-open, silent (nothing
         # useful to report, and this is a Claude Code contract issue, not a
         # router issue).
         sys.exit(0)
 
-    prompt = payload.get("prompt") or ""
-    cwd = payload.get("cwd") or ""
+    prompt = payload.get("prompt")
+    prompt = _clean(prompt) if isinstance(prompt, str) else ""
+    cwd = payload.get("cwd")
+    cwd = _clean(cwd) if isinstance(cwd, str) else ""
 
     if not _in_scope(cwd):
         sys.exit(0)  # out-of-scope project: stay silent, no noise
@@ -120,7 +137,8 @@ def main():
     try:
         proc = subprocess.run(
             [sys.executable, _ROUTER, "--task", prompt, "--cwd", cwd],
-            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT_SEC,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=_SUBPROCESS_TIMEOUT_SEC,
         )
         if proc.returncode != 0:
             status = "FAILED"
@@ -167,4 +185,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - a routing adviser must never fail the user's prompt
+        _log_telemetry({"route_status": "HOOK_ERROR", "reason": type(exc).__name__, "mode": _MODE})
+        sys.exit(0)

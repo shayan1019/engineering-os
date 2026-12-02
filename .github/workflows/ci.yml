@@ -43,6 +43,7 @@ jobs:
           python engine/tools/completion.py selftest
           python engine/tools/test_gate_binding.py
           python engine/tools/test_host_guard.py
+          python engine/tools/test_claude_route_hook.py
           python engine/tools/scope_install.py selftest
           python engine/router/routing_eval.py
       - name: Activation plugin test (automatic EOS activation)
