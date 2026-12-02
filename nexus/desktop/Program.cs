@@ -15,9 +15,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-[assembly: AssemblyTitle("EOS NEXUS")]
 [assembly: AssemblyDescription("Read-only Engineering OS desktop mission control")]
-[assembly: AssemblyVersion("1.0.0.0")]
 
 namespace Eos.Nexus
 {
