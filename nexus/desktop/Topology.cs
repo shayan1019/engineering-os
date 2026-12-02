@@ -279,6 +279,10 @@ namespace Eos.Nexus
             var anchors = new Dictionary<string, PointF> { { "core", center }, { "router", router } };
             var outer = nodes.Where(x => x.Key != "router" && x.Key != "core").ToList();
             int half = (outer.Count + 1) / 2;
+            // The scene is height-limited on a wide control: spread the two node columns over the free
+            // width instead of leaving the sides empty. Never narrower than the original +-312 layout.
+            float baseScale = Math.Max(.1f, Math.Min(Width / 872f, Height / 500f));
+            float reach = Math.Max(312f, Math.Min(620f, Width / (2f * baseScale) - 125f));
             for (int index = 0; index < outer.Count; index++)
             {
                 int side = index < half ? 0 : 1;
@@ -286,7 +290,7 @@ namespace Eos.Nexus
                 int count = Math.Max(1, side == 0 ? half : outer.Count - half);
                 float spacing = Math.Min(56, 400f / count);
                 float y = (row - (count - 1) / 2f) * spacing + 18;
-                float x = flow ? 16 + side * 251 : (side == 0 ? -312 : 312);
+                float x = flow ? 16 + side * 251 : (side == 0 ? -reach : reach);
                 anchors[outer[index].Key] = new PointF(x, y);
             }
             foreach (string key in anchors.Keys.ToList())
