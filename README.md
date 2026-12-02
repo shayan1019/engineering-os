@@ -110,3 +110,10 @@ Build the CLI with `cargo build --release --offline` inside `cli/`.
 
 Paths in the committed tree are workspace-relative or `~/`-relative. An absolute
 path in the registry is a bug.
+
+
+## EOS NEXUS — Mission Control design
+
+![Animated Mission Control concept](docs/assets/eos-nexus-mission-control.svg)
+
+*Design preview only; example values are not runtime evidence.* [Full visual acceptance and skill inspector](docs/EOS_NEXUS_DESIGN.md).
