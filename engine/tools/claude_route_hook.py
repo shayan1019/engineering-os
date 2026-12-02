@@ -57,6 +57,27 @@ def _in_scope(cwd):
     return cwd_n == boundary_n or cwd_n.startswith(boundary_n + os.sep)
 
 
+def _eos_prompt_hook_registered():
+    """True when the user-level EOS prompt hook already routes this prompt.
+
+    Both hooks fire on every prompt; the EOS hook (eos_host_hooks.py prompt) now carries the
+    gate, policy, graph and discipline signals, so this workspace hook stays silent instead of
+    routing the same task a second time. Without the EOS hook it remains the fallback router.
+    """
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    try:
+        with open(os.path.join(base, "settings.json"), "rb") as f:
+            data = json.loads(f.read(2_000_000).decode("utf-8", "replace"))
+        for group in (data.get("hooks") or {}).get("UserPromptSubmit") or []:
+            for hook in (group.get("hooks") or []):
+                command = str(hook.get("command") or "")
+                if "eos_host_hooks.py" in command and " prompt" in command:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def _clean(text):
     """Return text that is guaranteed encodable as UTF-8 (lone surrogates -> '?')."""
     return text.encode("utf-8", "replace").decode("utf-8")
@@ -124,6 +145,9 @@ def main():
 
     if not _in_scope(cwd):
         sys.exit(0)  # out-of-scope project: stay silent, no noise
+
+    if _eos_prompt_hook_registered():
+        sys.exit(0)  # the EOS prompt hook is the single router for this prompt
 
     if not prompt.strip():
         sys.exit(0)

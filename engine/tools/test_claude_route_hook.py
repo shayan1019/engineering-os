@@ -45,6 +45,10 @@ class RouteHookNeverFailsPrompt(unittest.TestCase):
         shutil.copyfile(HOOK_SRC, cls.hook)
         with open(os.path.join(router, "route_task.py"), "w", encoding="utf-8") as f:
             f.write(STUB_ROUTER)
+        cls.home = os.path.join(cls.tmp, "home")
+        os.makedirs(os.path.join(cls.home, ".claude"))
+        cls.settings = os.path.join(cls.home, ".claude", "settings.json")
+        cls.home_env = {"USERPROFILE": cls.home, "HOME": cls.home, "CLAUDE_CONFIG_DIR": os.path.join(cls.home, ".claude")}
         cls.mode_file = os.path.join(router, "mode.txt")
         cls.telemetry = os.path.join(router, "route_hook_telemetry.jsonl")
 
@@ -55,13 +59,15 @@ class RouteHookNeverFailsPrompt(unittest.TestCase):
     def setUp(self):
         with open(self.mode_file, "w") as f:
             f.write("ok")
+        if os.path.exists(self.settings):
+            os.remove(self.settings)
 
     def run_hook(self, fragment=b"hello", cwd=None, env=None, stdin=None):
         if stdin is None:
             stdin = json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": cwd or self.ws, "prompt": "PLACEHOLDER x"},
                                ensure_ascii=False).encode("utf-8").replace(b"PLACEHOLDER", fragment)
         return subprocess.run([sys.executable, self.hook], input=stdin, capture_output=True,
-                              env=dict(os.environ, **(env or {})), timeout=60)
+                              env=dict(os.environ, **self.home_env, **(env or {})), timeout=60)
 
     def assert_prompt_not_failed(self, r, expect_context=True):
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace")[-400:])
@@ -135,6 +141,24 @@ class RouteHookNeverFailsPrompt(unittest.TestCase):
     def test_out_of_scope_cwd_is_silent(self):
         r = self.run_hook(b"hello", cwd=os.path.abspath(os.sep))
         self.assertEqual((r.returncode, r.stdout.strip()), (0, b""))
+
+    def register_eos_hook(self, command):
+        with open(self.settings, "w", encoding="utf-8") as f:
+            json.dump({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": command}]}]}}, f)
+
+    def test_silent_when_eos_prompt_hook_already_routes(self):
+        self.register_eos_hook("C:/x/python.exe -B C:/x/engine/tools/eos_host_hooks.py prompt claude")
+        r = self.run_hook(b"hello")
+        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.strip()), (0, b"", b""))
+
+    def test_routes_when_only_unrelated_hooks_are_registered(self):
+        self.register_eos_hook("C:/x/python.exe -B C:/x/engine/tools/nexus_event.py claude")
+        self.assert_prompt_not_failed(self.run_hook(b"hello"))
+
+    def test_routes_when_user_settings_are_corrupt(self):
+        with open(self.settings, "wb") as f:
+            f.write(bytes([0x7B, 0x20, 0x6E, 0x6F, 0x74, 0x20, 0x6A, 0x73, 0x6F, 0x6E, 0x20, 0x9E]))
+        self.assert_prompt_not_failed(self.run_hook(b"hello"))
 
     def test_telemetry_never_stores_prompt_text(self):
         self.run_hook(b"SECRET-PROMPT-TEXT-123")

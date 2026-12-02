@@ -112,18 +112,26 @@ def route(task, root):
         sys.argv, sys.path[:] = argv, path
 
 
+def _line(value, limit=200):
+    """One printable line from registry text: no control characters, bounded length."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch for ch in value if ch.isprintable()).strip()[:limit]
+
+
 def prompt(host):
     raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
     if len(raw) > nexus_event.MAX_HOOK_BYTES:
         return
     try:
-        event = json.loads(raw)
+        event = json.loads(raw.decode("utf-8", "replace"))
         if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
             return
         root = nexus_event.hook_workspace(event)
         task = event.get("prompt")
         if root is None or not isinstance(task, str) or not task.strip():
             return
+        task = task.encode("utf-8", "replace").decode("utf-8")
     except (AttributeError, OSError, ValueError, TypeError):
         return
     try:
@@ -142,6 +150,20 @@ def prompt(host):
     specialists = [name for name in ((routed.get("agents") or {}).get("specialists") or [])[:6]
                    if nexus_event.identifier(name)]
     lines = ["<eos-route>", f"project: {project or 'unresolved'} | risk: {risk}"]
+    # One contract: the risk gate, policy, graph and discipline signals the workspace route hook
+    # used to inject separately now ride in this single block, so a prompt is routed once.
+    policy = (routed.get("risk") or {}).get("policy") or {}
+    gate = nexus_event.identifier(policy.get("gate"))
+    if gate:
+        lines.append(f"gate: {gate}")
+        action = _line(policy.get("action"))
+        if action and gate != "auto":
+            lines.append(f"policy: {action}")
+    if routed.get("kg_required"):
+        lines.append("kg_required: true")
+    signal = routed.get("fable_5_1_signal") or {}
+    if signal.get("active"):
+        lines.append("fable-5-1: active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
     if names:
         lines.append("skills selected (load only what the task needs): " + ", ".join(names))
     if specialists:

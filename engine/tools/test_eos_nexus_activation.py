@@ -116,6 +116,27 @@ class ActivationTests(unittest.TestCase):
         self.assertLessEqual({"query.routed", "agent.selected"}, kinds)
         self.assertNotIn("agent.started", kinds)
 
+    def test_prompt_routing_is_one_contract_with_gate_and_policy(self):
+        payload = {"cwd": None, "session_id": "s", "hook_event_name": "UserPromptSubmit",
+                   "prompt": "deploy to production and delete the old database"}
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            payload["cwd"] = root
+            output, _ = self.run_hook(eos_host_hooks.prompt, payload, root, home)
+        context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(context.count("<eos-route>"), 1)
+        self.assertNotIn("[FABLE ROUTE]", context)
+        self.assertRegex(context, r"project: .* \| risk: \w+")
+        self.assertRegex(context, r"gate: \w+")
+        output.encode("ascii")  # the host receives ASCII JSON whatever the console codepage is
+
+    def test_prompt_routing_survives_lone_surrogates_and_persian(self):
+        for text in ("fix it \udc9e now", "سلام EOS را اصلاح کن \U0001F50D"):
+            payload = {"cwd": None, "session_id": "s", "hook_event_name": "UserPromptSubmit", "prompt": text}
+            with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+                payload["cwd"] = root
+                output, _ = self.run_hook(eos_host_hooks.prompt, payload, root, home)
+            self.assertIn("<eos-route>", json.loads(output)["hookSpecificOutput"]["additionalContext"])
+
     def test_prompt_routing_is_silent_outside_a_workspace(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other, \
                 tempfile.TemporaryDirectory() as home:

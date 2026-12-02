@@ -211,8 +211,8 @@
     {
       "source": ".agents/tools/claude_route_hook.py",
       "path": "engine/tools/claude_route_hook.py",
-      "sha256": "230F2E8E36F54B399A9A06EBB1A38AADAEC621A55E8F0ED0C6E3C833060FA58F",
-      "bytes": 7459
+      "sha256": "03AAC5FFE674073D308CE2F77F32B96953BA44DEA71027811284EDC300835BA1",
+      "bytes": 8588
     },
     {
       "source": ".agents/tools/eos_activate.py",
