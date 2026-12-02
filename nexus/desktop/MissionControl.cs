@@ -21,22 +21,36 @@ namespace Eos.Nexus
         private readonly SessionArchive archive;
         private readonly InstanceChannel instance;
         private readonly List<string> workspaces = new List<string>();
-        private readonly Topology topology = new Topology { Dock = DockStyle.Fill };
-        private readonly Radar radar = new Radar { Dock = DockStyle.Fill };
-        private readonly ComboBox session = new ComboBox();
+        private readonly Topology topology = new Topology();
+        private readonly Radar radar = new Radar();
+        private readonly ComboBox session = new NexusCombo();
         private readonly TextBox search = new TextBox();
-        private readonly ComboBox family = new ComboBox();
+        private readonly ComboBox family = new NexusCombo();
         private readonly ListBox timeline = new ListBox();
         private readonly SkillPanel skillsFull, skillsCompact;
         private readonly List<InventoryCard> cardControls = new List<InventoryCard>();
-        private readonly RichTextBox disciplineLower = new RichTextBox();
-        private readonly RichTextBox brain = new RichTextBox();
-        private readonly RichTextBox gateBox = new RichTextBox();
-        private readonly RichTextBox promotionBox = new RichTextBox();
+        private readonly LedgerList disciplineLower = new LedgerList();
+        private readonly LedgerList brain = new LedgerList();
+        private readonly LedgerList gateBox = new LedgerList();
+        private readonly LedgerList promotionBox = new LedgerList();
         private readonly Label contextLine = new Label();
         private readonly Label runtimeFooter = new Label();
-        private readonly ComboBox hostFilter = new ComboBox();
+        private readonly HostTabs hostTabs = new HostTabs();
+        private readonly ChipRow chips = new ChipRow();
+        private readonly Badge modeBadge = new Badge();
         private readonly Panel scroller = new Panel();
+        private readonly Panel page = new Panel();
+        private readonly TitleBar titleBar = new TitleBar();
+        private readonly Label titleLabel = new Label();
+        private readonly Label subtitleLabel = new Label();
+        private readonly FlowLayoutPanel controlsFlow = new FlowLayoutPanel();
+        private readonly StripBar strip = new StripBar();
+        private readonly GlassCard detailCard = new GlassCard();
+        private readonly Panel pagesHost = new Panel();
+        private readonly Grip topoGrip = new Grip(), panelGrip = new Grip(), ledgerGrip = new Grip();
+        private readonly List<GlassCard> panelCards = new List<GlassCard>();
+        private readonly List<GlassCard> ledgerCards = new List<GlassCard>();
+        private readonly PerfCard perfCpu = new PerfCard(), perfMemory = new PerfCard(), perfRender = new PerfCard(), perfEngine = new PerfCard();
         private readonly RuntimeSampler sampler = new RuntimeSampler();
         private List<CardData> cardData = new List<CardData>();
         private int skillsTab = 1;
@@ -55,10 +69,11 @@ namespace Eos.Nexus
         private readonly Label footer = new Label();
         private readonly Label securityText = new Label();
         private readonly TrackBar seek = new TrackBar();
-        private readonly ComboBox speed = new ComboBox();
-        private readonly Button pause = new Button();
-        private readonly Button replayButton = new Button();
-        private readonly Button play = new Button();
+        private readonly ComboBox speed = new NexusCombo();
+        private readonly Button pause = new NexusButton();
+        private readonly Button replayButton = new NexusButton();
+        private readonly Button play = new NexusButton();
+        private readonly Button autoFitButton = new NexusButton();
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly Timer pulse = new Timer { Interval = 250 };
         private readonly Stopwatch benchmark = Stopwatch.StartNew();
@@ -73,6 +88,10 @@ namespace Eos.Nexus
         private ObserverConnection connection;
         private int version, pendingDisconnect;
         private bool paused, replay, playing, flow, full, exiting, demo, updating, disconnected = true;
+        private bool detailsOpen, autoFit, arranging;
+        private string disciplineStatus = "UNKNOWN";
+        private Size virtualView = Size.Empty;
+        private int detailPage = -1, topoOverride, panelOverride, ledgerOverride, topoHeight, panelHeight, ledgerHeight;
         private string selectedNode = "core", selection = "", notified = "";
         private bool followLive = true;
         private DateTime lastArchiveScan = DateTime.MinValue, playbackTime;
@@ -80,8 +99,11 @@ namespace Eos.Nexus
         private long maxCombinedWorkingSet;
         private bool tr { get { return preferences.Language == "tr"; } }
 
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+        private const int WmNcCalcSize = 0x83, WmNcHitTest = 0x84, WmGetMinMaxInfo = 0x24;
+        private const double DesignRatio = 594.0 / 1156.0;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MinMaxInfo { public Point Reserved, MaxSize, MaxPosition, MinTrack, MaxTrack; }
 
         internal MissionControl(LaunchOptions options, Preferences preferences, InstanceChannel instance)
         {
@@ -94,6 +116,7 @@ namespace Eos.Nexus
             skillsCompact = new SkillPanel(true, L);
             AddWorkspace(options.Workspace);
             AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
             Text = "EOS NEXUS";
             BackColor = Palette.Obsidian;
             ForeColor = Palette.Text;
@@ -101,18 +124,24 @@ namespace Eos.Nexus
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
             var area = Screen.PrimaryScreen.WorkingArea;
             Size = options.WindowSize.IsEmpty
-                ? new Size(Math.Min(UiScale.Px(1420), area.Width), Math.Min(UiScale.Px(910), area.Height))
+                ? new Size(Math.Min(UiScale.Px(1680), area.Width), Math.Min(UiScale.Px(1020), area.Height))
                 : new Size(Math.Min(options.WindowSize.Width, area.Width), Math.Min(options.WindowSize.Height, area.Height));
-            MinimumSize = new Size(Math.Min(UiScale.Px(760), area.Width), Math.Min(UiScale.Px(520), area.Height));
+            // Acceptance runs may ask for a window larger than this screen (for example 2560x1440): the page is then laid
+            // out for that virtual viewport and captured whole.
+            if (options.SmokeSeconds > 0 && (options.WindowSize.Width > area.Width || options.WindowSize.Height > area.Height))
+                virtualView = options.WindowSize;
+            MinimumSize = new Size(Math.Min(UiScale.Px(960), area.Width), Math.Min(UiScale.Px(600), area.Height));
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
             Build();
-            ActiveControl = hostFilter;
+            DarkTheme.Apply(this);
+            Cue(search, L("filter events", "olay filtrele"));
+            Cue(skillsCompact.Search, L("filter skills", "beceri filtrele"));
+            Cue(skillsFull.Search, L("filter skills", "beceri filtrele"));
+            ActiveControl = hostTabs;
 
             Shown += (sender, args) =>
             {
-                var enabled = 1;
-                DwmSetWindowAttribute(Handle, 20, ref enabled, sizeof(int));
                 instance.Attach(ReceiveHandoff);
                 if ((options.Automatic || options.AtStartup) && preferences.OpenMinimized && options.SmokeSeconds == 0)
                     ToTray();
@@ -122,6 +151,7 @@ namespace Eos.Nexus
             };
             Resize += (sender, args) =>
             {
+                titleBar.SetState(WindowState == FormWindowState.Maximized, full);
                 if (WindowState == FormWindowState.Minimized)
                 {
                     StopConnection();
@@ -130,98 +160,153 @@ namespace Eos.Nexus
                 else if (Visible && IsHandleCreated && !exiting) { StartConnection(); pulse.Start(); }
                 UpdateRendering();
             };
+            scroller.SizeChanged += (sender, args) => LayoutPage();
             FormClosing += WindowClosing;
             pulse.Tick += (sender, args) => Heartbeat();
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                // Resizable, snappable and minimisable like a normal window, but with no stock caption.
+                parameters.Style |= 0x00040000 | 0x00020000 | 0x00010000 | 0x00080000;
+                parameters.ClassStyle |= 0x0008;
+                return parameters;
+            }
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == WmNcCalcSize && message.WParam != IntPtr.Zero) { message.Result = IntPtr.Zero; return; }
+            if (message.Msg == WmNcHitTest)
+            {
+                long packed = message.LParam.ToInt64();
+                var point = PointToClient(new Point((short)(packed & 0xFFFF), (short)((packed >> 16) & 0xFFFF)));
+                int edge = UiScale.Px(6);
+                if (WindowState == FormWindowState.Normal && !full)
+                {
+                    bool left = point.X < edge, right = point.X >= ClientSize.Width - edge;
+                    bool top = point.Y < edge, bottom = point.Y >= ClientSize.Height - edge;
+                    int code = top && left ? 13 : top && right ? 14 : bottom && left ? 16 : bottom && right ? 17
+                        : left ? 10 : right ? 11 : top ? 12 : bottom ? 15 : 0;
+                    if (code != 0) { message.Result = (IntPtr)code; return; }
+                }
+                bool caption = titleBar.Visible && titleBar.Bounds.Contains(point)
+                    && !titleBar.OverButton(new Point(point.X - titleBar.Left, point.Y - titleBar.Top));
+                message.Result = (IntPtr)(caption ? 2 : 1);
+                return;
+            }
+            if (message.Msg == WmGetMinMaxInfo)
+            {
+                base.WndProc(ref message);
+                var info = (MinMaxInfo)Marshal.PtrToStructure(message.LParam, typeof(MinMaxInfo));
+                var screen = Screen.FromHandle(Handle);
+                var region = full ? screen.Bounds : screen.WorkingArea;
+                info.MaxPosition = new Point(region.Left - screen.Bounds.Left, region.Top - screen.Bounds.Top);
+                info.MaxSize = new Point(region.Width, region.Height);
+                info.MinTrack = new Point(MinimumSize.Width, MinimumSize.Height);
+                info.MaxTrack = new Point(16384, 16384);
+                Marshal.StructureToPtr(info, message.LParam, false);
+                message.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref message);
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string text);
+
+        private static void Cue(TextBox box, string text)
+        {
+            Action apply = () => SendMessage(box.Handle, 0x1501, (IntPtr)1, text);
+            if (box.IsHandleCreated) apply(); else box.HandleCreated += (sender, args) => apply();
         }
 
         private string L(string english, string turkish) { return tr ? turkish : english; }
 
         private void Build()
         {
-            int cardHeight = InventoryCard.RequiredHeight() + UiScale.Px(8);
-            int headerHeight = UiScale.Px(132), lowerRow = UiScale.Px(174), footerHeight = UiScale.Px(64);
-            int lowerHeight = lowerRow * 2;
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1,
-                BackColor = Palette.Obsidian, Margin = new Padding(0), Padding = UiScale.Px(12, 5, 12, 0) };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, headerHeight));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, cardHeight));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, lowerHeight));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, footerHeight));
             scroller.Dock = DockStyle.Fill;
             scroller.AutoScroll = true;
             scroller.BackColor = Palette.Obsidian;
-            scroller.AutoScrollMinSize = new Size(UiScale.Px(1240),
-                headerHeight + cardHeight + UiScale.Px(380) + lowerHeight + footerHeight + UiScale.Px(10));
-            scroller.Controls.Add(root);
+            page.BackColor = Palette.Obsidian;
+            scroller.Controls.Add(page);
             Controls.Add(scroller);
-            root.Controls.Add(BuildHeader(), 0, 0);
+            titleBar.Dock = DockStyle.Top;
+            titleBar.Height = UiScale.Px(38);
+            titleBar.Pressed += kind =>
+            {
+                if (kind == TitleBar.Close) Close();
+                else if (kind == TitleBar.Minimize) WindowState = FormWindowState.Minimized;
+                else if (kind == TitleBar.Maximize) WindowState = WindowState == FormWindowState.Maximized ? FormWindowState.Normal : FormWindowState.Maximized;
+                else FullScreen();
+            };
+            Controls.Add(titleBar);
 
-            var strip = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 1, Margin = new Padding(0) };
+            BuildHeader();
+            page.Controls.Add(titleLabel);
+            page.Controls.Add(subtitleLabel);
+            page.Controls.Add(modeBadge);
+            page.Controls.Add(chips);
+            page.Controls.Add(hostTabs);
+            page.Controls.Add(controlsFlow);
+
             for (int index = 0; index < 8; index++)
             {
-                strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12.5f));
-                var card = new InventoryCard { Dock = DockStyle.Fill };
+                var card = new InventoryCard();
                 card.Activated += OpenCard;
                 cardControls.Add(card);
-                strip.Controls.Add(card, index, 0);
+                page.Controls.Add(card);
             }
-            root.Controls.Add(strip, 0, 1);
 
-            var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-            root.Controls.Add(body, 0, 2);
-            body.Controls.Add(topology, 0, 0);
-            body.Controls.Add(BuildInspectors(), 1, 0);
+            page.Controls.Add(topology);
             topology.Selected += SelectNode;
+            topoGrip.Dragged += dy => { topoOverride = Math.Max(UiScale.Px(300), topoHeight + dy); LayoutPage(); };
+            page.Controls.Add(topoGrip);
 
-            var lower = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
-            lower.RowStyles.Add(new RowStyle(SizeType.Percent, 56));
-            lower.RowStyles.Add(new RowStyle(SizeType.Percent, 44));
-            root.Controls.Add(lower, 0, 3);
-            var upper = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0) };
-            foreach (int width in new[] { 21, 27, 33, 19 }) upper.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
-            lower.Controls.Add(upper, 0, 0);
-            ConfigureText(disciplineLower);
+            page.Controls.Add(strip);
+            page.Controls.Add(detailCard);
+            detailCard.Title = L("INSPECTOR · DETAIL", "İNCELEME · AYRINTI");
+            detailCard.Accent = Palette.Cyan;
+            pagesHost.Dock = DockStyle.None;
+            detailCard.Controls.Add(BuildInspectors());
+
             disciplineLower.AccessibleName = "EOS Discipline Intelligence panel";
-            upper.Controls.Add(Card(L("DISCIPLINE INTELLIGENCE", "DİSİPLİN İSTİHBARATI"), Palette.Green, disciplineLower), 0, 0);
             skillsCompact.Picked += PickSkill;
             skillsFull.Picked += PickSkill;
             skillsCompact.ScopeChanged += () => RenderSkills();
             skillsFull.ScopeChanged += () => RenderSkills();
-            upper.Controls.Add(Card(L("SKILL INTELLIGENCE", "BECERİ İSTİHBARATI"), Palette.Violet, skillsCompact), 1, 0);
-            upper.Controls.Add(BuildTimeline(), 2, 0);
-            upper.Controls.Add(BuildSecurity(), 3, 0);
+            panelCards.Add(Glass(L("DISCIPLINE INTELLIGENCE", "DİSİPLİN İSTİHBARATI"), Palette.Green, disciplineLower));
+            panelCards.Add(Glass(L("SKILL INTELLIGENCE", "BECERİ İSTİHBARATI"), Palette.Violet, skillsCompact));
+            panelCards.Add(BuildTimeline());
+            panelCards.Add(BuildSecurity());
+            foreach (var card in panelCards) page.Controls.Add(card);
+            panelGrip.Dragged += dy => { panelOverride = Math.Max(UiScale.Px(200), panelHeight + dy); LayoutPage(); };
+            page.Controls.Add(panelGrip);
 
-            var ledgers = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
-            foreach (int width in new[] { 38, 34, 28 }) ledgers.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
-            lower.Controls.Add(ledgers, 0, 1);
-            ConfigureText(brain);
-            ConfigureText(gateBox);
-            ConfigureText(promotionBox);
             brain.AccessibleName = "Project Brain and Work Ledger";
             gateBox.AccessibleName = "Quality Gate and Evidence";
             promotionBox.AccessibleName = "Promotion and Recovery";
-            ledgers.Controls.Add(Card(L("PROJECT BRAIN / WORK LEDGER", "PROJE BEYNİ / İŞ DEFTERİ"), Palette.Cyan, brain), 0, 0);
-            ledgers.Controls.Add(Card(L("QUALITY GATE / EVIDENCE", "KALİTE KAPISI / KANIT"), Palette.Green, gateBox), 1, 0);
-            ledgers.Controls.Add(Card(L("PROMOTION / RECOVERY", "TERFİ / KURTARMA"), Palette.Violet, promotionBox), 2, 0);
+            ledgerCards.Add(Glass(L("PROJECT BRAIN / WORK LEDGER", "PROJE BEYNİ / İŞ DEFTERİ"), Palette.Cyan, brain));
+            ledgerCards.Add(Glass(L("QUALITY GATE / EVIDENCE", "KALİTE KAPISI / KANIT"), Palette.Green, gateBox));
+            ledgerCards.Add(Glass(L("PROMOTION / RECOVERY", "TERFİ / KURTARMA"), Palette.Violet, promotionBox));
+            foreach (var card in ledgerCards) page.Controls.Add(card);
+            ledgerGrip.Dragged += dy => { ledgerOverride = Math.Max(UiScale.Px(140), ledgerHeight + dy); LayoutPage(); };
+            page.Controls.Add(ledgerGrip);
 
-            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
-            bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
-            bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
-            root.Controls.Add(bottom, 0, 4);
+            foreach (var perf in new[] { perfCpu, perfMemory, perfRender, perfEngine }) page.Controls.Add(perf);
             foreach (var label in new[] { runtimeFooter, footer })
             {
-                label.Dock = DockStyle.Fill;
-                label.TextAlign = ContentAlignment.MiddleLeft;
+                label.TextAlign = ContentAlignment.TopLeft;
                 label.Font = Palette.Small;
                 label.ForeColor = Palette.Muted;
                 label.AutoEllipsis = false;
+                label.AutoSize = false;
+                page.Controls.Add(label);
             }
             runtimeFooter.AccessibleName = "Measured runtime";
-            bottom.Controls.Add(runtimeFooter, 0, 0);
-            bottom.Controls.Add(footer, 0, 1);
 
             tray.Text = "EOS NEXUS";
             tray.Icon = Icon;
@@ -232,47 +317,218 @@ namespace Eos.Nexus
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(L("Exit NEXUS", "NEXUS'tan çık"), null, (sender, args) => Exit());
             tray.ContextMenuStrip = menu;
+            LayoutPage();
         }
 
-        private Control BuildHeader()
+        // Adaptive page: one scrolling column whose sections follow the width; the topology keeps the reference proportions.
+        private void LayoutPage()
         {
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1,
-                Margin = new Padding(0), BackColor = Palette.Obsidian };
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(48)));
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(24)));
-            header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var line = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false,
-                FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0), Padding = UiScale.Px(1, 5, 0, 0) };
-            var title = new Label { Text = "EOS NEXUS", AutoSize = true, ForeColor = Palette.Text,
-                Font = new Font("Segoe UI Semibold", 22 * UiScale.FontRatio), Margin = new Padding(0, 0, UiScale.Px(13), 0) };
-            line.Controls.Add(title);
-            modeLabel.AutoSize = true;
-            modeLabel.Font = Palette.Mono;
-            modeLabel.Margin = new Padding(0, UiScale.Px(12), UiScale.Px(12), 0);
-            modeLabel.AccessibleName = L("Connection mode", "Bağlantı modu");
-            line.Controls.Add(modeLabel);
-            header.Controls.Add(line, 0, 0);
+            if (arranging || page.Controls.Count == 0) return;
+            int viewW = scroller.ClientSize.Width, viewH = scroller.ClientSize.Height;
+            if (!virtualView.IsEmpty) { viewW = virtualView.Width; viewH = virtualView.Height - titleBar.Height; }
+            if (viewW < 200 || viewH < 100) return;
+            arranging = true;
+            try
+            {
+                int minWidth = UiScale.Px(900);
+                int width = Math.Max(minWidth, viewW);
+                int total = ArrangePage(width, viewH);
+                if (!virtualView.IsEmpty) { page.SetBounds(0, 0, width, total); return; }
+                if (total > viewH && !scroller.VerticalScroll.Visible && width == viewW)
+                {
+                    width = Math.Max(minWidth, viewW - SystemInformation.VerticalScrollBarWidth);
+                    total = ArrangePage(width, viewH);
+                }
+                scroller.AutoScrollMinSize = new Size(width <= viewW ? 0 : width, total);
+                var offset = scroller.AutoScrollPosition;
+                page.SetBounds(offset.X, offset.Y, width, total);
+            }
+            finally { arranging = false; }
+        }
 
-            contextLine.Dock = DockStyle.Fill;
-            contextLine.Font = Palette.Small;
-            contextLine.ForeColor = Palette.Muted;
-            contextLine.TextAlign = ContentAlignment.MiddleLeft;
-            contextLine.Padding = new Padding(UiScale.Px(2), 0, 0, 0);
-            contextLine.AccessibleName = L("Project, host, session, engine and model context", "Proje, host, oturum, motor ve model bağlamı");
-            header.Controls.Add(contextLine, 0, 1);
+        private static void Place(Control control, int x, int y, int width, int height)
+        {
+            if (control.Left != x || control.Top != y || control.Width != width || control.Height != height)
+                control.SetBounds(x, y, Math.Max(0, width), Math.Max(0, height));
+        }
 
-            var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true,
-                Margin = new Padding(0), Padding = UiScale.Px(0, 4, 0, 0) };
-            SetupCombo(hostFilter, 112, L("Host filter", "Host süzgeci"));
-            hostFilter.SelectedIndexChanged += (sender, args) =>
+        private int ArrangePage(int width, int viewH)
+        {
+            int m = UiScale.Px(16), gap = UiScale.Px(10), grip = UiScale.Px(10);
+            int inner = width - m * 2;
+            bool wide = inner >= UiScale.Px(1500);
+            bool medium = inner >= UiScale.Px(1000);
+            int y = m;
+            int titleW = TextRenderer.MeasureText("EOS NEXUS", Palette.Huge, Size.Empty, TextFormatFlags.NoPadding).Width + UiScale.Px(8);
+            int titleH = Palette.Huge.Height;
+            Place(titleLabel, m, y - UiScale.Px(2), titleW, titleH);
+            Place(subtitleLabel, m + UiScale.Px(3), y + titleH, UiScale.Px(520), Palette.Small.Height + UiScale.Px(4));
+            int badgeW = UiScale.Px(210), badgeH = UiScale.Px(34);
+            Place(modeBadge, m + inner - badgeW, y + UiScale.Px(4), badgeW, badgeH);
+            int headerBottom = y + titleH + Palette.Small.Height + UiScale.Px(6);
+            int chipH = UiScale.Px(36);
+            if (wide)
+            {
+                int cx = m + titleW + UiScale.Px(60);
+                int comboW = UiScale.Px(330);
+                Place(session, m + inner - badgeW - gap - comboW, y + UiScale.Px(5), comboW, UiScale.Px(34));
+                Place(chips, cx, y + UiScale.Px(4), session.Left - gap - cx, chipH);
+                y = headerBottom + gap;
+            }
+            else
+            {
+                y = headerBottom + gap;
+                Place(chips, m, y, inner, chipH);
+                y += chipH + gap;
+            }
+            int tabH = UiScale.Px(46);
+            HostSession(wide);
+            if (wide)
+            {
+                int tabsW = inner * 9 / 20;
+                Place(hostTabs, m, y, tabsW, tabH);
+                int flowW = inner - tabsW - gap;
+                controlsFlow.Width = flowW;
+                int flowH = Math.Max(tabH, controlsFlow.GetPreferredSize(new Size(flowW, 0)).Height);
+                Place(controlsFlow, m + tabsW + gap, y, flowW, flowH);
+                y += flowH + gap;
+            }
+            else
+            {
+                Place(hostTabs, m, y, inner, tabH);
+                y += tabH + gap;
+                controlsFlow.Width = inner;
+                int flowH = controlsFlow.GetPreferredSize(new Size(inner, 0)).Height;
+                Place(controlsFlow, m, y, inner, flowH);
+                y += flowH + gap;
+            }
+
+            int columns = inner >= UiScale.Px(1100) ? 4 : 2;
+            int cardH = InventoryCard.RequiredHeight() + UiScale.Px(6);
+            int cardW = (inner - gap * (columns - 1)) / columns;
+            for (int i = 0; i < cardControls.Count; i++)
+                Place(cardControls[i], m + (i % columns) * (cardW + gap), y + (i / columns) * (cardH + gap), cardW, cardH);
+            y += ((cardControls.Count + columns - 1) / columns) * (cardH + gap);
+
+            bool stacked = inner < UiScale.Px(1000);
+            int stripH = stacked ? UiScale.Px(96) : UiScale.Px(54);
+            int detailH = detailsOpen ? UiScale.Px(wide ? 400 : 340) : 0;
+            int panelRowH = autoFit ? UiScale.Px(250) : panelOverride > 0 ? panelOverride : UiScale.Px(270);
+            int panelRows = wide ? 1 : 2;
+            int ledgerRowH = autoFit ? UiScale.Px(180) : ledgerOverride > 0 ? ledgerOverride : UiScale.Px(210);
+            int ledgerRows = inner >= UiScale.Px(1100) ? 1 : 3;
+            int perfH = UiScale.Px(84);
+            int perfRows = inner >= UiScale.Px(1000) ? 1 : 2;
+            int footerH = Palette.Small.Height * (medium ? 4 : 7) + UiScale.Px(8);
+            int below = grip + stripH + gap + (detailsOpen ? detailH + gap : 0) + panelRows * (panelRowH + gap) + grip
+                + ledgerRows * (ledgerRowH + gap) + grip + perfRows * (perfH + gap) + footerH + m;
+            int minTopology = UiScale.Px(autoFit ? 380 : 620);
+            int natural = (int)(inner * DesignRatio);
+            int topoH;
+            if (autoFit) topoH = Math.Max(minTopology, viewH - y - below);
+            else if (topoOverride > 0) topoH = topoOverride;
+            else topoH = Math.Max(minTopology, Math.Min(natural, Math.Max(viewH - y - UiScale.Px(90), minTopology)));
+            topoHeight = topoH;
+            Place(topology, m, y, inner, topoH);
+            y += topoH;
+            Place(topoGrip, m, y, inner, grip);
+            y += grip;
+
+            Place(strip, m, y, inner, stripH);
+            y += stripH + gap;
+            detailCard.Visible = detailsOpen;
+            if (detailsOpen)
+            {
+                Place(detailCard, m, y, inner, detailH);
+                y += detailH + gap;
+            }
+
+            panelHeight = panelRowH;
+            if (wide)
+            {
+                int[] shares = { 21, 28, 31, 20 };
+                int x = m, usable = inner - gap * 3;
+                for (int i = 0; i < 4; i++)
+                {
+                    int w = i == 3 ? m + inner - x : usable * shares[i] / 100;
+                    Place(panelCards[i], x, y, w, panelRowH);
+                    x += w + gap;
+                }
+                y += panelRowH + gap;
+            }
+            else
+            {
+                int half = (inner - gap) / 2;
+                for (int i = 0; i < 4; i++)
+                    Place(panelCards[i], m + (i % 2) * (half + gap), y + (i / 2) * (panelRowH + gap), i % 2 == 1 ? inner - half - gap : half, panelRowH);
+                y += 2 * (panelRowH + gap);
+            }
+            Place(panelGrip, m, y - gap, inner, grip);
+            y += grip - gap;
+
+            ledgerHeight = ledgerRowH;
+            if (ledgerRows == 1)
+            {
+                int[] shares = { 38, 34, 28 };
+                int x = m, usable = inner - gap * 2;
+                for (int i = 0; i < 3; i++)
+                {
+                    int w = i == 2 ? m + inner - x : usable * shares[i] / 100;
+                    Place(ledgerCards[i], x, y, w, ledgerRowH);
+                    x += w + gap;
+                }
+                y += ledgerRowH + gap;
+            }
+            else
+            {
+                for (int i = 0; i < 3; i++) Place(ledgerCards[i], m, y + i * (ledgerRowH + gap), inner, ledgerRowH);
+                y += 3 * (ledgerRowH + gap);
+            }
+            Place(ledgerGrip, m, y - gap, inner, grip);
+            y += grip - gap;
+
+            var perfs = new[] { perfCpu, perfMemory, perfRender, perfEngine };
+            int perfColumns = inner >= UiScale.Px(1000) ? 4 : 2;
+            int perfW = (inner - gap * (perfColumns - 1)) / perfColumns;
+            for (int i = 0; i < 4; i++)
+                Place(perfs[i], m + (i % perfColumns) * (perfW + gap), y + (i / perfColumns) * (perfH + gap), perfW, perfH);
+            y += perfRows * (perfH + gap);
+
+            Place(runtimeFooter, m, y, inner, Palette.Small.Height * (medium ? 2 : 5) + UiScale.Px(4));
+            y += runtimeFooter.Height;
+            Place(footer, m, y, inner, Palette.Small.Height * 2 + UiScale.Px(4));
+            y += footer.Height + m;
+            return y;
+        }
+
+        private void BuildHeader()
+        {
+            titleLabel.Text = "EOS NEXUS";
+            titleLabel.AutoSize = false;
+            titleLabel.ForeColor = Palette.Text;
+            titleLabel.Font = Palette.Huge;
+            titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+            titleLabel.AccessibleName = "EOS NEXUS";
+            subtitleLabel.Text = L("ENGINEERING INTELLIGENCE · MISSION CONTROL", "MÜHENDİSLİK ZEKÂSI · KONTROL MERKEZİ");
+            subtitleLabel.AutoSize = false;
+            subtitleLabel.ForeColor = Palette.Muted;
+            subtitleLabel.Font = Palette.Small;
+            modeBadge.Font = Palette.Label;
+            modeBadge.AccessibleName = L("Connection mode", "Bağlantı modu");
+            hostTabs.Changed += key =>
             {
                 if (updating) return;
-                hostSelection = (hostFilter.SelectedItem as Choice ?? Choice.Overview).Key;
+                hostSelection = key;
                 RefreshSessions();
                 RenderState();
             };
-            controls.Controls.Add(hostFilter);
-            SetupCombo(session, 265, L("Project and session", "Proje ve oturum"));
+
+            controlsFlow.WrapContents = true;
+            controlsFlow.Margin = new Padding(0);
+            controlsFlow.Padding = new Padding(0, UiScale.Px(6), 0, 0);
+            controlsFlow.BackColor = Palette.Obsidian;
+            SetupCombo(session, 300, L("Project and session", "Proje ve oturum"));
+            session.Margin = UiScale.Px(0, 6, 8, 0);
             session.SelectedIndexChanged += (sender, args) =>
             {
                 if (updating) return;
@@ -283,92 +539,133 @@ namespace Eos.Nexus
                 selectedNode = "core";
                 RenderState();
             };
-            controls.Controls.Add(session);
-            controls.Controls.Add(ButtonFor(L("Add project", "Proje ekle"), AddProject));
-            controls.Controls.Add(ButtonFor(L("Fit", "Sığdır"), () => topology.Fit()));
-            controls.Controls.Add(ButtonFor("−", () => topology.Zoom(.85f), L("Zoom out", "Uzaklaştır")));
-            controls.Controls.Add(ButtonFor("+", () => topology.Zoom(1.18f), L("Zoom in", "Yakınlaştır")));
-            controls.Controls.Add(ButtonFor(L("Workflow", "İş akışı"), () => { flow = !flow; topology.Fit(); UpdateRendering(); }));
-            controls.Controls.Add(ButtonFor(L("Fullscreen", "Tam ekran"), FullScreen));
+            controlsFlow.Controls.Add(session);
+            controlsFlow.Controls.Add(ButtonFor(L("Add project", "Proje ekle"), AddProject));
+            controlsFlow.Controls.Add(ButtonFor(L("Fit", "Sığdır"), () => topology.Fit(), L("Reset topology view", "Topoloji görünümünü sıfırla")));
+            controlsFlow.Controls.Add(ButtonFor("−", () => topology.Zoom(.85f), L("Zoom out", "Uzaklaştır")));
+            controlsFlow.Controls.Add(ButtonFor("+", () => topology.Zoom(1.18f), L("Zoom in", "Yakınlaştır")));
+            controlsFlow.Controls.Add(ButtonFor(L("Workflow", "İş akışı"), () => { flow = !flow; topology.Fit(); UpdateRendering(); }));
+            SetupButton(autoFitButton, L("Auto fit", "Otomatik sığdır"), ToggleAutoFit, L("Fit the page to the window", "Sayfayı pencereye sığdır"));
+            controlsFlow.Controls.Add(autoFitButton);
+            controlsFlow.Controls.Add(ButtonFor(L("Fullscreen", "Tam ekran"), FullScreen));
             SetupButton(pause, L("Pause", "Duraklat"), TogglePause, null);
-            controls.Controls.Add(pause);
-            controls.Controls.Add(ButtonFor(L("Tray", "Tepsi"), ToTray));
-            controls.Controls.Add(ButtonFor(L("Settings", "Ayarlar"), ChangePreferences));
-            controls.Controls.Add(ButtonFor(L("Exit", "Çıkış"), Exit));
-            header.Controls.Add(controls, 0, 2);
-            return header;
+            controlsFlow.Controls.Add(pause);
+            controlsFlow.Controls.Add(ButtonFor(L("Tray", "Tepsi"), ToTray));
+            controlsFlow.Controls.Add(ButtonFor(L("Settings", "Ayarlar"), ChangePreferences));
+            controlsFlow.Controls.Add(ButtonFor(L("Exit", "Çıkış"), Exit));
+        }
+
+        private void HostSession(bool inPage)
+        {
+            if (inPage && session.Parent != page)
+            {
+                controlsFlow.Controls.Remove(session);
+                page.Controls.Add(session);
+            }
+            else if (!inPage && session.Parent != controlsFlow)
+            {
+                page.Controls.Remove(session);
+                controlsFlow.Controls.Add(session);
+                controlsFlow.Controls.SetChildIndex(session, 0);
+            }
+        }
+
+        private void ToggleAutoFit()
+        {
+            autoFit = !autoFit;
+            autoFitButton.ForeColor = autoFit ? Palette.Cyan : Palette.Text;
+            autoFitButton.Invalidate();
+            if (autoFit) { detailsOpen = false; UpdateStripButtons(); }
+            LayoutPage();
         }
 
         private Control BuildInspectors()
         {
-            var container = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill, Margin = new Padding(UiScale.Px(7), 0, 0, 0), BackColor = Palette.Panel,
-                RowCount = 2, ColumnCount = 1, Padding = UiScale.Px(8, 7, 8, 6)
-            };
-            container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            container.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
-            var pages = new Panel { Dock = DockStyle.Fill, Padding = new Padding(UiScale.Px(4)) };
-            container.Controls.Add(row, 0, 0);
-            container.Controls.Add(pages, 0, 1);
+            pagesHost.BackColor = Palette.Panel;
             ConfigureText(inspector);
             ConfigureText(runtime);
             ConfigureText(discipline);
             discipline.AccessibleName = "EOS Discipline Intelligence";
-            agents.Dock = DockStyle.Fill;
             agents.BackColor = Palette.Panel;
             agents.ForeColor = Palette.Text;
             agents.BorderStyle = BorderStyle.None;
             agents.ItemHeight = Palette.Body.Height + UiScale.Px(4);
             agents.AccessibleName = L("Discovered and observed agents", "Bulunan ve gözlemlenen ajanlar");
             agents.AfterSelect += (sender, args) => { if (args.Node.Tag is string) SelectNode((string)args.Node.Tag); };
-            AddInspectorPage(row, pages, L("Inspector", "İncele"), inspector);
-            AddInspectorPage(row, pages, L("Skills", "Beceriler"), skillsFull);
-            AddInspectorPage(row, pages, L("Agents", "Ajanlar"), agents);
-            AddInspectorPage(row, pages, L("Runtime", "Çalışma"), runtime);
-            AddInspectorPage(row, pages, L("Discipline", "Disiplin"), discipline);
+            pagesHost.Resize += (sender, args) => { foreach (var content in inspectorPages) content.Bounds = new Rectangle(Point.Empty, pagesHost.ClientSize); };
+            AddInspectorPage(strip, pagesHost, L("Inspector", "İncele"), inspector);
+            AddInspectorPage(strip, pagesHost, L("Skills", "Beceriler"), skillsFull);
+            AddInspectorPage(strip, pagesHost, L("Agents", "Ajanlar"), agents);
+            AddInspectorPage(strip, pagesHost, L("Runtime", "Çalışma"), runtime);
+            AddInspectorPage(strip, pagesHost, L("Discipline", "Disiplin"), discipline);
             SelectInspector(0);
-            return container;
+            strip.Set(L("CEO / CHIEF ARCHITECT", "CEO / BAŞ MİMAR"), L("Select a node or counter to inspect it.", "İncelemek için bir düğüm veya sayaç seçin."), Palette.Cyan);
+            return pagesHost;
         }
 
         private void AddInspectorPage(Panel buttons, Panel pages, string title, Control content)
         {
             int index = inspectorPages.Count;
-            var button = ButtonFor(title, () => SelectInspector(index));
+            var button = ButtonFor(title, () => ToggleDetail(index));
+            content.Dock = DockStyle.None;
             inspectorPages.Add(content);
             inspectorButtons.Add(button);
             pages.Controls.Add(content);
             buttons.Controls.Add(button);
         }
 
-        private void SelectInspector(int index)
+        private void ToggleDetail(int index)
         {
-            for (int i = 0; i < inspectorPages.Count; i++)
+            if (detailsOpen && detailPage == index) detailsOpen = false;
+            else { detailsOpen = true; SelectInspector(index); }
+            if (detailsOpen && autoFit) { autoFit = false; autoFitButton.ForeColor = Palette.Text; }
+            UpdateStripButtons();
+            LayoutPage();
+            if (detailsOpen) scroller.ScrollControlIntoView(detailCard);
+        }
+
+        private void UpdateStripButtons()
+        {
+            for (int i = 0; i < inspectorButtons.Count; i++)
             {
-                inspectorPages[i].Visible = i == index;
-                inspectorButtons[i].ForeColor = i == index ? Palette.Cyan : Palette.Muted;
-                inspectorButtons[i].FlatAppearance.BorderColor = i == index ? Palette.Cyan : Palette.Edge;
+                bool on = detailsOpen && i == detailPage;
+                inspectorButtons[i].ForeColor = on ? Palette.Cyan : Palette.Text;
+                inspectorButtons[i].FlatAppearance.BorderColor = on ? Palette.Cyan : Palette.Edge;
+                inspectorButtons[i].Invalidate();
             }
         }
 
-        private Control BuildTimeline()
+        private void SelectInspector(int index)
         {
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1,
-                Margin = new Padding(0), Padding = UiScale.Px(3, 0, 3, 0) };
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(29)));
+            detailPage = index;
+            for (int i = 0; i < inspectorPages.Count; i++) inspectorPages[i].Visible = i == index;
+            UpdateStripButtons();
+        }
+
+        private void OpenDetail(int index)
+        {
+            if (!detailsOpen) { detailsOpen = true; if (autoFit) { autoFit = false; autoFitButton.ForeColor = Palette.Text; } }
+            SelectInspector(index);
+            LayoutPage();
+        }
+
+        private GlassCard BuildTimeline()
+        {
+            var layout = new TableLayoutPanel { RowCount = 3, ColumnCount = 1, BackColor = Palette.Panel, Margin = new Padding(0) };
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(36)));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(29)));
-            var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), WrapContents = false };
-            SetupCombo(family, 90, L("Event family", "Olay türü"));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(38)));
+            var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), WrapContents = false, BackColor = Palette.Panel };
+            SetupCombo(family, 120, L("Event family", "Olay türü"));
             family.Items.Add(new Choice("", L("All events", "Tümü")));
             family.SelectedIndex = 0;
             family.SelectedIndexChanged += (sender, args) => { if (!updating) RenderTimeline(); };
             filters.Controls.Add(family);
-            search.Width = UiScale.Px(130);
+            search.Width = UiScale.Px(120);
             search.BorderStyle = BorderStyle.FixedSingle;
             search.BackColor = Palette.Obsidian;
             search.ForeColor = Palette.Text;
+            search.Margin = UiScale.Px(0, 5, 6, 0);
             search.AccessibleName = L("Search events", "Olaylarda ara");
             search.TextChanged += (sender, args) => RenderTimeline();
             filters.Controls.Add(search);
@@ -383,13 +680,13 @@ namespace Eos.Nexus
                 if (!updating && selected != null) InspectEvent(selected.Event);
             };
             layout.Controls.Add(timeline, 0, 1);
-            var player = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), WrapContents = false };
+            var player = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), WrapContents = false, BackColor = Palette.Panel };
             SetupButton(play, L("Play", "Oynat"), PlayPause, null);
             play.Enabled = false;
             player.Controls.Add(play);
             seek.Minimum = 0;
             seek.Maximum = 1;
-            seek.Width = UiScale.Px(150);
+            seek.Width = UiScale.Px(130);
             seek.AutoSize = false;
             seek.Height = UiScale.Px(25);
             seek.TickStyle = TickStyle.None;
@@ -404,41 +701,27 @@ namespace Eos.Nexus
                 }
             };
             player.Controls.Add(seek);
-            SetupCombo(speed, 54, L("Replay speed", "Oynatma hızı"));
+            SetupCombo(speed, 64, L("Replay speed", "Oynatma hızı"));
             speed.Items.AddRange(new object[] { "0.5×", "1×", "2×", "4×" });
             speed.SelectedIndex = 1;
             speed.Enabled = false;
             player.Controls.Add(speed);
             layout.Controls.Add(player, 0, 2);
-            return Card(L("LIVE OPERATION STREAM", "CANLI İŞLEM AKIŞI"), Palette.Cyan, layout);
+            return Glass(L("LIVE OPERATION STREAM", "CANLI İŞLEM AKIŞI"), Palette.Cyan, layout);
         }
 
-        private Control BuildSecurity()
+        private GlassCard BuildSecurity()
         {
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1 };
-            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 66));
-            panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
-            securityText.Dock = DockStyle.Fill;
             securityText.Font = Palette.Body;
-            securityText.ForeColor = Palette.Muted;
-            securityText.TextAlign = ContentAlignment.MiddleLeft;
-            securityText.Padding = UiScale.Px(7, 0, 0, 0);
-            panel.Controls.Add(securityText, 0, 0);
-            panel.Controls.Add(radar, 1, 0);
-            return Card(L("SECURITY RADAR", "GÜVENLİK RADARI"), Palette.Green, panel);
+            return Glass(L("SECURITY RADAR", "GÜVENLİK RADARI"), Palette.Green, radar);
         }
 
-        private static Control Card(string caption, Color accent, Control body)
+        private static GlassCard Glass(string caption, Color accent, Control body)
         {
-            var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                BackColor = Palette.Panel, Padding = UiScale.Px(8, 2, 8, 2), Margin = UiScale.Px(0, 5, 5, 0) };
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(24)));
-            table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var title = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                Text = caption, ForeColor = accent, Font = Palette.Label, Margin = UiScale.Px(1, 0, 0, 0) };
-            table.Controls.Add(title, 0, 0);
-            table.Controls.Add(body, 0, 1);
-            return table;
+            var card = new GlassCard { Title = caption, Accent = accent };
+            body.Dock = DockStyle.None;
+            card.Controls.Add(body);
+            return card;
         }
 
         private static void ConfigureText(RichTextBox box)
@@ -448,7 +731,6 @@ namespace Eos.Nexus
             box.ForeColor = Palette.Text;
             box.Font = Palette.Body;
             box.DetectUrls = false;
-            box.Dock = DockStyle.Fill;
             box.BorderStyle = BorderStyle.None;
         }
 
@@ -505,7 +787,7 @@ namespace Eos.Nexus
 
         private static Button ButtonFor(string caption, Action click, string accessibility = null)
         {
-            var button = new Button();
+            var button = new NexusButton();
             SetupButton(button, caption, click, accessibility);
             return button;
         }
@@ -514,9 +796,9 @@ namespace Eos.Nexus
         {
             button.AutoSize = true;
             button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            button.MinimumSize = UiScale.Px(30, 24);
+            button.MinimumSize = UiScale.Px(36, 32);
             button.Margin = UiScale.Px(2, 1, 3, 1);
-            button.Padding = UiScale.Px(4, 0, 4, 0);
+            button.Padding = UiScale.Px(7, 0, 7, 0);
             button.FlatStyle = FlatStyle.Flat;
             button.FlatAppearance.BorderColor = Palette.Edge;
             button.FlatAppearance.MouseOverBackColor = Color.FromArgb(20, 42, 59);
@@ -676,8 +958,7 @@ namespace Eos.Nexus
             var allSessions = last.Sessions.Concat(knownArchives.Where(x => !liveKeys.Contains(x.Key))).ToList();
             var hostNames = allSessions.Select(x => x.Host).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal)
                 .OrderBy(x => x, StringComparer.Ordinal).ToList();
-            if (hostSelection.Length > 0 && !hostNames.Contains(hostSelection)) hostSelection = "";
-            choices.AddRange(allSessions.Where(x => hostSelection.Length == 0 || x.Host == hostSelection)
+                        choices.AddRange(allSessions.Where(x => hostSelection.Length == 0 || HostTabs.Group(x.Host) == hostSelection)
                 .OrderByDescending(x => x.LastSeen).Select(x =>
                 {
                     string project;
@@ -714,12 +995,8 @@ namespace Eos.Nexus
             session.Items.AddRange(choices.Cast<object>().ToArray());
             session.SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Key == selection));
             session.EndUpdate();
-            hostFilter.BeginUpdate();
-            hostFilter.Items.Clear();
-            hostFilter.Items.Add(new Choice("", L("All hosts", "Tüm hostlar")));
-            foreach (string name in hostNames) hostFilter.Items.Add(new Choice(name, name));
-            hostFilter.SelectedIndex = Math.Max(0, hostNames.IndexOf(hostSelection) + 1);
-            hostFilter.EndUpdate();
+            hostTabs.Selected = hostSelection;
+            hostTabs.SetCounts(allSessions.GroupBy(x => HostTabs.Group(x.Host)).ToDictionary(g => g.Key, g => g.Count()));
             updating = false;
         }
 
@@ -751,8 +1028,10 @@ namespace Eos.Nexus
         {
             string mode = CurrentMode();
             modeLabel.Text = "●  " + ModeName(mode) + (paused ? L("  ·  PAUSED", "  ·  DURAKLATILDI") : "");
+            modeBadge.Text = modeLabel.Text;
             modeLabel.ForeColor = mode == "LIVE" ? Palette.Cyan : mode == "DEMO" || mode == "REPLAY"
                 ? Palette.Violet : mode == "STALE" ? Palette.Amber : Palette.Muted;
+            modeBadge.ForeColor = modeLabel.ForeColor;
             var info = SelectedSession;
             if (replay) displayed = replayEvents.Take(seek.Value).ToList();
             else if (info == null)
@@ -761,19 +1040,19 @@ namespace Eos.Nexus
                 displayed = last.Events.Where(x => active.Contains(x.Project + "\0" + x.Host + "\0" + x.Session)).ToList();
             }
             else displayed = last.Events.Where(info.Contains).ToList();
+            RenderDiscipline(mode);
             graph = BuildGraph(displayed, mode);
             RenderSkills();
-            RenderDiscipline(mode);
             PopulateAgents();
             RenderRuntime();
             RenderTimeline();
             RenderSelection(false);
             var security = displayed.Where(x => x.IsSecurity).ToList();
-            radar.Update(security);
             Func<Observation, string> outcome = x => x.Verdict.Length > 0 ? x.Verdict : x.Status == "DENIED" ? "DENY" : x.Status;
             int allow = security.Count(x => outcome(x) == "ALLOW" || outcome(x) == "NO_OBJECTION");
             int ask = security.Count(x => outcome(x) == "ASK");
             int deny = security.Count(x => outcome(x) == "DENY");
+            radar.Update(security, allow, ask, deny, security.Count == 0 ? L("No security evidence in view", "Görünümde güvenlik kanıtı yok") : "");
             securityText.Text = security.Count == 0 ? L("No security evidence in view", "Görünümde güvenlik kanıtı yok")
                 : L("Observed decisions", "Gözlemlenen kararlar") + "  " + security.Count + "\nALLOW " + allow + "  ASK " + ask
                     + "  DENY " + deny + (security.Count - allow - ask - deny > 0
@@ -784,15 +1063,33 @@ namespace Eos.Nexus
             SetText(gateBox, LedgerView.Gates(last, info, cardData, L));
             SetText(promotionBox, LedgerView.Promotion(last, info, L));
             contextLine.Text = ContextText(mode, info);
+            Color[] chipTones;
+            var chipData = ChipData(mode, info, out chipTones);
+            chips.Show(chipData, chipTones);
             activationLatency = ActivationLatency();
             string endpoint = info == null ? L("Select a session to inspect events", "Olayları incelemek için oturum seçin")
                 : L("Read-only local observation", "Salt okunur yerel gözlem");
-            footer.Text = endpoint + "  ·  " + last.Sessions.Count.ToString(CultureInfo.InvariantCulture)
+            footer.Text = (demo ? L("DESIGN SIMULATION · ALL NUMBERS AND STATES ARE EXAMPLES · NOT CONNECTED TO LIVE EOS", "TASARIM SİMÜLASYONU · TÜM SAYILAR ÖRNEKTİR · CANLI EOS'A BAĞLI DEĞİL") + "  ·  " : "") + endpoint + "  ·  " + last.Sessions.Count.ToString(CultureInfo.InvariantCulture)
                 + L(" sessions", " oturum") + (last.Issues.Count > 0
                     ? "  ·  " + L("Source issues", "Kaynak sorunları") + " " + String.Join(", ", last.Issues
                         .Select(x => x + " " + DisplayValue(Wire.Get(last.IssueCounts, x)))) : "");
             UpdateRendering();
             UpdateRuntimeFooter();
+        }
+
+        private string[][] ChipData(string mode, SessionInfo info, out Color[] tones)
+        {
+            string label = "";
+            if (info != null && !last.Projects.TryGetValue(info.Project, out label)) label = "";
+            string project = info == null ? L("All projects", "Tüm projeler") : label.Length > 0 ? label : Inventory.Short(info.Project);
+            string sessionText = info == null ? L("overview", "genel görünüm") : Inventory.Short(info.Id);
+            string engine = Wire.String(last.Engine, "version").Length == 0 ? Inventory.Unknown : Wire.String(last.Engine, "version");
+            tones = new[] { Palette.Cyan, Palette.Violet, modeLabel.ForeColor, Palette.Text };
+            return new[]
+            {
+                new[] { "PROJECT", project }, new[] { "ENGINE", engine },
+                new[] { "MODE", ModeName(mode) }, new[] { "SESSION", sessionText },
+            };
         }
 
         private string ContextText(string mode, SessionInfo info)
@@ -831,6 +1128,20 @@ namespace Eos.Nexus
             bool animating = topology.Visible && !paused && preferences.Animations && !preferences.ReducedMotion
                 && graph.Any(x => x.Active) && CurrentMode() != "DISCONNECTED";
             runtimeFooter.Text = sampler.Text(animating, activationLatency.Length == 0 ? Inventory.Unknown : activationLatency, L);
+            var inv = CultureInfo.InvariantCulture;
+            double ceiling = animating ? 3.0 : 0.5;
+            perfCpu.Set(L("CPU · NEXUS PROCESS", "CPU · NEXUS SÜRECİ"), sampler.CpuOfMachine < 0 ? "—" : sampler.CpuOfMachine.ToString("0.0", inv) + "%",
+                (sampler.ObserverCpu >= 0 ? L("observer ", "gözlemci ") + sampler.ObserverCpu.ToString("0.0", inv) + "%" : L("of machine", "makine")),
+                sampler.CpuOfMachine < 0 ? Palette.Muted : sampler.CpuOfMachine <= ceiling ? Palette.Cyan : Palette.Amber);
+            double megabytes = sampler.WorkingSet / 1048576.0;
+            perfMemory.Set(L("MEMORY · NEXUS PROCESS", "BELLEK · NEXUS SÜRECİ"), sampler.WorkingSet < 0 ? "—" : megabytes.ToString("0", inv) + " MB",
+                sampler.ObserverWorkingSet < 0 ? L("working set", "çalışma kümesi") : L("+ observer ", "+ gözlemci ") + (sampler.ObserverWorkingSet / 1048576.0).ToString("0", inv) + " MB",
+                sampler.WorkingSet < 0 ? Palette.Muted : megabytes < 200 ? Palette.Green : Palette.Amber);
+            perfRender.Set(L("RENDER", "ÇİZİM"), sampler.Fps < 0 ? "—" : sampler.Fps.ToString("0", inv) + " FPS",
+                animating ? L("animating", "animasyonlu") : L("static scene", "durağan sahne"), sampler.Fps < 0 ? Palette.Muted : Palette.Cyan);
+            string latency = activationLatency.Length == 0 || activationLatency.StartsWith(Inventory.Unknown, StringComparison.Ordinal) ? "—"
+                : activationLatency.Split(' ')[0] + " s";
+            perfEngine.Set(L("ENGINE", "MOTOR"), latency, L("activation (host-reported)", "etkinleştirme (host bildirimi)"), latency == "—" ? Palette.Muted : Palette.Cyan);
         }
 
         private string ModeName(string mode)
@@ -853,7 +1164,7 @@ namespace Eos.Nexus
             bool animate = !paused && preferences.Animations && !preferences.ReducedMotion
                 && (mode == "LIVE" || mode == "DEMO" || (mode == "REPLAY" && playing));
             topology.Render(graph, animate, preferences.LowResource, flow,
-                L("Drag to pan  ·  Wheel to zoom  ·  F11 fullscreen", "Sürükle: kaydır  ·  Tekerlek: yakınlaştır  ·  F11: tam ekran"));
+                L("Drag to pan  ·  Ctrl + wheel to zoom  ·  F11 fullscreen", "Sürükle: kaydır  ·  Ctrl + tekerlek: yakınlaştır  ·  F11: tam ekran"));
         }
 
         private Dictionary<string, string> AgentStates()
@@ -882,6 +1193,10 @@ namespace Eos.Nexus
             result.Add(coreNode);
             result.Add(Node("router", L("EOS ROUTER", "EOS YÖNLENDİRİCİ"), Palette.Cyan,
                 items.Where(x => Matches(x, "router", "route", "query", "activation")).ToList(), "UNKNOWN", mode));
+            var disciplineNode = Node("discipline", L("DISCIPLINE INTELLIGENCE", "DİSİPLİN İSTİHBARATI"), Palette.Violet,
+                items.Where(x => x.Family == "discipline").ToList(), disciplineStatus, mode);
+            if (disciplineStatus != "UNKNOWN") disciplineNode.Status = disciplineStatus;
+            result.Add(disciplineNode);
             result.Add(Node("skill", L("SKILL INTELLIGENCE", "BECERİ İSTİHBARATI"), Palette.Violet,
                 items.Where(x => x.Skill.Length > 0).ToList(),
                 last.Items("SKILL_INDEX").Any() ? "DISCOVERED" : "UNKNOWN", mode));
@@ -912,10 +1227,26 @@ namespace Eos.Nexus
             result.Add(Node("recovery", L("RECOVERY / PROMOTION", "KURTARMA / TERFİ"), Palette.Violet,
                 items.Where(x => Matches(x, "recovery", "promotion", "rollback", "ledger")).ToList(), "UNKNOWN", mode));
 
-            foreach (string agent in agentIds.Where(x => x != "chief-architect")
-                .OrderByDescending(x => lifecycle.ContainsKey(x) && (lifecycle[x] == "STARTED" || lifecycle[x] == "RUNNING"))
-                .ThenByDescending(x => items.Any(e => e.Agent == x && e.Status == "ACTIVE"))
-                .ThenByDescending(x => items.Any(e => e.Agent == x)).Take(10))
+            Func<string, bool> running = id =>
+            {
+                string st;
+                return (lifecycle.TryGetValue(id, out st) && (st == "STARTED" || st == "RUNNING")) || items.Any(e => e.Agent == id && e.Status == "ACTIVE");
+            };
+            var canonical = new[] { "architect", "explorer", "implementer", "test-engineer", "logic-reviewer", "security-auditor", "verifier", "performance-engineer" };
+            var ordered = agentIds.Where(x => x != "chief-architect").ToList();
+            var chosen = canonical.Where(ordered.Contains).ToList();
+            var others = ordered.Except(chosen).OrderByDescending(running).ThenByDescending(x => items.Any(e => e.Agent == x)).ToList();
+            foreach (string extra in others.Where(running).ToList())
+            {
+                if (chosen.Count < 8) chosen.Add(extra);
+                else
+                {
+                    int idle = chosen.FindLastIndex(a => !running(a));
+                    if (idle >= 0) chosen[idle] = extra;
+                }
+            }
+            foreach (string extra in others) if (chosen.Count < 8 && !chosen.Contains(extra)) chosen.Add(extra);
+            foreach (string agent in chosen)
             {
                 var evidence = items.Where(x => x.Agent == agent).ToList();
                 var node = Node("agent:" + agent, agent.Replace('-', ' ').ToUpperInvariant(), Palette.Cyan, evidence,
@@ -929,6 +1260,15 @@ namespace Eos.Nexus
                     node.Active = (mode == "LIVE" || mode == "DEMO") && (state == "STARTED" || state == "RUNNING");
                 }
                 result.Add(node);
+            }
+            var hidden = ordered.Where(x => !chosen.Contains(x)).ToList();
+            if (hidden.Count > 0)
+            {
+                int hiddenRunning = hidden.Count(running);
+                var more = new GraphNode { Key = "more", Accent = Palette.Cyan, Evidence = new List<Observation>(),
+                    Name = "+" + hidden.Count + " " + L("MORE AGENTS", "AJAN DAHA"),
+                    Status = hiddenRunning > 0 ? hiddenRunning + " RUNNING" : "OPEN AGENTS TAB", Active = hiddenRunning > 0 && (mode == "LIVE" || mode == "DEMO") };
+                result.Add(more);
             }
             if (result.Any(x => x.Active && x.Key.StartsWith("agent:", StringComparison.Ordinal)))
             {
@@ -975,7 +1315,7 @@ namespace Eos.Nexus
         private void PickSkill(SkillItem item, bool fromCompact)
         {
             skillsFull.ShowDetail(item);
-            if (fromCompact) SelectInspector(skillsTab);
+            if (fromCompact) OpenDetail(skillsTab);
         }
 
         private void OpenCard(string key)
@@ -983,7 +1323,7 @@ namespace Eos.Nexus
             var card = cardData.FirstOrDefault(x => x.Key == key);
             if (card == null) return;
             SetText(inspector, card.Detail);
-            SelectInspector(key == "skills" ? skillsTab : key == "agents" ? 2 : 0);
+            OpenDetail(key == "skills" ? skillsTab : key == "agents" ? 2 : 0);
         }
 
         private void RenderDiscipline(string mode)
@@ -1004,6 +1344,7 @@ namespace Eos.Nexus
             if (hostState == "INJECTED" && hostHash.Length > 0 && hostHash == installedHash) status = "VERIFIED";
             else if (hostState.Length > 0) status = hostState;
             else status = mode == "DISCONNECTED" || availability.Length == 0 ? "UNKNOWN" : availability.ToUpperInvariant();
+            disciplineStatus = status;
             var sb = new StringBuilder().AppendLine("EOS DISCIPLINE INTELLIGENCE").AppendLine()
                 .AppendLine("EOS Unified Engineering Discipline").AppendLine(status).AppendLine();
             sb.AppendLine(L("Installed", "Kurulu") + "  " + (availability == "available"
@@ -1037,7 +1378,20 @@ namespace Eos.Nexus
                     sb.AppendLine(L("Host receipt", "Host makbuzu") + "  " + hostState);
             }
             SetText(discipline, sb.ToString());
-            SetText(disciplineLower, sb.ToString());
+            var rows = new StringBuilder();
+            rows.AppendLine("  EOS Unified Discipline  " + status);
+            rows.AppendLine("  " + L("Installed policy", "Kurulu politika") + "  " + (availability == "available" ? Wire.String(installed, "version") : Inventory.Unknown));
+            foreach (var entry in Wire.Array(installed, "components"))
+            {
+                var component = Wire.Map(entry);
+                string state = hostHash.Length > 0 && hostHash == installedHash ? "VERIFIED" : hostState.Length > 0 ? hostState : "AVAILABLE";
+                rows.AppendLine("  " + Wire.String(component, "name") + " " + L("methodology", "metodoloji") + "  " + Wire.String(component, "version") + " · " + state);
+            }
+            rows.AppendLine("  " + L("Host receipt", "Host makbuzu") + "  " + (hostState.Length > 0 ? hostState : L("none in this scope", "bu kapsamda yok")));
+            if (installedHash.Length > 0) rows.AppendLine("  SHA-256  " + installedHash.Substring(0, Math.Min(16, installedHash.Length)) + "…");
+            if (hostHash.Length > 0) rows.AppendLine("  " + L("Receipt matches installed", "Makbuz kurulu ile eşleşir") + "  " + (hostHash == installedHash ? "VERIFIED YES" : "NO"));
+            if (evidence != null) rows.AppendLine("  " + L("Context mechanism", "Bağlam mekanizması") + "  " + evidence.Read("mechanism"));
+            SetText(disciplineLower, rows.ToString());
         }
 
         private void PopulateAgents()
@@ -1204,6 +1558,7 @@ namespace Eos.Nexus
 
         private void SelectNode(string key)
         {
+            if (key == "more") { OpenDetail(2); return; }
             selectedNode = key;
             topology.FocusNode(key);
             RenderSelection(true);
@@ -1244,7 +1599,13 @@ namespace Eos.Nexus
                 sb.AppendLine(L("No session evidence for this node", "Bu düğüm için oturum kanıtı yok"));
             }
             SetText(inspector, sb.ToString());
-            if (activateTab) SelectInspector(0);
+            string evidenceNote = model.Evidence.Count > 0
+                ? model.Evidence.Count + " " + L("observations", "gözlem") + "  ·  " + L("latest", "son") + " " + model.Evidence.Last().Timestamp.ToLocalTime().ToString("HH:mm:ss")
+                : L("No session evidence for this node", "Bu düğüm için oturum kanıtı yok");
+            strip.Set(model.Key == "core" ? L("CEO / CHIEF ARCHITECT", "CEO / BAŞ MİMAR") : model.Name,
+                L("State", "Durum") + " " + model.Status + "  ·  " + evidenceNote + "  ·  " + L("Click a node or counter to open its detail.", "Ayrıntı için düğüm veya sayaca tıklayın."),
+                model.Accent);
+            if (activateTab) OpenDetail(0);
         }
 
         private void InspectEvent(Observation entry)
@@ -1252,7 +1613,7 @@ namespace Eos.Nexus
             var sb = new StringBuilder(entry.Subject).AppendLine().AppendLine();
             AppendEvent(sb, entry);
             SetText(inspector, sb.ToString());
-            SelectInspector(0);
+            OpenDetail(0);
         }
 
         private void AppendEvent(StringBuilder sb, Observation item)
@@ -1316,6 +1677,7 @@ namespace Eos.Nexus
 
         private string Unknown(string value) { return value.Length == 0 ? L("Unknown", "Bilinmiyor") : value; }
         private static void SetText(RichTextBox box, string value) { if (box.Text != value) box.Text = value; }
+        private static void SetText(LedgerList box, string value) { box.SetText(value); }
 
         private void ToggleReplay()
         {
@@ -1404,8 +1766,11 @@ namespace Eos.Nexus
         private void FullScreen()
         {
             full = !full;
-            FormBorderStyle = full ? FormBorderStyle.None : FormBorderStyle.Sizable;
+            titleBar.Visible = !full;
+            if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
             WindowState = full ? FormWindowState.Maximized : FormWindowState.Normal;
+            titleBar.SetState(WindowState == FormWindowState.Maximized, full);
+            LayoutPage();
         }
 
         protected override bool ProcessCmdKey(ref Message message, Keys key)
@@ -1561,11 +1926,24 @@ namespace Eos.Nexus
 
         private void CaptureScreen(string path)
         {
+            if (!virtualView.IsEmpty)
+            {
+                LayoutPage();
+                Application.DoEvents();
+                using (var whole = new Bitmap(page.Width, page.Height))
+                {
+                    page.DrawToBitmap(whole, new Rectangle(Point.Empty, page.Size));
+                    whole.Save(path, ImageFormat.Png);
+                }
+                return;
+            }
             using (var image = new Bitmap(Width, Height))
             {
                 bool copied = false;
+                bool onScreen = Screen.PrimaryScreen.Bounds.Contains(Bounds);
                 try
                 {
+                    if (!onScreen) throw new ArgumentException("larger than the screen");
                     TopMost = true;
                     Activate();
                     Application.DoEvents();
@@ -1585,10 +1963,28 @@ namespace Eos.Nexus
             }
         }
 
+        // Structural acceptance check: every placed region stays inside the page and nothing overlaps its neighbour.
+        private string[] LayoutIssues()
+        {
+            var issues = new List<string>();
+            var items = page.Controls.Cast<Control>().Where(x => x.Visible && x.Width > 0 && x.Height > 0).ToList();
+            foreach (var item in items)
+                if (item.Left < 0 || item.Right > page.Width + 1 || item.Top < 0 || item.Bottom > page.Height + 1)
+                    issues.Add("outside page: " + item.GetType().Name + " " + item.Bounds);
+            for (int i = 0; i < items.Count; i++)
+                for (int j = i + 1; j < items.Count; j++)
+                {
+                    var overlap = Rectangle.Intersect(items[i].Bounds, items[j].Bounds);
+                    if (overlap.Width > 2 && overlap.Height > 2) issues.Add("overlap: " + items[i].GetType().Name + " / " + items[j].GetType().Name + " " + overlap);
+                }
+            return issues.ToArray();
+        }
+
         private void FinishSmoke()
         {
             if (finishing) return;
             finishing = true;
+            string finalMode = CurrentMode();
             pulse.Stop();
             scroller.AutoScrollPosition = Point.Empty;
             if (options.Show == "overview")
@@ -1600,7 +1996,7 @@ namespace Eos.Nexus
             }
             if (options.Show != null && options.Show.StartsWith("skills", StringComparison.Ordinal))
             {
-                SelectInspector(skillsTab);
+                OpenDetail(skillsTab);
                 string wanted = options.Show.Contains(":") ? options.Show.Substring(options.Show.IndexOf(':') + 1) : "";
                 if (wanted.Length > 0) skillsFull.SelectItem(wanted);
             }
@@ -1634,7 +2030,7 @@ namespace Eos.Nexus
                         { "maxWorkingSetBytes", maxWorkingSet }, { "paintedFrames", topology.PaintedFrames },
                         { "maxCombinedWorkingSetBytes", maxCombinedWorkingSet },
                         { "animatedFrames", topology.AnimatedFrames }, { "observedSessions", last.Sessions.Count },
-                        { "observedEvents", last.Events.Count }, { "mode", CurrentMode() },
+                        { "observedEvents", last.Events.Count }, { "mode", finalMode },
                         { "selectedEvents", displayed.Count }, { "selectedSession", SelectedSession == null ? null : SelectedSession.Id },
                         { "securityDenials", displayed.Count(x => x.IsSecurity && (x.Verdict == "DENY" || x.Status == "DENIED")) },
                         { "activeNodesAtExit", graph.Count(x => x.Active) },
@@ -1644,6 +2040,9 @@ namespace Eos.Nexus
                         { "uiScale", UiScale.Factor }, { "clientWidth", ClientSize.Width }, { "clientHeight", ClientSize.Height },
                         { "scrollMinHeight", scroller.AutoScrollMinSize.Height }, { "scrollMinWidth", scroller.AutoScrollMinSize.Width },
                         { "cardCount", cardControls.Count },
+                        { "pageWidth", page.Width }, { "pageHeight", page.Height }, { "windowBounds", Bounds.ToString() + " " + WindowState + " max=" + MaximumSize },
+                        { "topologyBounds", topology.Bounds.ToString() }, { "cardBounds", cardControls.Select(x => x.Bounds.ToString()).ToArray() },
+                        { "layoutIssues", LayoutIssues() },
                         { "cards", cardData.Select(x => new Dictionary<string, object> { { "key", x.Key }, { "title", x.Title },
                             { "scope", x.Scope }, { "lines", x.Lines.Select(l => l.Tag + "|" + l.Label + "|" + l.Value).ToArray() } }).ToArray() },
                         { "skillHeader", skillsFull.Header }, { "skillRows", skillsFull.VisibleCount },
@@ -1655,8 +2054,8 @@ namespace Eos.Nexus
                         { "reducedMotion", preferences.ReducedMotion }, { "lowResource", preferences.LowResource },
                         { "skillTop", skillsFull.List.Items.Cast<object>().Take(6).Select(x => x.ToString()).ToArray() },
                         { "contextLine", contextLine.Text }, { "runtimeFooter", runtimeFooter.Text },
-                        { "brain", brain.Text }, { "gates", gateBox.Text }, { "promotion", promotionBox.Text },
-                        { "discipline", disciplineLower.Text }, { "security", securityText.Text },
+                        { "brain", brain.RawText }, { "gates", gateBox.RawText }, { "promotion", promotionBox.RawText },
+                        { "discipline", discipline.Text }, { "disciplineRows", disciplineLower.RawText }, { "security", securityText.Text },
                         { "agents", agents.Nodes.Cast<TreeNode>().Select(x => x.Text).ToArray() },
                         { "samplerCpuOfMachine", sampler.CpuOfMachine }, { "samplerFps", sampler.Fps },
                         { "samplerWorkingSetBytes", sampler.WorkingSet },
