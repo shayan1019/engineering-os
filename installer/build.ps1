@@ -107,8 +107,9 @@ Write-Host ("      staged {0} files, {1:N1} MB" -f $stageFiles, ($stageBytes / 1
 # ---------------------------------------------------------------- 3. installer
 if (-not $SkipInstaller) {
     Write-Host "[3/5] makensis"
-    $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
-    if (-not (Test-Path $makensis)) { throw "NSIS not found at $makensis" }
+    $nsis = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $makensis = if ($nsis) { $nsis.Source } else { Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe' }
+    if (-not (Test-Path -LiteralPath $makensis -PathType Leaf)) { throw "NSIS not found at $makensis" }
     New-Item -ItemType Directory -Path $out -Force | Out-Null
     Push-Location $PSScriptRoot
     try {

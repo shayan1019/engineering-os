@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""claude_route_hook.py — UserPromptSubmit adapter for Claude Code (P0 fix).
+"""Fallback UserPromptSubmit router for Claude Code.
 
 Not a session manager, not a new state machine: a thin wrapper that calls the
 existing `.agents/router/route_task.py` on every prompt and injects its result
 as additionalContext, so routing happens BEFORE the model acts instead of
-depending on the model remembering to run it (AGENTS.md SS6 was advisory-only —
-this makes it mechanical, inside Claude Code's own hook contract).
+depending on the model remembering to run it.
 
 Mode (env FABLE_ROUTE_HOOK_MODE, default "warn"):
   warn    - router failure/timeout -> exit 0 with a visible warning context,
@@ -20,7 +19,7 @@ that have nothing to do with this control plane. If cwd falls outside this
 workspace's parent directory, the hook is a silent no-op (no stdout at all) —
 it must never inject noise into unrelated repos.
 
-Robustness contract (root cause of 128 "UserPromptSubmit hook failed" reports):
+Robustness contract:
 the payload is read as BYTES and decoded with errors="replace", so stray
 non-UTF-8 bytes can never become lone surrogates. Output is pure ASCII JSON,
 and any unexpected exception is logged (type only, never prompt text) and the
@@ -29,6 +28,8 @@ hook still exits 0 — routing advice must never fail a user's prompt.
 import hashlib
 import json
 import os
+from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -36,10 +37,11 @@ import time
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))          # .agents/tools
 _WORKSPACE_ROOT = os.path.dirname(os.path.dirname(_SCRIPT_DIR))   # workspace root
 _ROUTER = os.path.join(_WORKSPACE_ROOT, ".agents", "router", "route_task.py")
-_BOUNDARY = os.path.dirname(_WORKSPACE_ROOT)                       # e.g. /Users/mac/Desktop
+_BOUNDARY = os.path.dirname(_WORKSPACE_ROOT)
 _TELEMETRY = os.path.join(_WORKSPACE_ROOT, ".agents", "router", "route_hook_telemetry.jsonl")
 _MODE = os.environ.get("FABLE_ROUTE_HOOK_MODE", "warn").strip().lower()
 _SUBPROCESS_TIMEOUT_SEC = 5.0
+_MAX_HOOK_BYTES = 2_000_000
 
 
 def _norm(p):
@@ -57,7 +59,7 @@ def _in_scope(cwd):
     return cwd_n == boundary_n or cwd_n.startswith(boundary_n + os.sep)
 
 
-def _eos_prompt_hook_registered():
+def _eos_prompt_hook_registered(cwd):
     """True when the user-level EOS prompt hook already routes this prompt.
 
     Both hooks fire on every prompt; the EOS hook (eos_host_hooks.py prompt) now carries the
@@ -66,12 +68,41 @@ def _eos_prompt_hook_registered():
     """
     base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     try:
+        home = Path(os.environ.get("EOS_HOME") or Path.home() / ".eos")
+        with (home / "config.json").open("rb") as f:
+            active = json.loads(f.read(_MAX_HOOK_BYTES))["active_version"]
+        if not isinstance(active, str) or Path(active).name != active or active in ("", ".", ".."):
+            return False
+        canonical = (home / "versions" / active / "engine" / "tools" / "eos_host_hooks.py").resolve(strict=True)
+        current = Path(cwd).resolve(strict=True)
+        selected = os.environ.get("EOS_NEXUS_WORKSPACE")
+        if selected:
+            if not current.is_relative_to(Path(selected).resolve(strict=True)):
+                return False
+        else:
+            with (home / "workspaces.json").open("rb") as f:
+                workspaces = json.loads(f.read(_MAX_HOOK_BYTES)).get("workspaces", [])
+            if not any(row.get("path") and not row.get("missing")
+                       and current.is_relative_to(Path(row["path"]).resolve())
+                       for row in workspaces[:256] if isinstance(row, dict)):
+                return False
         with open(os.path.join(base, "settings.json"), "rb") as f:
-            data = json.loads(f.read(2_000_000).decode("utf-8", "replace"))
+            data = json.loads(f.read(_MAX_HOOK_BYTES + 1).decode("utf-8", "replace"))
+        if data.get("disableAllHooks"):
+            return False
         for group in (data.get("hooks") or {}).get("UserPromptSubmit") or []:
+            if group.get("matcher"):
+                continue
             for hook in (group.get("hooks") or []):
-                command = str(hook.get("command") or "")
-                if "eos_host_hooks.py" in command and " prompt" in command:
+                if hook.get("type") != "command":
+                    continue
+                try:
+                    parts = shlex.split(hook.get("command") or "")
+                except ValueError:
+                    continue
+                if (len(parts) == 5 and parts[1] == "-B" and parts[3:] == ["prompt", "claude"]
+                        and os.path.isabs(parts[0]) and os.path.isfile(parts[0])
+                        and os.path.isabs(parts[2]) and Path(parts[2]).resolve() == canonical):
                     return True
     except Exception:
         return False
@@ -122,13 +153,16 @@ def _summarize(route):
     if primary:
         lines.append("primary skills: {}".format(", ".join(primary)))
     if resolved.get("project_id") is None:
-        lines.append("note: no known project matched -> consider new_project.py route (AGENTS.md SS11)")
+        lines.append("note: no known project matched -> consider new_project.py route")
     return "\n".join(lines)
 
 
 def main():
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8", "replace")
+        raw = sys.stdin.buffer.read(_MAX_HOOK_BYTES + 1)
+        if len(raw) > _MAX_HOOK_BYTES:
+            return
+        raw = raw.decode("utf-8", "replace")
         payload = json.loads(raw) if raw.strip() else {}
         if not isinstance(payload, dict):
             sys.exit(0)
@@ -146,7 +180,7 @@ def main():
     if not _in_scope(cwd):
         sys.exit(0)  # out-of-scope project: stay silent, no noise
 
-    if _eos_prompt_hook_registered():
+    if _eos_prompt_hook_registered(cwd):
         sys.exit(0)  # the EOS prompt hook is the single router for this prompt
 
     if not prompt.strip():
@@ -160,24 +194,24 @@ def main():
 
     try:
         proc = subprocess.run(
-            [sys.executable, _ROUTER, "--task", prompt, "--cwd", cwd],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            [sys.executable, _ROUTER, "--task-stdin", "--cwd", cwd],
+            input=prompt, capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=_SUBPROCESS_TIMEOUT_SEC,
         )
         if proc.returncode != 0:
             status = "FAILED"
-            err_reason = "router exit {}: {}".format(proc.returncode, (proc.stderr or proc.stdout)[:300])
+            err_reason = "router exit {}".format(proc.returncode)
         else:
             route = json.loads(proc.stdout)
             if "error" in route:
                 status = "FAILED"
-                err_reason = route["error"]
+                err_reason = "router returned an error"
     except subprocess.TimeoutExpired:
         status = "TIMEOUT"
         err_reason = "router exceeded {}s".format(_SUBPROCESS_TIMEOUT_SEC)
     except Exception as exc:
         status = "FAILED"
-        err_reason = "{}: {}".format(type(exc).__name__, exc)
+        err_reason = type(exc).__name__
 
     latency_ms = round((time.monotonic() - t0) * 1000, 1)
 

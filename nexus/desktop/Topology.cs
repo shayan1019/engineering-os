@@ -105,7 +105,8 @@ namespace Eos.Nexus
 
         private void UpdateClock()
         {
-            clock.Interval = lowResource ? 50 : 15;
+            int interval = lowResource ? 50 : 15;
+            if (clock.Interval != interval) clock.Interval = interval;
             bool enable = motion && active && Visible;
             if (enable != clock.Enabled)
             {

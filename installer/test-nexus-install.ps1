@@ -23,6 +23,29 @@ Run-Silent $setup.FullName @('/S', "/D=$directory")
 try {
     $verified = & $launcher nexus --print | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or !$verified.verified) { throw 'Installed NEXUS manifest verification failed.' }
+    $fixtures = @(
+        @{ Name = 'invoice-sums'; Marker = 'pyproject.toml'; Body = '[project]'; Tech = 'python' },
+        @{ Name = 'reading-list'; Marker = 'package.json'; Body = '{"name":"reading-list","private":true}'; Tech = 'javascript' },
+        @{ Name = 'counter-lib'; Marker = 'Cargo.toml'; Body = '[package]'; Tech = 'rust' }
+    )
+    $fixtureRoot = Join-Path $base ('eos-projects-' + [Guid]::NewGuid().ToString('N'))
+    foreach ($fixture in $fixtures) {
+        $work = Join-Path $fixtureRoot $fixture.Name
+        New-Item -ItemType Directory -Force $work | Out-Null
+        Set-Content -LiteralPath (Join-Path $work $fixture.Marker) -Value $fixture.Body
+        & $launcher workspace add $work
+        if ($LASTEXITCODE) { throw "Cannot register fresh project: $($fixture.Name)" }
+        Push-Location -LiteralPath $work
+        try {
+            $route = & $launcher route --task 'Review the existing source for a simple defect. Read only.' | ConvertFrom-Json
+            if ($LASTEXITCODE -or $route.resolved.source -ne 'discovered' -or
+                $route.resolved.tech -notcontains $fixture.Tech -or
+                $route.skills.primary -contains 'ai-inventor' -or $route.skills.primary -contains 'skill-creator') {
+                throw "Fresh-project discovery or route mismatch: $($fixture.Name)"
+            }
+            Write-Output "Installed CLI discovered $($fixture.Tech) in $($fixture.Name)."
+        } finally { Pop-Location }
+    }
     $shortcut = Join-Path $menu 'EOS NEXUS.lnk'
     if (!(Test-Path -LiteralPath $shortcut)) { throw 'Start Menu shortcut is missing.' }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)

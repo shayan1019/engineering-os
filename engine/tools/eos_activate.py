@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -64,11 +65,14 @@ def route(task: str) -> dict:
     if not os.path.isfile(router):
         return {}
     workspace = ep.resolve_workspace()
+    cwd = Path.cwd().resolve()
+    if not cwd.is_relative_to(Path(workspace).resolve()):
+        cwd = workspace
     try:
         proc = subprocess.run(
-            [sys.executable, router, "--task", task,
-             "--root", workspace, "--cwd", workspace],
-            capture_output=True, text=True, timeout=120, cwd=workspace,
+            [sys.executable, router, "--task-stdin", "--root", workspace, "--cwd", str(cwd)],
+            input=task, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120, cwd=workspace,
         )
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -191,7 +195,7 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
         }
         for name in primary
     ]
-    if not skill_list:
+    if not routed:
         skill_list = skills_for(task, resolved_project, max_skills)
 
     agents = routed.get("agents") or {}

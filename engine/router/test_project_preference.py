@@ -31,7 +31,9 @@ class ProjectPreferenceIsNotRelevance(unittest.TestCase):
         for name in PREFERRED + OTHER:
             folder = root / ".agents" / "skills" / name
             folder.mkdir(parents=True)
-            (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: fixture\n---\n", encoding="utf-8")
+            metadata = "domains: [trading]\n" if name in PREFERRED else ""
+            (folder / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: fixture\n{metadata}---\n", encoding="utf-8")
         registry = root / ".agents" / "registry"
         registry.mkdir(parents=True)
         profile = {"id": "tradingapp", "display": "TradingApp", "path": ".", "aliases": ["tradingapp"],

@@ -1,8 +1,7 @@
 """Regression tests: claude_route_hook.py must never fail a user's prompt.
 
 Root cause covered: a UserPromptSubmit payload with bytes that are not valid UTF-8
-became lone surrogates; `prompt.encode("utf-8")` raised UnicodeEncodeError and the hook
-exited 1 ("UserPromptSubmit hook failed") 128 times between 2026-10 and 2026-12.
+could become lone surrogates and cause the hook to exit before producing its response.
 
 Hermetic: the hook under test is copied into a temp workspace with a stub router, so the
 real .agents tree and its telemetry are never touched. Set EOS_TEST_HOOK_SRC to test
@@ -10,6 +9,8 @@ another copy of the hook (e.g. the pre-fix version).
 """
 import json
 import os
+from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,7 +27,9 @@ if mode == "crash":
     sys.stderr.write("boom"); sys.exit(2)
 if mode == "badjson":
     print("not json"); sys.exit(0)
-task = sys.argv[sys.argv.index("--task") + 1]
+task = sys.stdin.read()
+if "--task-stdin" not in sys.argv or not task:
+    sys.exit(3)
 print(json.dumps({"resolved": {"project_id": "türkçe-\U0001F50D"}, "risk": {"level": "low", "policy": {"gate": "auto"}},
                   "skills": {"primary": ["tdd"]}, "kg_required": False, "echo_len": len(task)}, ensure_ascii=False))
 '''
@@ -49,6 +52,7 @@ class RouteHookNeverFailsPrompt(unittest.TestCase):
         os.makedirs(os.path.join(cls.home, ".claude"))
         cls.settings = os.path.join(cls.home, ".claude", "settings.json")
         cls.home_env = {"USERPROFILE": cls.home, "HOME": cls.home, "CLAUDE_CONFIG_DIR": os.path.join(cls.home, ".claude")}
+        cls.home_env["EOS_HOME"] = os.path.join(cls.home, ".eos")
         cls.mode_file = os.path.join(router, "mode.txt")
         cls.telemetry = os.path.join(router, "route_hook_telemetry.jsonl")
 
@@ -147,9 +151,22 @@ class RouteHookNeverFailsPrompt(unittest.TestCase):
             json.dump({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": command}]}]}}, f)
 
     def test_silent_when_eos_prompt_hook_already_routes(self):
+        home = Path(self.home_env["EOS_HOME"])
+        wanted = home / "versions" / "current" / "engine" / "tools" / "eos_host_hooks.py"
+        wanted.parent.mkdir(parents=True, exist_ok=True)
+        wanted.write_text("# Canonical hook target fixture\n", encoding="utf-8")
+        (home / "config.json").write_text('{"active_version": "current"}', encoding="utf-8")
+        (home / "workspaces.json").write_text(json.dumps({"workspaces": [{"path": self.ws}]}), encoding="utf-8")
+        command = shlex.join([os.path.abspath(sys.executable).replace("\\", "/"), "-B", wanted.as_posix(), "prompt", "claude"])
+        self.register_eos_hook(command)
+        result = self.run_hook(b"hello", env={"EOS_NEXUS_WORKSPACE": ""})
+        self.assertEqual((result.returncode, result.stdout.strip(), result.stderr.strip()), (0, b"", b""))
+        (home / "config.json").write_text('{"active_version": "other"}', encoding="utf-8")
+        self.assert_prompt_not_failed(self.run_hook(b"hello", env={"EOS_NEXUS_WORKSPACE": ""}))
+
+    def test_routes_when_registered_eos_hook_target_is_missing(self):
         self.register_eos_hook("C:/x/python.exe -B C:/x/engine/tools/eos_host_hooks.py prompt claude")
-        r = self.run_hook(b"hello")
-        self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.strip()), (0, b"", b""))
+        self.assert_prompt_not_failed(self.run_hook(b"hello"))
 
     def test_routes_when_only_unrelated_hooks_are_registered(self):
         self.register_eos_hook("C:/x/python.exe -B C:/x/engine/tools/nexus_event.py claude")

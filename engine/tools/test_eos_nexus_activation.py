@@ -45,6 +45,13 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(context["skills"][0]["name"], "fable-5-1")
             self.assertIn(eos_discipline.render(expected), eos_activate.render(context))
 
+    def test_an_empty_route_does_not_backfill_unrelated_skills(self):
+        with patch.object(eos_activate, "route", return_value={"skills": {"primary": []}}), \
+                patch.object(eos_activate, "skills_for") as fallback:
+            context = eos_activate.build("read the file", "", "opencode", 2)
+        fallback.assert_not_called()
+        self.assertEqual(context["skills"], [])
+
     def test_router_emits_revision_without_copying_policy_into_json(self):
         router = Path(eos_activate.ep.ENGINE_ROOT) / "router" / "route_task.py"
         with tempfile.TemporaryDirectory() as workspace:
@@ -81,6 +88,17 @@ class ActivationTests(unittest.TestCase):
             self.assertNotIn("active-A", raw)
             self.assertEqual([json.loads(line)["kind"] for line in raw.splitlines()],
                              ["tool.started", "tool.failed", "tool.completed", "skill.loaded"])
+
+    def test_native_agent_stop_does_not_confirm_success(self):
+        with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as home:
+            payload = {"cwd": workspace, "session_id": "s", "agent_id": "child-A", "agent_type": "reviewer"}
+            with patch.dict(os.environ, {"EOS_NEXUS_WORKSPACE": workspace}), patch.object(nexus_event.ep, "EOS_HOME", home):
+                for event in ("SubagentStart", "SubagentStop"):
+                    nexus_event.observe_hook("codex", {**payload, "hook_event_name": event})
+            journal = next(Path(home).rglob("*.jsonl"))
+            events = [json.loads(line) for line in journal.read_text(encoding="ascii").splitlines()]
+            self.assertEqual([event["kind"] for event in events], ["agent.started", "agent.stopped"])
+            self.assertEqual(events[0]["correlation"], events[1]["correlation"])
 
     def run_hook(self, function, payload, root, home):
         source = io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))
@@ -136,6 +154,26 @@ class ActivationTests(unittest.TestCase):
                 payload["cwd"] = root
                 output, _ = self.run_hook(eos_host_hooks.prompt, payload, root, home)
             self.assertIn("<eos-route>", json.loads(output)["hookSpecificOutput"]["additionalContext"])
+
+    def test_resume_uses_the_open_objective_for_the_current_project(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            child = Path(root) / "reader"
+            child.mkdir()
+            (child / "Cargo.toml").write_text("[package]\n", encoding="ascii")
+            script = Path(eos_activate.ep.ENGINE_ROOT) / "tools" / "work_state.py"
+            result = subprocess.run([sys.executable, "-B", str(script), "objective", "open",
+                                     "--project", "auto-reader", "--session", "previous", "--task",
+                                     "1. Read inventory\n2. Verify outcome"],
+                                    cwd=root, env={**os.environ, "EOS_HOME": home, "EOS_WORKSPACE": root},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = {"cwd": str(child), "session_id": "next", "hook_event_name": "UserPromptSubmit",
+                       "prompt": "devam et"}
+            output, _ = self.run_hook(eos_host_hooks.prompt, payload, root, home)
+            context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("project: auto-reader", context)
+            self.assertIn("OPEN OBJECTIVE", context)
+            self.assertIn("Read inventory", context)
 
     def test_prompt_routing_is_silent_outside_a_workspace(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other, \

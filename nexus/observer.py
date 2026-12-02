@@ -49,7 +49,7 @@ EVENT_STATES = {
     "session.started": "ACTIVE", "session.heartbeat": "ACTIVE",
     "session.resumed": "ACTIVE", "session.idle": "IDLE", "session.ended": "COMPLETED",
     "agent.selected": "SELECTED", "agent.started": "ACTIVE", "agent.completed": "COMPLETED",
-    "agent.failed": "FAILED", "agent.denied": "DENIED",
+    "agent.failed": "FAILED", "agent.denied": "DENIED", "agent.stopped": "STOPPED",
     "skill.discovered": "DISCOVERED", "skill.selected": "SELECTED",
     "skill.loaded": "LOADED", "skill.used": "IN_USE", "skill.completed": "COMPLETED",
     "skill.rejected": "REJECTED", "skill.unavailable": "UNAVAILABLE", "skill.failed": "FAILED",
@@ -777,7 +777,7 @@ def update_stats(stats: dict, event: dict) -> None:
         if previous is not None and stamp < (previous.get("ts") or ""):
             return
         state = {"agent.selected": "SELECTED", "agent.started": "STARTED", "agent.completed": "COMPLETED",
-                 "agent.failed": "FAILED", "agent.denied": "DENIED"}.get(kind, status)
+                 "agent.failed": "FAILED", "agent.denied": "DENIED", "agent.stopped": "STOPPED"}.get(kind, status)
         row = {"id": name, "state": state, "ts": stamp, "evidence": event["evidence"]}
         if event.get("parent"):
             row["parent"] = event["parent"]

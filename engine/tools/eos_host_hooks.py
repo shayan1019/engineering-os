@@ -91,12 +91,12 @@ def context(host):
                          mechanism="native-session-context")
 
 
-def route(task, root):
+def route(task, root, cwd=None):
     """Run the engine router in this process, so the prompt never reaches a command line."""
     router = Path(ep.ENGINE_ROOT) / "router" / "route_task.py"
     output = io.StringIO()
     argv, path = sys.argv, list(sys.path)
-    sys.argv = [str(router), "--task", task, "--root", str(root), "--cwd", str(root)]
+    sys.argv = [str(router), "--task", task, "--root", str(root), "--cwd", str(cwd or root)]
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
             try:
@@ -139,7 +139,7 @@ def prompt(host):
         host_guard.remember_task(str(event.get("session_id") or ""), task)
     except OSError:
         pass  # without it the guard asks instead of opening a record itself
-    routed = route(task.strip()[:8000], root)
+    routed = route(task.strip()[:8000], root, event.get("cwd"))
     if routed is None:
         return
     project = nexus_event.identifier((routed.get("resolved") or {}).get("project_id"))
@@ -168,6 +168,15 @@ def prompt(host):
         lines.append("skills selected (load only what the task needs): " + ", ".join(names))
     if specialists:
         lines.append("specialists selected (delegate when the benefit warrants it): " + ", ".join(specialists))
+    if project and task.strip().casefold().rstrip(".!?") in {"continue", "resume", "devam", "devam et"}:
+        try:
+            import work_state
+            objective = work_state.open_objective(str(root), project)
+        except (OSError, ValueError, SystemExit):
+            objective = None
+        if objective:
+            lines.extend(_line(line, 240) for line in work_state.objective_lines(objective)[:12])
+            lines.append("next: " + _line(work_state.derived_next(objective), 240))
     lines.append("</eos-route>")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                             "additionalContext": "\n".join(lines)}}), flush=True)

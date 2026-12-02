@@ -183,7 +183,7 @@ def observe_hook(host, payload):
         correlation = opaque(payload.get("agent_id"))
         agent = identifier(payload.get("agent_type"))
         if correlation and agent:
-            kind = "agent.started" if event == "SubagentStart" else "agent.completed"
+            kind = "agent.started" if event == "SubagentStart" else "agent.stopped"
             emit(workspace, session, host, kind, agent=agent, correlation=correlation)
 
 
@@ -203,14 +203,48 @@ def observe_gate(host, session, artifact):
         if not isinstance(head, dict) or head.get("host") != host:
             return 2
         before = quality_gate.sha256_file(artifact)
-        verified = quality_gate.verify_artifact(artifact)["ok"] and quality_gate.sha256_file(artifact) == before
+        result = quality_gate.verify_artifact(artifact)
+        verified = result["ok"] and quality_gate.sha256_file(artifact) == before
     except (OSError, ValueError):
         verified = False
     if not verified:
         emit(workspace, session, host, "evidence.recorded", mechanism="quality-gate-verification-failed")
         return 1
+    bound = quality_gate.bound_session(result["artifact"])
+    if bound and (host, session) in gate_streams(bound):
+        emit(workspace, session, host, "gate.verified", verdict="PASS", artifact_sha256=before)
+        return 0
     emit(workspace, session, host, "evidence.recorded", mechanism="quality-gate-unbound", artifact_sha256=before)
     return 0
+
+
+def gate_streams(bound):
+    hashed = opaque(bound)
+    if not hashed:
+        return []
+    streams = [(host, f"{host}-{hashed}") for host in ("claude", "codex")]
+    if re.fullmatch(r"[a-zA-Z0-9_-]{1,95}", bound):
+        streams.append(("opencode", bound))
+    return streams
+
+
+def record_verified_gate(workspace, bound, digest):
+    directory = Path(ep.EOS_HOME) / "evidence" / "nexus" / workspace_digest(workspace)
+    candidates = []
+    for host, session in gate_streams(bound):
+        stream = directory / (session + ".jsonl")
+        try:
+            if stream.is_symlink() or not stream.is_file():
+                continue
+            with stream.open("rb") as source:
+                head = json.loads(source.readline(16384))
+            if isinstance(head, dict) and head.get("host") == host:
+                candidates.append((host, session))
+        except (OSError, ValueError):
+            continue
+    if len(candidates) == 1:
+        host, session = candidates[0]
+        emit(workspace, session, host, "gate.verified", verdict="PASS", artifact_sha256=digest)
 
 
 def main():

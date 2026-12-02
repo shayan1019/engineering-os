@@ -530,7 +530,12 @@ namespace Eos.Nexus
 
         internal void Show(CardData next)
         {
+            bool paintChanged = data.Title != next.Title || data.Scope != next.Scope || data.Accent != next.Accent
+                || data.Lines.Count != next.Lines.Count || data.Lines.Where((row, i) =>
+                    row.Tag != next.Lines[i].Tag || row.Label != next.Lines[i].Label
+                    || row.Value != next.Lines[i].Value || row.Tone != next.Lines[i].Tone).Any();
             data = next;
+            if (!paintChanged) return;
             AccessibleName = next.Title + ". " + String.Join(". ", next.Lines.Select(x => x.Label + " " + x.Value));
             Invalidate();
         }
@@ -582,7 +587,7 @@ namespace Eos.Nexus
             y += Palette.Small.Height + UiScale.Px(2);
             int line = Palette.Small.Height + UiScale.Px(2);
             int tag = TextRenderer.MeasureText(g, "CAT", Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width + UiScale.Px(4);
-            int room = Width - pad * 2 - tag;
+            int room = Math.Max(0, Width - pad * 2 - tag);
             if (TextRenderer.MeasureText(g, data.Title, Palette.Label, Size.Empty, TextFormatFlags.NoPadding).Width > Width - pad * 2) clipped++;
             foreach (var row in data.Lines)
             {
@@ -591,7 +596,7 @@ namespace Eos.Nexus
                 int labelNeed = TextRenderer.MeasureText(g, row.Label, Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
                 int valueNeed = TextRenderer.MeasureText(g, row.Value, Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
                 int gap = UiScale.Px(6);
-                int valueWidth = Math.Min(valueNeed, room * 11 / 20);
+                int valueWidth = Math.Min(valueNeed, Math.Max(0, room - gap - Math.Min(labelNeed, room * 9 / 20)));
                 int labelWidth = Math.Min(labelNeed, Math.Max(0, room - valueWidth - gap));
                 if (labelNeed > labelWidth || valueNeed > valueWidth) { clipped++; names.Append(row.Label).Append(';'); }
                 TextRenderer.DrawText(g, row.Label, Palette.Small, new Rectangle(pad + tag, y, labelWidth, line), Palette.Muted, flags);

@@ -40,11 +40,15 @@ def registry_dir(root: str) -> str:
     shipped a 7-name index against a 210-skill catalog), which silently emptied
     skills.primary.
     """
-    for candidate in (os.path.join(root, ".agents", "registry"),
-                      os.path.join(_ENGINE_ROOT, "registry")):
-        if os.path.isdir(candidate):
-            return candidate
-    return os.path.join(_ENGINE_ROOT, "registry")
+    candidate = os.path.join(root, ".agents", "registry")
+    return candidate if os.path.isdir(candidate) else os.path.join(_ENGINE_ROOT, "registry")
+
+
+def registry_file(root: str, filename: str) -> str:
+    candidate = os.path.join(registry_dir(root), filename)
+    if os.path.isfile(candidate):
+        return candidate
+    return os.path.join(_ENGINE_ROOT, "registry", filename)
 
 KG_ON = [
     "ontoloji", "ontology", "knowledge graph", "graphrag", "graph rag",
@@ -90,7 +94,7 @@ def norm(p):
 
 
 def resolve_project(task, cwd, root):
-    profiles = load_json(os.path.join(registry_dir(root), "PROJECT_PROFILES.json"))["profiles"]
+    profiles = load_json(registry_file(root, "PROJECT_PROFILES.json"))["profiles"]
     task_l = task.lower()
     for prof in profiles:
         for alias in prof.get("aliases", []):
@@ -286,7 +290,7 @@ def fable_5_1_signal(task, kg, risk):
 
 
 def load_routing_map(root):
-    p = os.path.join(registry_dir(root), "ROUTING_MAP.json")
+    p = registry_file(root, "ROUTING_MAP.json")
     if not os.path.exists(p):
         return None
     try:
@@ -303,7 +307,7 @@ def catalog_skills(root):
     to curate, so it falls back to the index it just built: routing only needs the
     names to be present, and a missing catalog must not silently disable routing.
     """
-    cat = os.path.join(registry_dir(root), "SKILL_CATALOG.json")
+    cat = registry_file(root, "SKILL_CATALOG.json")
     if os.path.exists(cat):
         data = load_json(cat)
         return data.get("entries", []) if isinstance(data, dict) else []
@@ -592,6 +596,8 @@ def main():
                     cwd = args[i + 1]
                 elif a == "--root":
                     root = args[i + 1]
+    if task is None and "--task-stdin" in args:
+        task = sys.stdin.buffer.read(2_000_001).decode("utf-8", "replace")
     if not task:
         print(json.dumps({"error": "task required"}, ensure_ascii=False))
         sys.exit(2)
@@ -635,13 +641,13 @@ def main():
     # A project preference is a bias, not relevance: it enters the route only when the skill
     # ranker also finds the skill competent for THIS task. Otherwise "read the panel file"
     # in a trading project loaded backtest, mt5-trading and mql-developer for no reason.
-    ranked_all = _eos_skill_ranking(task, prof["id"] if prof else None, 8)
     # The ranker also adds a flat bonus for "project preferred skill"; that bonus is the bias
     # itself, so only a task-specific reason counts as relevance.
     intent = t_l
     for label in [*(prof or {}).get("aliases", []), (prof or {}).get("id", ""), (prof or {}).get("display", "")]:
         if label and len(label) >= 3:
-            intent = intent.replace(str(label).lower(), " ")  # the project's own name is not the task
+            intent = re.sub(rf"(?<!\w){re.escape(str(label).lower())}(?!\w)", " ", intent)
+    ranked_all = _eos_skill_ranking(intent, prof["id"] if prof else None, 8)
     task_words = set(re.findall(r"[^\W\d_]{3,}|\w*\d\w*", intent))
     generic = {"developer", "uzmani", "management", "skill", "data", "market", "and", "the", "tools"}
 
@@ -651,7 +657,7 @@ def main():
         return any(word.startswith(stem) for stem in stems for word in task_words)
 
     relevant = {row["name"] for row in ranked_all
-                if row.get("name") and any(not str(reason).startswith(("project preferred", "trust:"))
+                if row.get("name") and any(str(reason).startswith(("task domain:", "name match:"))
                                            for reason in row.get("reasons") or [])}
     for p in skills["preferred"]:
         if p in set(map_suppressed) or p in primary:

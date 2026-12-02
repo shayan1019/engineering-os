@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "generated_at": "2026-10-23T08:28:51+00:00",
+  "generated_at": "2026-12-02T19:31:37+00:00",
   "file_count": 47,
-  "total_bytes": 434211,
+  "total_bytes": 503871,
   "policy": {
     "published": [
       "engine source",
@@ -145,8 +145,8 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "1D286EDE6AB0CB828BF39E3A20B57D62CDD4F605C049BA79F78811BCA77B2464",
-      "bytes": 35574
+      "sha256": "98F24E8DF4F82873EEC0F08D9CC1C4CA0F6B026CD196A186322ADEBE5506ACF4",
+      "bytes": 35783
     },
     {
       "source": ".agents/router/route_tests.py",
@@ -211,14 +211,14 @@
     {
       "source": ".agents/tools/claude_route_hook.py",
       "path": "engine/tools/claude_route_hook.py",
-      "sha256": "03AAC5FFE674073D308CE2F77F32B96953BA44DEA71027811284EDC300835BA1",
-      "bytes": 8588
+      "sha256": "C1F6BF6FF8E2A3CF8352D2F120D815649795519ACB12066A61494EEEC2DA17F2",
+      "bytes": 10059
     },
     {
       "source": ".agents/tools/eos_activate.py",
       "path": "engine/tools/eos_activate.py",
-      "sha256": "836A3F2C8ECE3C49C6167766383AEF11F80F4C30AA8013BDFA710716C6C55B60",
-      "bytes": 18615
+      "sha256": "7AADFC94B0A4C839349192510E267B4DCE097F26609D1B71544B3AC137FE1AFA",
+      "bytes": 18795
     },
     {
       "source": ".agents/tools/graph_freshness.py",
@@ -271,8 +271,8 @@
     {
       "source": ".agents/tools/quality_gate.py",
       "path": "engine/tools/quality_gate.py",
-      "sha256": "91C0588636A55850916EEDDD4FB02C3DDCB80C65F02E6C798091A12BD8CF65BB",
-      "bytes": 27071
+      "sha256": "65F162E8DC719A23B00B59B721ABA6267C5021E43B8D22620B83B00523BF901A",
+      "bytes": 27501
     },
     {
       "source": ".agents/tools/release_gate.py",
