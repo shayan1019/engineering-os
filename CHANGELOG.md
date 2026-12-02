@@ -3,7 +3,11 @@
 All notable public changes are recorded here. EOS uses pre-1.0 alpha versions
 while the CLI, registry format, and package layout are still stabilizing.
 
-## 1.0.10-rc.3 - unreleased candidate
+## 1.0.10-rc.4 - unreleased candidate
+
+- Use the workspace as the project-discovery starting point when the caller does not supply `--cwd`.
+
+## 1.0.10-rc.3 - historical candidate
 
 - Accept Unicode hook input and keep prompt text out of subprocess arguments.
 - Keep routing relevance separate from workspace preferences and restore explicit invention routing.

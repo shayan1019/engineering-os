@@ -7,7 +7,7 @@ older alpha builds are not maintained.
 
 | Version | Supported |
 | --- | --- |
-| 1.0.10-rc.3 | unreleased candidate, not supported until published |
+| 1.0.10-rc.4 | unreleased candidate, not supported until published |
 | 1.0.8 | yes (latest published release) |
 | earlier than 1.0.8 | no |
 

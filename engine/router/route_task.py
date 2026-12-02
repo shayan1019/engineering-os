@@ -601,7 +601,7 @@ def main():
     if not task:
         print(json.dumps({"error": "task required"}, ensure_ascii=False))
         sys.exit(2)
-    prof, src = resolve_project(task, cwd, root)
+    prof, src = resolve_project(task, cwd or root, root)
     kg, kg_reason = kg_required(task)
     risk, risk_kw = risk_level(task)
 
