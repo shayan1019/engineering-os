@@ -38,7 +38,7 @@ namespace Eos.Nexus
             if (options.AtStartup && !settings.StartWithWindows) return 0;
             var user = WindowsIdentity.GetCurrent().User;
             string name = "EOS.NEXUS." + Identity.Hash(user.Value).Substring(0, 24)
-                + "." + Process.GetCurrentProcess().SessionId;
+                + "." + Process.GetCurrentProcess().SessionId + (options.Instance == null ? "" : "." + options.Instance);
 
             using (var mutex = new Mutex(false, @"Local\" + name))
             {
@@ -50,6 +50,18 @@ namespace Eos.Nexus
                 {
                     if (options.Automatic && !settings.ClaimActivation(options)) return 0;
                     SetProcessDPIAware();
+                    UiScale.Configure(options.DpiScale);
+                    if (options.SmokeSeconds > 0)
+                    {
+                        // A smoke run must fail with its cause, never hang behind an exception dialog.
+                        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                        Application.ThreadException += (sender, failure) =>
+                        {
+                            try { File.WriteAllText((options.PerfOutput ?? Path.Combine(options.Home, "nexus-smoke")) + ".exception.txt", failure.Exception.ToString()); }
+                            catch (IOException) { }
+                            Environment.Exit(4);
+                        };
+                    }
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     using (var channel = new InstanceChannel(name, user))
@@ -94,8 +106,10 @@ namespace Eos.Nexus
     internal sealed class LaunchOptions
     {
         internal string Home, Engine, Python, Observer, Workspace, Session, Host;
-        internal string PerfOutput, Screenshot;
+        internal string PerfOutput, Screenshot, ScreenshotBottom, Instance, Show;
         internal int SmokeSeconds;
+        internal float DpiScale;
+        internal System.Drawing.Size WindowSize;
         internal bool Automatic, AtStartup, Demo;
 
         internal static LaunchOptions Parse(string[] arguments)
@@ -107,7 +121,10 @@ namespace Eos.Nexus
                 { "--python", x => options.Python = x }, { "--observer", x => options.Observer = x },
                 { "--workspace", x => options.Workspace = x }, { "--session", x => options.Session = x },
                 { "--host", x => options.Host = x }, { "--perf-output", x => options.PerfOutput = x },
-                { "--screenshot", x => options.Screenshot = x },
+                { "--screenshot", x => options.Screenshot = x }, { "--screenshot-bottom", x => options.ScreenshotBottom = x },
+                { "--instance", x => options.Instance = x }, { "--show", x => options.Show = x },
+                { "--dpi-scale", x => options.DpiScale = float.Parse(x, System.Globalization.CultureInfo.InvariantCulture) },
+                { "--size", x => { var parts = x.Split('x'); options.WindowSize = new System.Drawing.Size(int.Parse(parts[0]), int.Parse(parts[1])); } },
                 { "--smoke-seconds", x => options.SmokeSeconds = int.Parse(x) }
             };
             try
@@ -138,11 +155,18 @@ namespace Eos.Nexus
                 options.Workspace = options.Workspace == null ? null : Path.GetFullPath(options.Workspace);
                 if (options.Automatic && String.IsNullOrWhiteSpace(options.Session)) throw new ArgumentException();
                 if (options.SmokeSeconds < 0 || options.SmokeSeconds > 300) throw new ArgumentException();
-                if ((options.Screenshot != null || options.PerfOutput != null) && options.SmokeSeconds == 0)
+                if ((options.Screenshot != null || options.ScreenshotBottom != null || options.PerfOutput != null
+                    || options.DpiScale != 0 || !options.WindowSize.IsEmpty || options.Show != null) && options.SmokeSeconds == 0)
                     throw new ArgumentException();
+                if (options.Instance != null && !System.Text.RegularExpressions.Regex.IsMatch(options.Instance, "^[A-Za-z0-9]{1,24}$"))
+                    throw new ArgumentException();
+                if (options.DpiScale != 0 && (float.IsNaN(options.DpiScale) || float.IsInfinity(options.DpiScale)
+                    || options.DpiScale < 0.75f || options.DpiScale > 3f)) throw new ArgumentException();
+                if (options.Instance != null && options.SmokeSeconds == 0) throw new ArgumentException();
                 return options;
             }
             catch (FormatException) { throw new ArgumentException(); }
+            catch (IndexOutOfRangeException) { throw new ArgumentException(); }
             catch (OverflowException) { throw new ArgumentException(); }
         }
 

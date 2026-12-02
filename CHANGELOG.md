@@ -3,11 +3,12 @@
 All notable public changes are recorded here. EOS uses pre-1.0 alpha versions
 while the CLI, registry format, and package layout are still stabilizing.
 
-## 1.0.10-rc.1 - unreleased candidate
+## 1.0.10-rc.2 - unreleased candidate
 
 Source candidate only. No release, tag or installer has been published for this version.
 
 ### Changed
+- NEXUS Mission Control: eight inventory cards with labelled scope, searchable Skill Intelligence with lifecycle filters, Project Brain / Work Ledger, Quality Gate / Evidence and Promotion / Recovery panels, and a measured runtime footer. Host-reported gate PASS counts only when its digest matches an on-disk PASS artifact.
 - Workspace `GATES.json` and `PROJECT_PROFILES.json` carry authority only after a human approves them
   (`eos trust approve`); gate artifacts are signed and bound to workspace, session, objective and a tree digest.
 - PreToolUse guard for Claude Code and Codex; the OpenCode permission hook only tightens the host decision.

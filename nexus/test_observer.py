@@ -28,7 +28,7 @@ class ObserverTest(unittest.TestCase):
             (p/'HOSTS.json').write_text(json.dumps({'hosts':[{'key':'secret-token'}]}))
             r=read_registry(Path(t)); self.assertNotIn('secret-token',json.dumps(r)); self.assertEqual(r['HOSTS']['counts']['hosts'],1)
 
-class ObserverStreamTest(unittest.TestCase):
+class StreamFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -62,6 +62,8 @@ class ObserverStreamTest(unittest.TestCase):
         with log.open('ab') as writer:
             writer.write(payload)
 
+
+class ObserverStreamTest(StreamFixture):
     def test_discipline_receipt_requires_native_mechanism_and_content_hash(self):
         content_hash = "a" * 64
         self.append(self.log, b"".join([
@@ -130,7 +132,7 @@ class ObserverStreamTest(unittest.TestCase):
             self.row('gate.verified', 'c-verified', verdict='PASS', artifact_sha256='a' * 64),
         ]))
         snap = self.observer.scan(self.now)
-        self.assertEqual([row['status'] for row in snap['events']], ['SELECTED', 'LOADED', 'OBSERVED', 'PASS'])
+        self.assertEqual([row['status'] for row in snap['events']], ['SELECTED', 'LOADED', 'OBSERVED', 'REPORTED_PASS'])
         self.assertEqual(snap['events'][-1]['artifact_sha256'], 'a' * 64)
 
     def test_future_receipt_cannot_establish_live(self):
@@ -321,6 +323,267 @@ class ObserverStreamTest(unittest.TestCase):
                                 outgoing, 0.25)
         self.assertEqual(outcome, 2)
         self.assertEqual(outgoing.getvalue(), b'')
+
+
+class MissionControlContractTest(StreamFixture):
+    """Snapshot fields that feed the inventory cards, Skill Intelligence and the ledger panels."""
+
+    def stats(self, snap, index=0):
+        return snap['sessions'][index]['stats']
+
+    def test_router_selection_is_never_loaded_without_host_evidence(self):
+        self.append(self.log, b''.join([
+            self.row('session.started'),
+            self.row('skill.selected', skill='code-quality', reason='routing-map', task='review-task'),
+            self.row('skill.selected', skill='other-skill'),
+            self.row('skill.loaded', skill='other-skill', mechanism='native-skill-tool'),
+            self.row('skill.rejected', skill='bad-skill', reason='not-installed'),
+            self.row('skill.failed', skill='broken-skill', reason='this is prose, not a token'),
+        ]))
+        stats = self.stats(self.observer.scan(self.now))
+        by_id = {row['id']: row for row in stats['skills']}
+        self.assertEqual(by_id['code-quality']['state'], 'SELECTED')
+        self.assertNotIn('loaded', by_id['code-quality'])
+        self.assertEqual(by_id['code-quality']['selected']['reason'], 'routing-map')
+        self.assertEqual(by_id['code-quality']['selected']['task'], 'review-task')
+        self.assertEqual(by_id['other-skill']['state'], 'LOADED')
+        self.assertEqual(by_id['other-skill']['loaded']['mechanism'], 'native-skill-tool')
+        self.assertEqual(by_id['bad-skill']['failure'], 'not-installed')
+        self.assertEqual(by_id['broken-skill']['failure'], 'not-reported')
+        self.assertEqual(stats['skillCounts'], {'SELECTED': 1, 'LOADED': 1, 'REJECTED': 1, 'FAILED': 1})
+        self.assertEqual(stats['skillTally'], {'selected': 2, 'loaded': 1, 'used': 0, 'completed': 0})
+        self.assertEqual(stats['skillTotal'], 4)
+        self.assertEqual([row['id'] for row in stats['skills']][:2], ['code-quality', 'other-skill'])
+        self.assertNotIn('prose', json.dumps(stats))
+
+    def test_agent_lifecycle_states_stay_distinct(self):
+        self.append(self.log, b''.join([
+            self.row('agent.selected', agent='reviewer'),
+            self.row('agent.started', agent='tester'),
+            self.row('agent.started', agent='builder'),
+            self.row('tool.started', tool='read', agent='builder'),
+            self.row('agent.started', agent='done-agent'),
+            self.row('agent.completed', agent='done-agent'),
+            self.row('agent.failed', agent='bad-agent', reason='tool-error'),
+        ]))
+        stats = self.stats(self.observer.scan(self.now))
+        self.assertEqual(stats['agentCounts'], {'SELECTED': 1, 'STARTED': 1, 'RUNNING': 1, 'COMPLETED': 1, 'FAILED': 1})
+        self.assertEqual({row['id']: row.get('failure') for row in stats['agents']}['bad-agent'], 'tool-error')
+
+    def test_tool_mcp_gate_and_security_counters(self):
+        self.append(self.log, b''.join([
+            self.row('tool.started', tool='read'), self.row('tool.completed', tool='read'),
+            self.row('tool.failed', tool='write'), self.row('tool.denied', tool='shell'),
+            self.row('mcp.reported', server='graph', tool='query', connection_status='connected'),
+            self.row('mcp.reported', server='docs', connection_status='failed'),
+            self.row('gate.started', correlation='g1'), self.row('gate.started', correlation='g2'),
+            self.row('gate.verified', verdict='PASS', artifact_sha256='b' * 64, correlation='g1'),
+            self.row('gate.verified', verdict='PASS', correlation='g3'),
+            self.row('security.allowed'), self.row('security.asked'), self.row('security.denied'),
+            self.row('security.denied'),
+        ]))
+        stats = self.stats(self.observer.scan(self.now))
+        self.assertEqual(stats['tools'], {'completed': 1, 'failed': 1, 'denied': 1, 'names': 4})
+        self.assertEqual(stats['servers'], {'connected': 1, 'failed': 1})
+        self.assertEqual(stats['serverCount'], 2)
+        self.assertEqual(stats['gates'], {'RUNNING': 1, 'UNVERIFIED': 2})
+        self.assertEqual(stats['security'], {'ALLOW': 1, 'ASK': 1, 'DENY': 2})
+
+    def test_stream_counts_live_historical_rejected_and_pending(self):
+        old = b''.join(self.row('tool.completed', f'old-{n}', tool='read') for n in range(3))
+        self.append(self.log, old)
+        first = self.observer.scan(self.now)['stream']
+        self.assertEqual((first['processed'], first['historical'], first['live']), (3, 3, 0))
+        self.append(self.log, self.row('tool.completed', 'new', tool='read') + b'{bad}\n' + self.row('bogus.kind'))
+        second = self.observer.scan(self.now)['stream']
+        self.assertEqual((second['processed'], second['historical'], second['live']), (4, 3, 1))
+        self.assertEqual(second['rejected'], {'malformed_event': 1, 'unsupported_host_event': 1})
+        self.assertEqual(second['pendingFiles'], 0)
+
+    def test_stats_are_session_scoped_and_bounded(self):
+        other = self.host_log(self.project, 'session-b')
+        self.append(self.log, self.row('skill.selected', skill='only-a'))
+        self.append(other, self.row('skill.loaded', skill='only-b'))
+        snap = self.observer.scan(self.now)
+        names = {tuple(row['id'] for row in session['stats']['skills']) for session in snap['sessions']}
+        self.assertEqual(names, {('only-a',), ('only-b',)})
+        self.append(self.log, b''.join(self.row('skill.discovered', skill=f'skill-{n}') for n in range(200)))
+        snap = self.observer.scan(self.now)
+        for session in snap['sessions']:
+            self.assertLessEqual(len(session['stats']['skills']), 64)
+            self.assertLessEqual(sum(session['stats']['skillCounts'].values()), 128)
+
+    def test_registry_catalog_roster_and_engine_identity(self):
+        registry = self.engine / 'registry'
+        registry.mkdir()
+        entries = [{'name': f'skill-{n:03d}', 'source': 'engine', 'scope': 'global', 'sha256': 'A' * 64}
+                   for n in range(300)]
+        (registry / 'SKILL_INDEX.json').write_text(json.dumps({'entries': entries}), encoding='utf8')
+        (registry / 'AGENT_REGISTRY.json').write_text(json.dumps({'roles': [{'id': 'explorer'}]}), encoding='utf8')
+        agents = self.engine / 'agents'
+        agents.mkdir()
+        (agents / 'chief-architect.md').write_text('x', encoding='utf8')
+        snap = self.observer.scan(self.now)
+        index = snap['registries']['SKILL_INDEX']
+        self.assertEqual(len(index['items']), 300)
+        self.assertEqual(index['catalog'][0], ['skill-000', 'engine', 'global', 'a' * 12])
+        self.assertEqual(snap['registries']['AGENT_REGISTRY']['items'], ['chief-architect', 'explorer'])
+        self.assertEqual(snap['engine']['layout'], 'source')
+
+    def test_work_ledger_is_structural_and_privacy_safe(self):
+        agents = self.project / '.agents'
+        work = agents / 'evidence' / 'work' / 'proj'
+        work.mkdir(parents=True)
+        (work / 'objective.json').write_text(json.dumps({
+            'kind': 'objective', 'status': 'open', 'task': 'SECRET-PRIVATE-PROMPT',
+            'items': [{'text': 'private item', 'done': True}, {'text': 'private two', 'done': False}]}), encoding='utf8')
+        (work / 'state.json').write_text(json.dumps({'status': 'blocked', 'task': 'SECRET-PRIVATE-PROMPT'}), encoding='utf8')
+        gates = agents / 'evidence' / 'gates' / 'proj'
+        gates.mkdir(parents=True)
+        for index, verdict in enumerate(('PASS', 'FAIL')):
+            (gates / f'gate-suite-{index}.json').write_text(json.dumps({
+                'kind': 'quality_gate', 'verdict': verdict, 'suite': 'unit',
+                'created_at': f'2026-11-28T04:0{index}:00Z'}), encoding='utf8')
+        promotions = agents / 'evidence' / 'promotions' / 'proj'
+        promotions.mkdir(parents=True)
+        (promotions / 'promo-x.json').write_text(json.dumps({'kind': 'promotion', 'label': 'rc1'}), encoding='utf8')
+        decisions = agents / 'evidence' / 'decisions' / 'proj'
+        decisions.mkdir(parents=True)
+        (decisions / 'edr-abc12345.json').write_text(json.dumps({'state': 'approved'}), encoding='utf8')
+        (agents / 'backups' / 'baseline_2026-11-01').mkdir(parents=True)
+        (agents / 'registry').mkdir(parents=True)
+        (agents / 'registry' / 'PROJECT_PROFILES.json').write_text(
+            json.dumps({'profiles': [{'id': 'self', 'path': '.', 'risk': 'strict'}]}), encoding='utf8')
+        snap = self.observer.scan(self.now)
+        ledger = snap['projects'][0]['ledger']
+        self.assertEqual((ledger['hub'], ledger['strict']), ('NO', 'STRICT'))
+        self.assertEqual(ledger['objectives']['open'], 1)
+        self.assertEqual(ledger['objectives']['inProgress'], 1)
+        self.assertEqual(ledger['objectives']['blocked'], 1)
+        self.assertEqual(ledger['objectives']['current'], {'items': 2, 'done': 1, 'workState': 'blocked'})
+        self.assertEqual(ledger['gates']['verdicts'], {'PASS': 1, 'FAIL': 1})
+        self.assertTrue(ledger['gates']['recordedOnly'])
+        self.assertEqual(ledger['promotions']['total'], 1)
+        self.assertEqual(ledger['review'], {'states': {'approved': 1}, 'total': 1})
+        self.assertEqual(ledger['recovery']['baselines'], 1)
+        self.assertEqual(ledger['recovery']['latest'], 'baseline_2026-11-01')
+        rendered = json.dumps(snap)
+        self.assertNotIn('SECRET-PRIVATE-PROMPT', rendered)
+        self.assertNotIn('private item', rendered)
+
+    def test_gate_pass_counts_only_with_matching_on_disk_artifact(self):
+        import hashlib
+        gates = self.project / '.agents' / 'evidence' / 'gates' / 'proj'
+        gates.mkdir(parents=True)
+        artifact = gates / 'gate-unit-1.json'
+        artifact.write_text(json.dumps({'kind': 'quality_gate', 'verdict': 'PASS'}), encoding='utf8')
+        digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        self.append(self.log, b''.join([
+            self.row('gate.verified', verdict='PASS', artifact_sha256=digest, correlation='real'),
+            self.row('gate.verified', verdict='PASS', artifact_sha256='d' * 64, correlation='forged'),
+        ]))
+        snap = self.observer.scan(self.now)
+        self.assertEqual(snap['sessions'][0]['stats']['gates'], {'PASS': 1, 'UNVERIFIED': 1})
+        self.assertEqual(sorted(row['status'] for row in snap['events']), ['PASS', 'REPORTED_PASS'])
+
+    def test_gate_start_after_fail_or_with_older_timestamp_cannot_replace_result(self):
+        later = (self.now + timedelta(seconds=1)).isoformat()
+        older = (self.now - timedelta(seconds=5)).isoformat()
+        self.append(self.log, self.row('gate.verified', verdict='FAIL', correlation='g') +
+                    self.row('gate.started', correlation='g', ts=later) +
+                    self.row('gate.verified', verdict='BLOCKED', correlation='h') +
+                    self.row('gate.started', correlation='h', ts=older))
+        gates = self.observer.scan(self.now + timedelta(seconds=2))['sessions'][0]['stats']['gates']
+        self.assertEqual(gates, {'FAIL': 1, 'BLOCKED': 1})
+
+    def test_unverified_pass_keeps_its_timestamp_against_older_start(self):
+        older = (self.now - timedelta(seconds=5)).isoformat()
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256='a' * 64, correlation='p') +
+                    self.row('gate.started', correlation='p', ts=older))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'UNVERIFIED': 1})
+
+    def gate_artifact(self, name, verdict, kind='quality_gate', folder='proj'):
+        directory = self.project / '.agents' / 'evidence' / 'gates' / folder
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        path.write_text(json.dumps({'kind': kind, 'verdict': verdict, 'suite': 'unit', 'name': name}), encoding='utf8')
+        import hashlib
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_on_disk_fail_artifact_does_not_verify_a_reported_pass(self):
+        failed = self.gate_artifact('gate-unit-1.json', 'FAIL')
+        blocked = self.gate_artifact('gate-unit-2.json', 'BLOCKED')
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=failed, correlation='a') +
+                    self.row('gate.verified', verdict='PASS', artifact_sha256=blocked, correlation='b'))
+        snap = self.observer.scan(self.now)
+        self.assertEqual(snap['sessions'][0]['stats']['gates'], {'UNVERIFIED': 2})
+        self.assertEqual({row['status'] for row in snap['events']}, {'REPORTED_PASS'})
+
+    def test_real_producer_uppercase_digest_matches_case_insensitively(self):
+        """The producer (nexus_event.observe_gate) reports quality_gate.sha256_file: uppercase SHA-256 of the raw bytes."""
+        tools = Path(__file__).resolve().parents[1] / 'engine' / 'tools'
+        if not (tools / 'quality_gate.py').is_file():
+            self.skipTest('engine tools are not present')
+        sys.path.insert(0, str(tools))
+        try:
+            import quality_gate
+            digest = quality_gate.sha256_file(str(self.project / '.agents' / 'evidence' / 'gates' / 'proj' / 'gate-unit-1.json')
+                                              if self.gate_artifact('gate-unit-1.json', 'PASS') else '')
+        finally:
+            sys.path.remove(str(tools))
+        self.assertEqual(digest, digest.upper())
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=digest, correlation='real'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'PASS': 1})
+
+    def test_artifact_beyond_the_per_folder_window_is_unverified(self):
+        from observer import MAX_LEDGER_FILES
+        oldest = self.gate_artifact('gate-old-0.json', 'PASS')
+        old = self.project / '.agents' / 'evidence' / 'gates' / 'proj' / 'gate-old-0.json'
+        os.utime(old, (1_000_000_000, 1_000_000_000))
+        for n in range(MAX_LEDGER_FILES):
+            self.gate_artifact(f'gate-new-{n}.json', 'PASS' if n % 2 else 'FAIL')
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=oldest, correlation='old'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'UNVERIFIED': 1})
+
+    def test_gate_from_another_workspace_or_home_does_not_verify(self):
+        digest = self.gate_artifact('gate-unit-1.json', 'PASS', folder='proj')
+        elsewhere = self.home / 'evidence' / 'gates' / 'proj'
+        elsewhere.mkdir(parents=True)
+        (elsewhere / 'gate-x.json').write_text(json.dumps({'kind': 'quality_gate', 'verdict': 'PASS', 'n': 1}), encoding='utf8')
+        import hashlib
+        home_digest = hashlib.sha256((elsewhere / 'gate-x.json').read_bytes()).hexdigest()
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=home_digest, correlation='h') +
+                    self.row('gate.verified', verdict='PASS', artifact_sha256=digest, correlation='w'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'PASS': 1, 'UNVERIFIED': 1})
+
+    def test_started_agent_is_not_running_from_context_events(self):
+        self.append(self.log, self.row('agent.started', agent='a') + self.row('skill.selected', skill='s', agent='a')
+                    + self.row('context.resolved', agent='a'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['agentCounts'], {'STARTED': 1})
+
+    def test_path_like_model_identifiers_are_rejected(self):
+        self.append(self.log, self.row('model.reported', model='Users/name/x') + self.row('model.reported', model='vendor/model-1'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['model'], 'vendor/model-1')
+        self.assertNotIn('Users/name', json.dumps(self.observer.scan(self.now)))
+
+    def test_snapshot_is_capped_below_the_ui_limit(self):
+        from observer import MAX_SNAPSHOT, fit_snapshot
+        events = [{'id': f'{n}', 'pad': 'x' * 400} for n in range(1000)]
+        sessions = [{'id': 's', 'lastSeen': '2026-01-01T00:00:00Z', 'stats': {'pad': 'y' * 2_000_000}}]
+        result = fit_snapshot({'events': events, 'sessions': sessions, 'issues': [], 'issueCounts': {}})
+        self.assertLessEqual(len(json.dumps(result)), MAX_SNAPSHOT)
+        self.assertIn('snapshot_truncated', result['issues'])
+        self.assertEqual(len(result['events']), 1000)  # oversized stats were the cause, so events are kept
+        self.assertNotIn('stats', result['sessions'][0])
+        small = {'events': [], 'sessions': [], 'issues': [], 'issueCounts': {}}
+        self.assertIs(fit_snapshot(small), small)
+
+    def test_missing_ledger_sources_are_unknown_not_zero(self):
+        ledger = self.observer.scan(self.now)['projects'][0]['ledger']
+        self.assertIsNone(ledger['objectives'])
+        self.assertIsNone(ledger['gates'])
+        self.assertIsNone(ledger['recovery']['baselines'])
+        self.assertEqual(ledger['strict'], 'UNREGISTERED')
 
 
 if __name__ == '__main__':

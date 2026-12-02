@@ -39,7 +39,7 @@ An AI agent working on a real codebase usually lacks five things:
 | Track | Status |
 | --- | --- |
 | Latest verified published release at documentation review | [v1.0.8 — Windows x64](https://github.com/shayan1019/engineering-os/releases/tag/v1.0.8) |
-| Source candidate | 1.0.10-rc.1 (this tree); unreleased, no tag or installer published |
+| Source candidate | 1.0.10-rc.2 (this tree); unreleased, no tag or installer published |
 | Distribution | The v1.0.8 Windows assets are unsigned; verify the published hashes before running |
 | Production readiness | Not asserted; consult the release-specific evidence and limitations |
 

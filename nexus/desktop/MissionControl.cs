@@ -27,7 +27,24 @@ namespace Eos.Nexus
         private readonly TextBox search = new TextBox();
         private readonly ComboBox family = new ComboBox();
         private readonly ListBox timeline = new ListBox();
-        private readonly ListBox skills = new ListBox();
+        private readonly SkillPanel skillsFull, skillsCompact;
+        private readonly List<InventoryCard> cardControls = new List<InventoryCard>();
+        private readonly RichTextBox disciplineLower = new RichTextBox();
+        private readonly RichTextBox brain = new RichTextBox();
+        private readonly RichTextBox gateBox = new RichTextBox();
+        private readonly RichTextBox promotionBox = new RichTextBox();
+        private readonly Label contextLine = new Label();
+        private readonly Label runtimeFooter = new Label();
+        private readonly ComboBox hostFilter = new ComboBox();
+        private readonly Panel scroller = new Panel();
+        private readonly RuntimeSampler sampler = new RuntimeSampler();
+        private List<CardData> cardData = new List<CardData>();
+        private int skillsTab = 1;
+        private string hostSelection = "";
+        private int renderCount;
+        private bool finishing;
+        private double renderMaxMs, heartbeatGapMaxMs, lastHeartbeatMs;
+        private string activationLatency = "";
         private readonly TreeView agents = new TreeView();
         private readonly RichTextBox inspector = new RichTextBox();
         private readonly RichTextBox runtime = new RichTextBox();
@@ -73,17 +90,24 @@ namespace Eos.Nexus
             this.instance = instance;
             archive = new SessionArchive(options.Home);
             demo = options.Demo;
+            skillsFull = new SkillPanel(false, L);
+            skillsCompact = new SkillPanel(true, L);
             AddWorkspace(options.Workspace);
+            AutoScaleMode = AutoScaleMode.None;
             Text = "EOS NEXUS";
             BackColor = Palette.Obsidian;
             ForeColor = Palette.Text;
             Font = Palette.Body;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
-            Size = new Size(1420, 910);
-            MinimumSize = new Size(1030, 695);
+            var area = Screen.PrimaryScreen.WorkingArea;
+            Size = options.WindowSize.IsEmpty
+                ? new Size(Math.Min(UiScale.Px(1420), area.Width), Math.Min(UiScale.Px(910), area.Height))
+                : new Size(Math.Min(options.WindowSize.Width, area.Width), Math.Min(options.WindowSize.Height, area.Height));
+            MinimumSize = new Size(Math.Min(UiScale.Px(760), area.Width), Math.Min(UiScale.Px(520), area.Height));
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
             Build();
+            ActiveControl = hostFilter;
 
             Shown += (sender, args) =>
             {
@@ -114,40 +138,90 @@ namespace Eos.Nexus
 
         private void Build()
         {
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1,
-                BackColor = Palette.Obsidian, Margin = new Padding(0), Padding = new Padding(12, 5, 12, 0) };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 103));
+            int cardHeight = InventoryCard.RequiredHeight() + UiScale.Px(8);
+            int headerHeight = UiScale.Px(132), lowerRow = UiScale.Px(174), footerHeight = UiScale.Px(64);
+            int lowerHeight = lowerRow * 2;
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1,
+                BackColor = Palette.Obsidian, Margin = new Padding(0), Padding = UiScale.Px(12, 5, 12, 0) };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, headerHeight));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, cardHeight));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
-            Controls.Add(root);
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, lowerHeight));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, footerHeight));
+            scroller.Dock = DockStyle.Fill;
+            scroller.AutoScroll = true;
+            scroller.BackColor = Palette.Obsidian;
+            scroller.AutoScrollMinSize = new Size(UiScale.Px(1240),
+                headerHeight + cardHeight + UiScale.Px(380) + lowerHeight + footerHeight + UiScale.Px(10));
+            scroller.Controls.Add(root);
+            Controls.Add(scroller);
             root.Controls.Add(BuildHeader(), 0, 0);
 
+            var strip = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 1, Margin = new Padding(0) };
+            for (int index = 0; index < 8; index++)
+            {
+                strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12.5f));
+                var card = new InventoryCard { Dock = DockStyle.Fill };
+                card.Activated += OpenCard;
+                cardControls.Add(card);
+                strip.Controls.Add(card, index, 0);
+            }
+            root.Controls.Add(strip, 0, 1);
+
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 73));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
-            root.Controls.Add(body, 0, 1);
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+            root.Controls.Add(body, 0, 2);
             body.Controls.Add(topology, 0, 0);
             body.Controls.Add(BuildInspectors(), 1, 0);
             topology.Selected += SelectNode;
 
-            var strip = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
-                Margin = new Padding(0) };
-            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-            root.Controls.Add(strip, 0, 2);
-            SetupList(skills, L("Skills and lifecycle", "Beceriler ve yaşam döngüsü"));
-            skills.SelectedIndexChanged += (sender, args) => InspectSkill();
-            strip.Controls.Add(Card(L("SKILL INTELLIGENCE", "BECERİ İSTİHBARATI"), Palette.Violet, skills), 0, 0);
-            strip.Controls.Add(BuildTimeline(), 1, 0);
-            strip.Controls.Add(BuildSecurity(), 2, 0);
+            var lower = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
+            lower.RowStyles.Add(new RowStyle(SizeType.Percent, 56));
+            lower.RowStyles.Add(new RowStyle(SizeType.Percent, 44));
+            root.Controls.Add(lower, 0, 3);
+            var upper = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = new Padding(0) };
+            foreach (int width in new[] { 21, 27, 33, 19 }) upper.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
+            lower.Controls.Add(upper, 0, 0);
+            ConfigureText(disciplineLower);
+            disciplineLower.AccessibleName = "EOS Discipline Intelligence panel";
+            upper.Controls.Add(Card(L("DISCIPLINE INTELLIGENCE", "DİSİPLİN İSTİHBARATI"), Palette.Green, disciplineLower), 0, 0);
+            skillsCompact.Picked += PickSkill;
+            skillsFull.Picked += PickSkill;
+            skillsCompact.ScopeChanged += () => RenderSkills();
+            skillsFull.ScopeChanged += () => RenderSkills();
+            upper.Controls.Add(Card(L("SKILL INTELLIGENCE", "BECERİ İSTİHBARATI"), Palette.Violet, skillsCompact), 1, 0);
+            upper.Controls.Add(BuildTimeline(), 2, 0);
+            upper.Controls.Add(BuildSecurity(), 3, 0);
 
-            footer.Dock = DockStyle.Fill;
-            footer.TextAlign = ContentAlignment.MiddleLeft;
-            footer.Font = Palette.Small;
-            footer.ForeColor = Palette.Muted;
-            root.Controls.Add(footer, 0, 3);
+            var ledgers = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
+            foreach (int width in new[] { 38, 34, 28 }) ledgers.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, width));
+            lower.Controls.Add(ledgers, 0, 1);
+            ConfigureText(brain);
+            ConfigureText(gateBox);
+            ConfigureText(promotionBox);
+            brain.AccessibleName = "Project Brain and Work Ledger";
+            gateBox.AccessibleName = "Quality Gate and Evidence";
+            promotionBox.AccessibleName = "Promotion and Recovery";
+            ledgers.Controls.Add(Card(L("PROJECT BRAIN / WORK LEDGER", "PROJE BEYNİ / İŞ DEFTERİ"), Palette.Cyan, brain), 0, 0);
+            ledgers.Controls.Add(Card(L("QUALITY GATE / EVIDENCE", "KALİTE KAPISI / KANIT"), Palette.Green, gateBox), 1, 0);
+            ledgers.Controls.Add(Card(L("PROMOTION / RECOVERY", "TERFİ / KURTARMA"), Palette.Violet, promotionBox), 2, 0);
+
+            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = new Padding(0) };
+            bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
+            bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
+            root.Controls.Add(bottom, 0, 4);
+            foreach (var label in new[] { runtimeFooter, footer })
+            {
+                label.Dock = DockStyle.Fill;
+                label.TextAlign = ContentAlignment.MiddleLeft;
+                label.Font = Palette.Small;
+                label.ForeColor = Palette.Muted;
+                label.AutoEllipsis = false;
+            }
+            runtimeFooter.AccessibleName = "Measured runtime";
+            bottom.Controls.Add(runtimeFooter, 0, 0);
+            bottom.Controls.Add(footer, 0, 1);
 
             tray.Text = "EOS NEXUS";
             tray.Icon = Icon;
@@ -162,24 +236,42 @@ namespace Eos.Nexus
 
         private Control BuildHeader()
         {
-            var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2, ColumnCount = 1,
+            var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1,
                 Margin = new Padding(0), BackColor = Palette.Obsidian };
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(48)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(24)));
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var line = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false,
-                FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0), Padding = new Padding(1, 5, 0, 0) };
+                FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0), Padding = UiScale.Px(1, 5, 0, 0) };
             var title = new Label { Text = "EOS NEXUS", AutoSize = true, ForeColor = Palette.Text,
-                Font = new Font("Segoe UI Semibold", 22), Margin = new Padding(0, 0, 13, 0) };
+                Font = new Font("Segoe UI Semibold", 22 * UiScale.FontRatio), Margin = new Padding(0, 0, UiScale.Px(13), 0) };
             line.Controls.Add(title);
             modeLabel.AutoSize = true;
             modeLabel.Font = Palette.Mono;
-            modeLabel.Margin = new Padding(0, 12, 12, 0);
+            modeLabel.Margin = new Padding(0, UiScale.Px(12), UiScale.Px(12), 0);
             modeLabel.AccessibleName = L("Connection mode", "Bağlantı modu");
             line.Controls.Add(modeLabel);
             header.Controls.Add(line, 0, 0);
 
-            var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false,
-                Margin = new Padding(0), Padding = new Padding(0, 4, 0, 0) };
+            contextLine.Dock = DockStyle.Fill;
+            contextLine.Font = Palette.Small;
+            contextLine.ForeColor = Palette.Muted;
+            contextLine.TextAlign = ContentAlignment.MiddleLeft;
+            contextLine.Padding = new Padding(UiScale.Px(2), 0, 0, 0);
+            contextLine.AccessibleName = L("Project, host, session, engine and model context", "Proje, host, oturum, motor ve model bağlamı");
+            header.Controls.Add(contextLine, 0, 1);
+
+            var controls = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true,
+                Margin = new Padding(0), Padding = UiScale.Px(0, 4, 0, 0) };
+            SetupCombo(hostFilter, 112, L("Host filter", "Host süzgeci"));
+            hostFilter.SelectedIndexChanged += (sender, args) =>
+            {
+                if (updating) return;
+                hostSelection = (hostFilter.SelectedItem as Choice ?? Choice.Overview).Key;
+                RefreshSessions();
+                RenderState();
+            };
+            controls.Controls.Add(hostFilter);
             SetupCombo(session, 265, L("Project and session", "Proje ve oturum"));
             session.SelectedIndexChanged += (sender, args) =>
             {
@@ -203,7 +295,7 @@ namespace Eos.Nexus
             controls.Controls.Add(ButtonFor(L("Tray", "Tepsi"), ToTray));
             controls.Controls.Add(ButtonFor(L("Settings", "Ayarlar"), ChangePreferences));
             controls.Controls.Add(ButtonFor(L("Exit", "Çıkış"), Exit));
-            header.Controls.Add(controls, 0, 1);
+            header.Controls.Add(controls, 0, 2);
             return header;
         }
 
@@ -211,13 +303,13 @@ namespace Eos.Nexus
         {
             var container = new TableLayoutPanel
             {
-                Dock = DockStyle.Fill, Margin = new Padding(7, 0, 0, 0), BackColor = Palette.Panel,
-                RowCount = 2, ColumnCount = 1, Padding = new Padding(8, 7, 8, 6)
+                Dock = DockStyle.Fill, Margin = new Padding(UiScale.Px(7), 0, 0, 0), BackColor = Palette.Panel,
+                RowCount = 2, ColumnCount = 1, Padding = UiScale.Px(8, 7, 8, 6)
             };
-            container.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+            container.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             container.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(0) };
-            var pages = new Panel { Dock = DockStyle.Fill, Padding = new Padding(4) };
+            var row = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoSize = true, Margin = new Padding(0) };
+            var pages = new Panel { Dock = DockStyle.Fill, Padding = new Padding(UiScale.Px(4)) };
             container.Controls.Add(row, 0, 0);
             container.Controls.Add(pages, 0, 1);
             ConfigureText(inspector);
@@ -228,9 +320,11 @@ namespace Eos.Nexus
             agents.BackColor = Palette.Panel;
             agents.ForeColor = Palette.Text;
             agents.BorderStyle = BorderStyle.None;
+            agents.ItemHeight = Palette.Body.Height + UiScale.Px(4);
             agents.AccessibleName = L("Discovered and observed agents", "Bulunan ve gözlemlenen ajanlar");
             agents.AfterSelect += (sender, args) => { if (args.Node.Tag is string) SelectNode((string)args.Node.Tag); };
             AddInspectorPage(row, pages, L("Inspector", "İncele"), inspector);
+            AddInspectorPage(row, pages, L("Skills", "Beceriler"), skillsFull);
             AddInspectorPage(row, pages, L("Agents", "Ajanlar"), agents);
             AddInspectorPage(row, pages, L("Runtime", "Çalışma"), runtime);
             AddInspectorPage(row, pages, L("Discipline", "Disiplin"), discipline);
@@ -261,17 +355,17 @@ namespace Eos.Nexus
         private Control BuildTimeline()
         {
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1,
-                Margin = new Padding(0), Padding = new Padding(3, 0, 3, 0) };
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 29));
+                Margin = new Padding(0), Padding = UiScale.Px(3, 0, 3, 0) };
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(29)));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(29)));
             var filters = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = new Padding(0), WrapContents = false };
-            SetupCombo(family, 96, L("Event family", "Olay türü"));
+            SetupCombo(family, 90, L("Event family", "Olay türü"));
             family.Items.Add(new Choice("", L("All events", "Tümü")));
             family.SelectedIndex = 0;
             family.SelectedIndexChanged += (sender, args) => { if (!updating) RenderTimeline(); };
             filters.Controls.Add(family);
-            search.Width = 154;
+            search.Width = UiScale.Px(130);
             search.BorderStyle = BorderStyle.FixedSingle;
             search.BackColor = Palette.Obsidian;
             search.ForeColor = Palette.Text;
@@ -295,9 +389,9 @@ namespace Eos.Nexus
             player.Controls.Add(play);
             seek.Minimum = 0;
             seek.Maximum = 1;
-            seek.Width = 171;
+            seek.Width = UiScale.Px(150);
             seek.AutoSize = false;
-            seek.Height = 25;
+            seek.Height = UiScale.Px(25);
             seek.TickStyle = TickStyle.None;
             seek.Enabled = false;
             seek.AccessibleName = L("Replay position", "Oynatma konumu");
@@ -328,7 +422,7 @@ namespace Eos.Nexus
             securityText.Font = Palette.Body;
             securityText.ForeColor = Palette.Muted;
             securityText.TextAlign = ContentAlignment.MiddleLeft;
-            securityText.Padding = new Padding(7, 0, 0, 0);
+            securityText.Padding = UiScale.Px(7, 0, 0, 0);
             panel.Controls.Add(securityText, 0, 0);
             panel.Controls.Add(radar, 1, 0);
             return Card(L("SECURITY RADAR", "GÜVENLİK RADARI"), Palette.Green, panel);
@@ -337,11 +431,11 @@ namespace Eos.Nexus
         private static Control Card(string caption, Color accent, Control body)
         {
             var table = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                BackColor = Palette.Panel, Padding = new Padding(8, 2, 8, 2), Margin = new Padding(0, 5, 5, 0) };
-            table.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+                BackColor = Palette.Panel, Padding = UiScale.Px(8, 2, 8, 2), Margin = UiScale.Px(0, 5, 5, 0) };
+            table.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(24)));
             table.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var title = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
-                Text = caption, ForeColor = accent, Font = Palette.Label, Margin = new Padding(1, 0, 0, 0) };
+                Text = caption, ForeColor = accent, Font = Palette.Label, Margin = UiScale.Px(1, 0, 0, 0) };
             table.Controls.Add(title, 0, 0);
             table.Controls.Add(body, 0, 1);
             return table;
@@ -367,19 +461,18 @@ namespace Eos.Nexus
             list.IntegralHeight = false;
             list.AccessibleName = accessible;
             list.DrawMode = DrawMode.OwnerDrawFixed;
-            list.ItemHeight = 19;
+            list.ItemHeight = Palette.Mono.Height + UiScale.Px(4);
             list.DrawItem += (sender, args) =>
             {
                 if (args.Index < 0 || args.Index >= list.Items.Count) return;
                 var value = list.Items[args.Index];
                 var row = value as EventRow;
-                var skill = value as SkillRow;
                 var color = row != null ? Palette.Status(row.Event.Verdict.Length > 0 ? row.Event.Verdict : row.Event.Status)
-                    : skill != null ? Palette.Status(skill.Status) : Palette.Muted;
+                    : Palette.Muted;
                 using (var fill = new SolidBrush((args.State & DrawItemState.Selected) != 0
                     ? Color.FromArgb(28, 53, 70) : Palette.Panel))
                     args.Graphics.FillRectangle(fill, args.Bounds);
-                var bounds = new Rectangle(args.Bounds.Left + 4, args.Bounds.Top, args.Bounds.Width - 6, args.Bounds.Height);
+                var bounds = new Rectangle(args.Bounds.Left + UiScale.Px(4), args.Bounds.Top, args.Bounds.Width - UiScale.Px(6), args.Bounds.Height);
                 TextRenderer.DrawText(args.Graphics, value.ToString(), Palette.Mono, bounds, color,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 args.DrawFocusRectangle();
@@ -392,8 +485,9 @@ namespace Eos.Nexus
             box.DropDownStyle = ComboBoxStyle.DropDownList;
             box.FlatStyle = FlatStyle.Flat;
             box.DrawMode = DrawMode.OwnerDrawFixed;
-            box.Width = width;
-            box.Margin = new Padding(3, 3, 6, 0);
+            box.Width = UiScale.Px(width);
+            box.Margin = UiScale.Px(3, 3, 6, 0);
+            box.ItemHeight = Palette.Body.Height + UiScale.Px(2);
             box.AccessibleName = accessible;
             box.BackColor = Palette.Panel;
             box.ForeColor = Palette.Text;
@@ -420,10 +514,9 @@ namespace Eos.Nexus
         {
             button.AutoSize = true;
             button.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            button.MinimumSize = new Size(30, 24);
-            button.Height = 24;
-            button.Margin = new Padding(2, 0, 3, 0);
-            button.Padding = new Padding(4, 0, 4, 0);
+            button.MinimumSize = UiScale.Px(30, 24);
+            button.Margin = UiScale.Px(2, 1, 3, 1);
+            button.Padding = UiScale.Px(4, 0, 4, 0);
             button.FlatStyle = FlatStyle.Flat;
             button.FlatAppearance.BorderColor = Palette.Edge;
             button.FlatAppearance.MouseOverBackColor = Color.FromArgb(20, 42, 59);
@@ -522,6 +615,9 @@ namespace Eos.Nexus
 
         private void Heartbeat()
         {
+            double nowMs = benchmark.Elapsed.TotalMilliseconds;
+            if (lastHeartbeatMs > 0) heartbeatGapMaxMs = Math.Max(heartbeatGapMaxMs, nowMs - lastHeartbeatMs);
+            lastHeartbeatMs = nowMs;
             var update = Interlocked.Exchange(ref pending, null);
             bool dropped = Interlocked.Exchange(ref pendingDisconnect, 0) == 1;
             if (demo && last.Mode != "demo") update = Snapshot.Demo();
@@ -544,6 +640,11 @@ namespace Eos.Nexus
                 RenderState();
             }
 
+            if (sampler.Due(preferences.LowResource))
+            {
+                sampler.Sample(topology.PaintedFrames, connection == null ? new KeyValuePair<double, long>() : connection.Metrics());
+                UpdateRuntimeFooter();
+            }
             if (options.SmokeSeconds <= 0) return;
             using (var process = Process.GetCurrentProcess())
             {
@@ -572,7 +673,11 @@ namespace Eos.Nexus
             }
             var liveKeys = new HashSet<string>(last.Sessions.Select(x => x.Key));
             var choices = new List<Choice> { new Choice("", L("All projects · overview", "Tüm projeler · genel görünüm")) };
-            choices.AddRange(last.Sessions.Concat(knownArchives.Where(x => !liveKeys.Contains(x.Key)))
+            var allSessions = last.Sessions.Concat(knownArchives.Where(x => !liveKeys.Contains(x.Key))).ToList();
+            var hostNames = allSessions.Select(x => x.Host).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal)
+                .OrderBy(x => x, StringComparer.Ordinal).ToList();
+            if (hostSelection.Length > 0 && !hostNames.Contains(hostSelection)) hostSelection = "";
+            choices.AddRange(allSessions.Where(x => hostSelection.Length == 0 || x.Host == hostSelection)
                 .OrderByDescending(x => x.LastSeen).Select(x =>
                 {
                     string project;
@@ -597,6 +702,11 @@ namespace Eos.Nexus
                     if (active != null) selection = active.Key;
                 }
             }
+            if (demo && followLive && selection.Length == 0)
+            {
+                var sample = last.Sessions.FirstOrDefault(x => x.Mode == "demo");
+                if (sample != null) selection = sample.Key;
+            }
             if (!choices.Any(x => x.Key == selection)) selection = "";
             updating = true;
             session.BeginUpdate();
@@ -604,6 +714,12 @@ namespace Eos.Nexus
             session.Items.AddRange(choices.Cast<object>().ToArray());
             session.SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Key == selection));
             session.EndUpdate();
+            hostFilter.BeginUpdate();
+            hostFilter.Items.Clear();
+            hostFilter.Items.Add(new Choice("", L("All hosts", "Tüm hostlar")));
+            foreach (string name in hostNames) hostFilter.Items.Add(new Choice(name, name));
+            hostFilter.SelectedIndex = Math.Max(0, hostNames.IndexOf(hostSelection) + 1);
+            hostFilter.EndUpdate();
             updating = false;
         }
 
@@ -624,6 +740,15 @@ namespace Eos.Nexus
 
         private void RenderState()
         {
+            long began = Stopwatch.GetTimestamp();
+            RenderStateCore();
+            double milliseconds = (Stopwatch.GetTimestamp() - began) * 1000.0 / Stopwatch.Frequency;
+            renderCount++;
+            renderMaxMs = Math.Max(renderMaxMs, milliseconds);
+        }
+
+        private void RenderStateCore()
+        {
             string mode = CurrentMode();
             modeLabel.Text = "●  " + ModeName(mode) + (paused ? L("  ·  PAUSED", "  ·  DURAKLATILDI") : "");
             modeLabel.ForeColor = mode == "LIVE" ? Palette.Cyan : mode == "DEMO" || mode == "REPLAY"
@@ -637,7 +762,7 @@ namespace Eos.Nexus
             }
             else displayed = last.Events.Where(info.Contains).ToList();
             graph = BuildGraph(displayed, mode);
-            PopulateSkills();
+            RenderSkills();
             RenderDiscipline(mode);
             PopulateAgents();
             RenderRuntime();
@@ -645,9 +770,21 @@ namespace Eos.Nexus
             RenderSelection(false);
             var security = displayed.Where(x => x.IsSecurity).ToList();
             radar.Update(security);
-            string denial = L("Denials", "Ret") + "  " + security.Count(x => x.Verdict == "DENY" || x.Status == "DENIED");
+            Func<Observation, string> outcome = x => x.Verdict.Length > 0 ? x.Verdict : x.Status == "DENIED" ? "DENY" : x.Status;
+            int allow = security.Count(x => outcome(x) == "ALLOW" || outcome(x) == "NO_OBJECTION");
+            int ask = security.Count(x => outcome(x) == "ASK");
+            int deny = security.Count(x => outcome(x) == "DENY");
             securityText.Text = security.Count == 0 ? L("No security evidence in view", "Görünümde güvenlik kanıtı yok")
-                : L("Observed decisions", "Gözlemlenen kararlar") + "  " + security.Count + "\n" + denial;
+                : L("Observed decisions", "Gözlemlenen kararlar") + "  " + security.Count + "\nALLOW " + allow + "  ASK " + ask
+                    + "  DENY " + deny + (security.Count - allow - ask - deny > 0
+                        ? "\n" + L("Other", "Diğer") + " " + (security.Count - allow - ask - deny) : "");
+            cardData = Inventory.Build(last, info, mode, L);
+            for (int n = 0; n < cardControls.Count && n < cardData.Count; n++) cardControls[n].Show(cardData[n]);
+            SetText(brain, LedgerView.Brain(last, info, L));
+            SetText(gateBox, LedgerView.Gates(last, info, cardData, L));
+            SetText(promotionBox, LedgerView.Promotion(last, info, L));
+            contextLine.Text = ContextText(mode, info);
+            activationLatency = ActivationLatency();
             string endpoint = info == null ? L("Select a session to inspect events", "Olayları incelemek için oturum seçin")
                 : L("Read-only local observation", "Salt okunur yerel gözlem");
             footer.Text = endpoint + "  ·  " + last.Sessions.Count.ToString(CultureInfo.InvariantCulture)
@@ -655,6 +792,45 @@ namespace Eos.Nexus
                     ? "  ·  " + L("Source issues", "Kaynak sorunları") + " " + String.Join(", ", last.Issues
                         .Select(x => x + " " + DisplayValue(Wire.Get(last.IssueCounts, x)))) : "");
             UpdateRendering();
+            UpdateRuntimeFooter();
+        }
+
+        private string ContextText(string mode, SessionInfo info)
+        {
+            string label = "";
+            if (info != null && !last.Projects.TryGetValue(info.Project, out label)) label = "";
+            string project = info == null ? L("All projects", "Tüm projeler") : label.Length > 0 ? label : Inventory.Short(info.Project);
+            string host = info == null ? L("all hosts", "tüm hostlar") : info.Host.Length == 0 ? Inventory.Unknown : info.Host;
+            string sessionText = info == null ? L("overview", "genel görünüm") : Inventory.Short(info.Id);
+            string engine = Wire.String(last.Engine, "version").Length == 0 ? Inventory.Unknown
+                : Wire.String(last.Engine, "version") + " (" + Wire.String(last.Engine, "layout") + ")";
+            string model = Unknown(LastField("model")), provider = Unknown(LastField("provider"));
+            var scope = Inventory.Scope(last, info);
+            if (scope.Single && scope.Available)
+            {
+                string fromStats = Wire.String(scope.Sessions[0].Stats, "model");
+                if (fromStats.Length > 0) model = fromStats;
+                string providerStats = Wire.String(scope.Sessions[0].Stats, "provider");
+                if (providerStats.Length > 0) provider = providerStats;
+            }
+            return "PROJECT " + project + "  ·  HOST " + host + "  ·  SESSION " + sessionText + "  ·  ENGINE " + engine
+                + "  ·  MODE " + ModeName(mode) + "  ·  MODEL " + model + " / " + provider
+                + (replay ? "  ·  " + L("REPLAY: inventory cards show the live snapshot", "TEKRAR: envanter kartları canlı görüntüyü gösterir") : "");
+        }
+
+        private string ActivationLatency()
+        {
+            var item = displayed.LastOrDefault(x => (x.Family == "discipline" || x.Kind == "context.resolved" || x.Kind == "query.routed")
+                && Wire.Get(x.Fields, "duration_seconds") != null);
+            if (item == null) return L("UNKNOWN (no host-reported activation duration)", "UNKNOWN (host etkinleştirme süresi bildirmedi)");
+            return DisplayValue(Wire.Get(item.Fields, "duration_seconds")) + " s " + L("(host-reported, latest activation)", "(host bildirimi, son etkinleştirme)");
+        }
+
+        private void UpdateRuntimeFooter()
+        {
+            bool animating = topology.Visible && !paused && preferences.Animations && !preferences.ReducedMotion
+                && graph.Any(x => x.Active) && CurrentMode() != "DISCONNECTED";
+            runtimeFooter.Text = sampler.Text(animating, activationLatency.Length == 0 ? Inventory.Unknown : activationLatency, L);
         }
 
         private string ModeName(string mode)
@@ -680,10 +856,25 @@ namespace Eos.Nexus
                 L("Drag to pan  ·  Wheel to zoom  ·  F11 fullscreen", "Sürükle: kaydır  ·  Tekerlek: yakınlaştır  ·  F11: tam ekran"));
         }
 
+        private Dictionary<string, string> AgentStates()
+        {
+            var states = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (replay) return states;
+            var scope = Inventory.Scope(last, SelectedSession);
+            foreach (var session in scope.Sessions.OrderBy(x => x.LastSeen))
+                foreach (var row in Wire.Array(session.Stats, "agents").Select(Wire.Map))
+                {
+                    string id = Wire.String(row, "id"), state = Wire.String(row, "state");
+                    if (id.Length > 0 && state.Length > 0) states[id] = state;
+                }
+            return states;
+        }
+
         private List<GraphNode> BuildGraph(List<Observation> items, string mode)
         {
             var result = new List<GraphNode>();
-            var agentIds = last.Items("AGENT_REGISTRY").Concat(items.Select(x => x.Agent))
+            var lifecycle = AgentStates();
+            var agentIds = last.Items("AGENT_REGISTRY").Concat(items.Select(x => x.Agent)).Concat(lifecycle.Keys)
                 .Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).OrderBy(x => x).ToList();
             var core = items.Where(x => x.Agent == "chief-architect" || x.Kind == "context.resolved" || x.Kind == "query.routed").ToList();
             var coreNode = Node("core", "CEO", Palette.Cyan, core,
@@ -722,7 +913,8 @@ namespace Eos.Nexus
                 items.Where(x => Matches(x, "recovery", "promotion", "rollback", "ledger")).ToList(), "UNKNOWN", mode));
 
             foreach (string agent in agentIds.Where(x => x != "chief-architect")
-                .OrderByDescending(x => items.Any(e => e.Agent == x && e.Status == "ACTIVE"))
+                .OrderByDescending(x => lifecycle.ContainsKey(x) && (lifecycle[x] == "STARTED" || lifecycle[x] == "RUNNING"))
+                .ThenByDescending(x => items.Any(e => e.Agent == x && e.Status == "ACTIVE"))
                 .ThenByDescending(x => items.Any(e => e.Agent == x)).Take(10))
             {
                 var evidence = items.Where(x => x.Agent == agent).ToList();
@@ -730,9 +922,20 @@ namespace Eos.Nexus
                     last.Items("AGENT_REGISTRY").Contains(agent) ? "DISCOVERED" : "UNKNOWN", mode);
                 string parent = evidence.Select(x => x.Parent).LastOrDefault(x => x.Length > 0 && x != agent);
                 if (parent != null && parent != "chief-architect") node.Parent = "agent:" + parent;
+                string state;
+                if (lifecycle.TryGetValue(agent, out state))
+                {
+                    node.Status = state;
+                    node.Active = (mode == "LIVE" || mode == "DEMO") && (state == "STARTED" || state == "RUNNING");
+                }
                 result.Add(node);
             }
-            if (result.Any(x => x.Active && x.Key.StartsWith("agent:", StringComparison.Ordinal))) coreNode.Active = true;
+            if (result.Any(x => x.Active && x.Key.StartsWith("agent:", StringComparison.Ordinal)))
+            {
+                coreNode.Active = true;
+                coreNode.Status = "COORDINATING";
+            }
+            else if (coreNode.Status == "OBSERVED") coreNode.Status = "CONTEXT_RESOLVED";
             foreach (var node in result)
                 if (node.Parent != null && !result.Any(x => x.Key == node.Parent)) node.Parent = null;
             return result;
@@ -763,59 +966,72 @@ namespace Eos.Nexus
             return new GraphNode { Key = key, Name = title, Accent = accent, Status = status, Active = active, Evidence = items };
         }
 
-        private void PopulateSkills()
+        private void RenderSkills()
         {
-            var rows = displayed.Where(x => x.Skill.Length != 0).GroupBy(x => x.Skill)
-                .ToDictionary(x => x.Key, x => x.Last(), StringComparer.Ordinal);
-            var discovered = last.Items("SKILL_INDEX").Concat(rows.Keys).Distinct(StringComparer.Ordinal)
-                .OrderBy(x => x).ToArray();
-            var prior = skills.SelectedItem as SkillRow;
-            updating = true;
-            skills.BeginUpdate();
-            skills.Items.Clear();
-            foreach (string name in discovered)
-            {
-                Observation observation;
-                rows.TryGetValue(name, out observation);
-                string status = observation == null ? "DISCOVERED" : observation.Status;
-                if (!new[] { "DISCOVERED", "SELECTED", "LOADED", "IN_USE", "COMPLETED", "REJECTED",
-                    "UNAVAILABLE", "UNKNOWN" }.Contains(status)) status = "UNKNOWN";
-                var item = new SkillRow(name == "fable-5-1" ? "EOS Unified Engineering Discipline" : name, status, observation);
-                skills.Items.Add(item);
-                if (prior != null && prior.Name == item.Name) skills.SelectedItem = item;
-            }
-            skills.EndUpdate();
-            updating = false;
+            skillsCompact.Update(SkillModel.Build(last, SelectedSession, skillsCompact.ScopeKey));
+            skillsFull.Update(SkillModel.Build(last, SelectedSession, skillsFull.ScopeKey));
+        }
+
+        private void PickSkill(SkillItem item, bool fromCompact)
+        {
+            skillsFull.ShowDetail(item);
+            if (fromCompact) SelectInspector(skillsTab);
+        }
+
+        private void OpenCard(string key)
+        {
+            var card = cardData.FirstOrDefault(x => x.Key == key);
+            if (card == null) return;
+            SetText(inspector, card.Detail);
+            SelectInspector(key == "skills" ? skillsTab : key == "agents" ? 2 : 0);
         }
 
         private void RenderDiscipline(string mode)
         {
             var installed = Wire.Map(Wire.Get(last.Registries, "DISCIPLINE"));
+            var scope = Inventory.Scope(last, SelectedSession);
             var evidence = SelectedSession == null || mode == "DISCONNECTED" ? null
                 : displayed.LastOrDefault(x => x.Family == "discipline");
+            Dictionary<string, object> reported = null;
+            if (evidence == null && scope.Single && scope.Available && mode != "DISCONNECTED")
+                reported = Wire.Get(scope.Sessions[0].Stats, "discipline") as Dictionary<string, object>;
+            string hostState = evidence != null ? evidence.Status : reported != null ? Wire.String(reported, "state") : "";
+            string hostHash = evidence != null ? evidence.Read("content_sha256") : reported != null ? Wire.String(reported, "content_sha256") : "";
+            string hostVersion = evidence != null ? evidence.Read("version") : reported != null ? Wire.String(reported, "version") : "";
+            string installedHash = Wire.String(installed, "content_sha256");
             string availability = Wire.String(installed, "state");
-            string status = evidence == null
-                ? (mode == "DISCONNECTED" || availability.Length == 0 ? "UNKNOWN" : availability.ToUpperInvariant())
-                : evidence.Status;
+            string status;
+            if (hostState == "INJECTED" && hostHash.Length > 0 && hostHash == installedHash) status = "VERIFIED";
+            else if (hostState.Length > 0) status = hostState;
+            else status = mode == "DISCONNECTED" || availability.Length == 0 ? "UNKNOWN" : availability.ToUpperInvariant();
             var sb = new StringBuilder().AppendLine("EOS DISCIPLINE INTELLIGENCE").AppendLine()
                 .AppendLine("EOS Unified Engineering Discipline").AppendLine(status).AppendLine();
-            if (evidence != null)
+            sb.AppendLine(L("Installed", "Kurulu") + "  " + (availability == "available"
+                ? Wire.String(installed, "version") : Inventory.Unknown));
+            if (installedHash.Length > 0) sb.AppendLine("SHA-256").AppendLine(installedHash);
+            if (hostState.Length > 0)
             {
-                string version = evidence.Read("version");
-                if (version.Length > 0) sb.AppendLine(version);
-                sb.AppendLine("Host  " + evidence.Host);
-                sb.AppendLine("Model  " + Unknown(evidence.Read("model")));
-                sb.AppendLine("Context  " + evidence.Read("mechanism"));
-                string hash = evidence.Read("content_sha256");
-                if (hash.Length > 0) sb.AppendLine("SHA-256").AppendLine(hash);
-                sb.AppendLine("Evidence  " + evidence.Read("evidence"));
+                sb.AppendLine().AppendLine(L("Host receipt", "Host makbuzu") + "  " + hostState);
+                if (hostVersion.Length > 0) sb.AppendLine(hostVersion);
+                if (evidence != null)
+                {
+                    sb.AppendLine("Host  " + evidence.Host);
+                    sb.AppendLine("Model  " + Unknown(evidence.Read("model")));
+                    sb.AppendLine("Context  " + evidence.Read("mechanism"));
+                    sb.AppendLine("Evidence  " + evidence.Read("evidence"));
+                }
+                if (hostHash.Length > 0)
+                    sb.AppendLine(L("Receipt SHA-256", "Makbuz SHA-256")).AppendLine(hostHash)
+                        .AppendLine(L("Matches installed digest", "Kurulu özetle eşleşir") + "  " + (hostHash == installedHash ? "YES" : "NO"));
             }
-            else if (status == "AVAILABLE")
-                sb.AppendLine(Wire.String(installed, "version")).AppendLine("SHA-256")
-                    .AppendLine(Wire.String(installed, "content_sha256"));
-            if (status == "AVAILABLE" || status == "INJECTED")
-                sb.AppendLine().AppendLine("Methodology sources").AppendLine("Claude Fable 5.2").AppendLine("GPT-6.2 Astra");
+            else sb.AppendLine().AppendLine(L("No host receipt in this scope. A selection or install alone is not injection.",
+                "Bu kapsamda host makbuzu yok. Seçim veya kurulum tek başına enjeksiyon değildir."));
+            sb.AppendLine().AppendLine(L("Methodology inspirations (labels only)", "Metodoloji ilhamları (yalnızca etiket)"))
+                .AppendLine("Claude Fable 5.2").AppendLine("GPT-6.2 Astra")
+                .AppendLine(L("These are not providers and no vendor instructions are present or running.",
+                    "Bunlar sağlayıcı değildir; üretici talimatları bulunmaz ve çalışmaz."));
             SetText(discipline, sb.ToString());
+            SetText(disciplineLower, sb.ToString());
         }
 
         private void PopulateAgents()
@@ -825,7 +1041,8 @@ namespace Eos.Nexus
             var nodes = new Dictionary<string, TreeNode>();
             var evidence = displayed.Where(x => x.Agent.Length > 0).GroupBy(x => x.Agent)
                 .ToDictionary(x => x.Key, x => x.ToList(), StringComparer.Ordinal);
-            var ids = last.Items("AGENT_REGISTRY").Concat(evidence.Keys)
+            var lifecycle = AgentStates();
+            var ids = last.Items("AGENT_REGISTRY").Concat(evidence.Keys).Concat(lifecycle.Keys)
                 .Distinct(StringComparer.Ordinal).OrderBy(x => x).ToList();
             foreach (string id in ids)
             {
@@ -834,8 +1051,10 @@ namespace Eos.Nexus
                 string tag = id == "chief-architect" ? "core" : "agent:" + id;
                 var model = Node(tag, id, Palette.Cyan, items ?? new List<Observation>(),
                     "DISCOVERED", CurrentMode());
-                nodes[id] = new TreeNode((id == "chief-architect" ? "CEO  /  " : "") + id + "  ·  " + model.Status)
-                    { Name = id, Tag = tag, ForeColor = Palette.Status(model.Status) };
+                string shown;
+                if (!lifecycle.TryGetValue(id, out shown)) shown = model.Status;
+                nodes[id] = new TreeNode((id == "chief-architect" ? "CEO  /  " : "") + id + "  ·  " + shown)
+                    { Name = id, Tag = tag, ForeColor = Palette.Status(shown) };
             }
             agents.BeginUpdate();
             agents.Nodes.Clear();
@@ -879,6 +1098,9 @@ namespace Eos.Nexus
             var info = SelectedSession;
             var sb = new StringBuilder();
             sb.AppendLine(L("RUNTIME INTELLIGENCE", "ÇALIŞMA ZAMANI İSTİHBARATI"));
+            sb.AppendLine(L("Engine", "Motor") + "  " + (Wire.String(last.Engine, "version").Length == 0 ? Inventory.Unknown
+                : Wire.String(last.Engine, "version") + " · " + Wire.String(last.Engine, "layout")
+                  + (Wire.String(last.Engine, "manifestSha256").Length > 0 ? " · manifest " + Wire.String(last.Engine, "manifestSha256") : "")));
             sb.AppendLine(L("Host", "Host") + "  " + Unknown(info == null ? "" : info.Host));
             sb.AppendLine(L("Model", "Model") + "  " + Unknown(LastField("model")));
             sb.AppendLine(L("Provider", "Sağlayıcı") + "  " + Unknown(LastField("provider")));
@@ -990,6 +1212,8 @@ namespace Eos.Nexus
                 var events = displayed.Where(x => x.Agent == id).ToList();
                 bool found = last.Items("AGENT_REGISTRY").Contains(id);
                 model = Node(selectedNode, id, Palette.Cyan, events, found ? "DISCOVERED" : "UNKNOWN", CurrentMode());
+                string state;
+                if (AgentStates().TryGetValue(id, out state)) model.Status = state;
             }
             if (model == null) return;
 
@@ -1015,20 +1239,6 @@ namespace Eos.Nexus
             }
             SetText(inspector, sb.ToString());
             if (activateTab) SelectInspector(0);
-        }
-
-        private void InspectSkill()
-        {
-            var row = skills.SelectedItem as SkillRow;
-            if (updating || row == null) return;
-            var sb = new StringBuilder(row.Name).AppendLine().AppendLine(L("State", "Durum") + "  " + row.Status);
-            if (row.Event == null) sb.AppendLine(L("Source  EOS skill registry", "Kaynak  EOS beceri kaydı"));
-            else AppendEvent(sb.AppendLine(), row.Event);
-            var decision = displayed.LastOrDefault(x => x.Kind == "skill.selected"
-                && x.Skill == (row.Event == null ? row.Name : row.Event.Skill) && x.Read("reason").Length > 0);
-            if (decision != null) sb.AppendLine("Selection  " + decision.Read("reason"));
-            SetText(inspector, sb.ToString());
-            SelectInspector(0);
         }
 
         private void InspectEvent(Observation entry)
@@ -1266,12 +1476,12 @@ namespace Eos.Nexus
             using (var form = new Form
             {
                 Text = L("NEXUS settings", "NEXUS ayarları"), StartPosition = FormStartPosition.CenterParent,
-                ClientSize = new Size(420, 440), FormBorderStyle = FormBorderStyle.FixedDialog, BackColor = Palette.Obsidian,
+                ClientSize = UiScale.Px(440, 500), FormBorderStyle = FormBorderStyle.FixedDialog, BackColor = Palette.Obsidian,
                 ForeColor = Palette.Text, Font = Palette.Body, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false
             })
             {
                 var items = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-                    WrapContents = false, Padding = new Padding(14) };
+                    WrapContents = false, Padding = new Padding(UiScale.Px(14)), AutoScroll = true };
                 form.Controls.Add(items);
                 var auto = Option(items, L("Open on EOS activation", "EOS etkinleştiğinde aç"), preferences.AutoOpen);
                 var mini = Option(items, L("Open automatically in tray", "Otomatik açılışı tepside başlat"), preferences.OpenMinimized);
@@ -1343,29 +1553,57 @@ namespace Eos.Nexus
             return box;
         }
 
+        private void CaptureScreen(string path)
+        {
+            using (var image = new Bitmap(Width, Height))
+            {
+                bool copied = false;
+                try
+                {
+                    TopMost = true;
+                    Activate();
+                    Application.DoEvents();
+                    Thread.Sleep(300);
+                    using (var graphics = Graphics.FromImage(image))
+                        graphics.CopyFromScreen(Location, Point.Empty, Size);
+                    copied = true;
+                }
+                catch (Exception error)
+                {
+                    if (!(error is System.ComponentModel.Win32Exception || error is ArgumentException
+                        || error is InvalidOperationException)) throw;
+                }
+                finally { TopMost = false; }
+                if (!copied) DrawToBitmap(image, new Rectangle(Point.Empty, Size));
+                image.Save(path, ImageFormat.Png);
+            }
+        }
+
         private void FinishSmoke()
         {
-            if (options.Screenshot != null)
+            if (finishing) return;
+            finishing = true;
+            pulse.Stop();
+            scroller.AutoScrollPosition = Point.Empty;
+            if (options.Show == "overview")
             {
-                using (var image = new Bitmap(Width, Height))
-                {
-                    DrawToBitmap(image, new Rectangle(Point.Empty, Size));
-                    using (var graphics = Graphics.FromImage(image))
-                    {
-                        var active = inspector.Visible ? inspector : runtime.Visible ? runtime : null;
-                        if (active != null)
-                        {
-                            var origin = PointToClient(active.PointToScreen(Point.Empty));
-                            int captionHeight = PointToScreen(Point.Empty).Y - PointToScreen(new Point(0, -1)).Y;
-                            var bounds = new Rectangle(origin.X + SystemInformation.FrameBorderSize.Width + 1,
-                                origin.Y + SystemInformation.CaptionHeight + SystemInformation.FrameBorderSize.Height
-                                + captionHeight, active.Width, active.Height);
-                            TextRenderer.DrawText(graphics, active.Text, active.Font, bounds, active.ForeColor,
-                                TextFormatFlags.Top | TextFormatFlags.Left | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-                        }
-                    }
-                    image.Save(options.Screenshot, ImageFormat.Png);
-                }
+                followLive = false;
+                selection = "";
+                RefreshSessions();
+                RenderState();
+            }
+            if (options.Show != null && options.Show.StartsWith("skills", StringComparison.Ordinal))
+            {
+                SelectInspector(skillsTab);
+                string wanted = options.Show.Contains(":") ? options.Show.Substring(options.Show.IndexOf(':') + 1) : "";
+                if (wanted.Length > 0) skillsFull.SelectItem(wanted);
+            }
+            if (options.Screenshot != null) CaptureScreen(options.Screenshot);
+            if (options.ScreenshotBottom != null)
+            {
+                scroller.AutoScrollPosition = new Point(0, 100000);
+                Application.DoEvents();
+                CaptureScreen(options.ScreenshotBottom);
             }
             if (options.PerfOutput != null)
             {
@@ -1376,6 +1614,11 @@ namespace Eos.Nexus
                     var observer = connection == null ? new KeyValuePair<double, long>() : connection.Metrics();
                     double desktopCpu = process.TotalProcessorTime.TotalSeconds - firstCpu;
                     double observerCpu = Math.Max(0, observer.Key - firstObserverCpu);
+                    var probe = new Dictionary<string, object>();
+                    string typed = skillsFull.Search.Text;
+                    skillsFull.Search.Text = "code";
+                    probe["searchRows"] = skillsFull.VisibleCount;
+                    skillsFull.Search.Text = typed;
                     var data = new Dictionary<string, object> { { "elapsedSeconds", elapsed },
                         { "measurementSeconds", measured },
                         { "cpuOfMachinePercent", desktopCpu * 100 / measured / Environment.ProcessorCount },
@@ -1389,7 +1632,29 @@ namespace Eos.Nexus
                         { "selectedEvents", displayed.Count }, { "selectedSession", SelectedSession == null ? null : SelectedSession.Id },
                         { "securityDenials", displayed.Count(x => x.IsSecurity && (x.Verdict == "DENY" || x.Status == "DENIED")) },
                         { "activeNodesAtExit", graph.Count(x => x.Active) },
-                        { "logicalCpus", Environment.ProcessorCount } };
+                        { "logicalCpus", Environment.ProcessorCount },
+                        { "renderStateCount", renderCount }, { "renderStateMaxMs", renderMaxMs },
+                        { "heartbeatGapMaxMs", heartbeatGapMaxMs },
+                        { "uiScale", UiScale.Factor }, { "clientWidth", ClientSize.Width }, { "clientHeight", ClientSize.Height },
+                        { "scrollMinHeight", scroller.AutoScrollMinSize.Height }, { "scrollMinWidth", scroller.AutoScrollMinSize.Width },
+                        { "cardCount", cardControls.Count },
+                        { "cards", cardData.Select(x => new Dictionary<string, object> { { "key", x.Key }, { "title", x.Title },
+                            { "scope", x.Scope }, { "lines", x.Lines.Select(l => l.Tag + "|" + l.Label + "|" + l.Value).ToArray() } }).ToArray() },
+                        { "skillHeader", skillsFull.Header }, { "skillRows", skillsFull.VisibleCount },
+                        { "skillEmpty", skillsFull.EmptyState }, { "skillFilter", skillsFull.FilterKey },
+                        { "skillProbe", probe }, { "skillDetail", skillsFull.DetailText },
+                        { "cardClippedLines", cardControls.Sum(x => x.ClippedLines) },
+                        { "cardClippedText", String.Join(" ", cardControls.Select(x => x.ClippedText)) },
+                        { "cardsFocusable", cardControls.Count(x => x.TabStop && x.CanFocus && x.AccessibleName.Length > 0) },
+                        { "reducedMotion", preferences.ReducedMotion }, { "lowResource", preferences.LowResource },
+                        { "skillTop", skillsFull.List.Items.Cast<object>().Take(6).Select(x => x.ToString()).ToArray() },
+                        { "contextLine", contextLine.Text }, { "runtimeFooter", runtimeFooter.Text },
+                        { "brain", brain.Text }, { "gates", gateBox.Text }, { "promotion", promotionBox.Text },
+                        { "discipline", disciplineLower.Text }, { "security", securityText.Text },
+                        { "agents", agents.Nodes.Cast<TreeNode>().Select(x => x.Text).ToArray() },
+                        { "samplerCpuOfMachine", sampler.CpuOfMachine }, { "samplerFps", sampler.Fps },
+                        { "samplerWorkingSetBytes", sampler.WorkingSet },
+                        { "coreStatus", graph.Where(x => x.Key == "core").Select(x => x.Status).FirstOrDefault() } };
                     Wire.WriteAtomic(options.PerfOutput, Wire.Json().Serialize(data));
                 }
             }
@@ -1427,12 +1692,5 @@ namespace Eos.Nexus
                 + "  " + Event.Family.ToUpperInvariant() + "  " + Event.Subject + "  " + Event.Status; }
         }
 
-        private sealed class SkillRow
-        {
-            internal readonly string Name, Status;
-            internal readonly Observation Event;
-            internal SkillRow(string name, string status, Observation entry) { Name = name; Status = status; Event = entry; }
-            public override string ToString() { return Name + "   " + Status.Replace('_', ' '); }
-        }
     }
 }
