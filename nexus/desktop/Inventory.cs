@@ -27,13 +27,14 @@ namespace Eos.Nexus
             float system = SystemFactor();
             Factor = simulated > 0 ? simulated : system;
             FontRatio = simulated > 0 ? simulated / system : 1f;
-            Palette.Body = new Font("Segoe UI", 9.0f * FontRatio);
-            Palette.Small = new Font("Segoe UI", 8.0f * FontRatio);
-            Palette.Label = new Font("Segoe UI Semibold", 9.0f * FontRatio);
-            Palette.Mono = new Font("Consolas", 9.0f * FontRatio);
+            Palette.Body = new Font("Segoe UI", 9.5f * FontRatio);
+            Palette.Small = new Font("Segoe UI", 8.5f * FontRatio);
+            Palette.Label = new Font("Segoe UI Semibold", 9.5f * FontRatio);
+            Palette.Mono = new Font("Consolas", 9.5f * FontRatio);
             Palette.Title = new Font("Segoe UI Semibold", 13.0f * FontRatio);
             Palette.Core = new Font("Segoe UI Semibold", 36.0f * FontRatio);
-            Palette.Big = new Font("Segoe UI Semibold", 24.0f * FontRatio);
+            Palette.Big = new Font("Segoe UI Semibold", 26.0f * FontRatio);
+            Palette.Huge = new Font("Segoe UI Semibold", 34.0f * FontRatio);
         }
 
         internal static int Px(int value) { return (int)Math.Round(value * Factor); }
@@ -527,7 +528,7 @@ namespace Eos.Nexus
 
         internal static int RequiredHeight()
         {
-            return UiScale.Px(18) + Palette.Small.Height + Palette.Big.Height + UiScale.Px(4) + Palette.Small.Height * SummaryLines;
+            return UiScale.Px(20) + Palette.Small.Height + Palette.Big.Height + UiScale.Px(4) + Palette.Small.Height * SummaryLines;
         }
 
         internal void Show(CardData next)
@@ -573,14 +574,14 @@ namespace Eos.Nexus
         protected override void OnPaint(PaintEventArgs args)
         {
             var g = args.Graphics;
-            g.Clear(hover ? Color.FromArgb(17, 33, 50) : Palette.Panel);
-            using (var pen = new Pen(Focused ? Palette.Cyan : Palette.With(data.Accent, hover ? 200 : 110), Focused ? 2f : 1f))
-                g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            g.Clear(Parent != null ? Parent.BackColor : Palette.Obsidian);
+            Shape.Panel(g, ClientRectangle, hover ? Color.FromArgb(17, 33, 50) : Palette.Panel,
+                Focused ? Palette.Cyan : Palette.With(data.Accent, hover ? 210 : 105), Shape.Radius, Focused ? 2f : 1f);
             var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
             int clipped = 0;
             var names = new StringBuilder();
-            int pad = UiScale.Px(12);
-            int y = UiScale.Px(9);
+            int pad = UiScale.Px(16);
+            int y = UiScale.Px(11);
             // Reference design: small caption, one large coloured number, a short summary. The full
             // evidence rows stay in Data.Lines (inspector, accessible name, measurements).
             var caption = ((data.Title ?? "") + (string.IsNullOrEmpty(data.Scope) ? "" : "  ·  " + data.Scope)).ToUpperInvariant();

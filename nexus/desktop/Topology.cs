@@ -20,13 +20,14 @@ namespace Eos.Nexus
         internal static readonly Color Green = Color.FromArgb(99, 230, 174);
         internal static readonly Color Red = Color.FromArgb(255, 117, 134);
         internal static readonly Color Amber = Color.FromArgb(255, 205, 119);
-        internal static Font Body = new Font("Segoe UI", 9.0f);
-        internal static Font Small = new Font("Segoe UI", 8.0f);
-        internal static Font Label = new Font("Segoe UI Semibold", 9.0f);
-        internal static Font Mono = new Font("Consolas", 9.0f);
+        internal static Font Body = new Font("Segoe UI", 9.5f);
+        internal static Font Small = new Font("Segoe UI", 8.5f);
+        internal static Font Label = new Font("Segoe UI Semibold", 9.5f);
+        internal static Font Mono = new Font("Consolas", 9.5f);
         internal static Font Title = new Font("Segoe UI Semibold", 13.0f);
         internal static Font Core = new Font("Segoe UI Semibold", 36.0f);
-        internal static Font Big = new Font("Segoe UI Semibold", 24.0f);
+        internal static Font Big = new Font("Segoe UI Semibold", 26.0f);
+        internal static Font Huge = new Font("Segoe UI Semibold", 34.0f);
 
         internal static Color With(Color color, int alpha) { return Color.FromArgb(alpha, color); }
         internal static Color Status(string status)
@@ -36,7 +37,7 @@ namespace Eos.Nexus
             if (status == "BLOCKED" || status == "STALE" || status == "REJECTED" || status == "REPORTED_PASS" || status == "UNAVAILABLE"
                 || status == "CONTEXT_EMITTED" || status == "ASK" || status == "UNVERIFIED") return Amber;
             if (status == "ACTIVE" || status == "IN_USE" || status == "LIVE" || status == "STARTED"
-                || status == "RUNNING" || status == "INJECTED") return Cyan;
+                || status == "RUNNING" || status == "INJECTED" || status == "COORDINATING") return Cyan;
             if (status == "LOADED" || status == "SELECTED") return Violet;
             return Muted;
         }
@@ -50,11 +51,20 @@ namespace Eos.Nexus
         internal List<Observation> Evidence;
     }
 
+    // The scene lives in the coordinate space of the approved reference (1156 x 594 around the CEO core)
+    // and is scaled uniformly; a wider control pushes the two node columns outward instead of shrinking them.
     internal sealed class Topology : Control
     {
+        private const float DesignWidth = 1156f, DesignHeight = 594f, YShift = -5f;
+        private const float NodeWidth = 294f, CoreRadius = 125f;
+        private static readonly string[] LeftOrder = { "discipline", "skill", "tools", "model", "projects", "graphify", "security", "orchestrators" };
+        private static Font nodeTitle, nodeStatus, coreBig, coreSmall, coreCaption;
+
         private readonly Stopwatch time = Stopwatch.StartNew();
         private readonly Dictionary<string, PointF> moved = new Dictionary<string, PointF>();
         private readonly Dictionary<string, RectangleF> hits = new Dictionary<string, RectangleF>();
+        private readonly Dictionary<string, SizeF> sizes = new Dictionary<string, SizeF>();
+        private readonly Dictionary<string, PointF[]> edges = new Dictionary<string, PointF[]>();
         private readonly Timer clock;
         private List<GraphNode> nodes = new List<GraphNode>();
         private PointF pan;
@@ -81,7 +91,16 @@ namespace Eos.Nexus
             ForeColor = Palette.Text;
             TabStop = true;
             AccessibleName = "EOS NEXUS topology";
-            clock = new Timer { Interval = 15 };
+            if (nodeTitle == null)
+            {
+                float r = UiScale.FontRatio;
+                nodeTitle = new Font("Segoe UI Semibold", 9.75f * r);
+                nodeStatus = new Font("Segoe UI", 8.25f * r);
+                coreBig = new Font("Segoe UI Semibold", 46f * r);
+                coreSmall = new Font("Segoe UI Semibold", 9.5f * r);
+                coreCaption = new Font("Segoe UI Semibold", 9.75f * r);
+            }
+            clock = new Timer { Interval = 16 };
             clock.Tick += (sender, args) => NextFrame();
             VisibleChanged += (sender, args) => UpdateClock();
         }
@@ -106,7 +125,7 @@ namespace Eos.Nexus
 
         private void UpdateClock()
         {
-            int interval = lowResource ? 50 : 15;
+            int interval = lowResource ? 50 : 16;
             if (clock.Interval != interval) clock.Interval = interval;
             bool enable = motion && active && Visible;
             if (enable != clock.Enabled)
@@ -158,7 +177,7 @@ namespace Eos.Nexus
             args.Graphics.CompositingMode = CompositingMode.SourceCopy;
             args.Graphics.DrawImage(background, clip, clip, GraphicsUnit.Pixel);
             args.Graphics.CompositingMode = CompositingMode.SourceOver;
-            if (clock.Enabled) DrawMotion(args.Graphics);
+            if (clock.Enabled && anchors != null) DrawMotion(args.Graphics);
         }
 
         protected override void OnPaintBackground(PaintEventArgs args) { }
@@ -170,41 +189,59 @@ namespace Eos.Nexus
             Invalidate();
         }
 
+        private float CoreR { get { return flow ? 100f : CoreRadius; } }
+
         private void NextFrame()
         {
             if (needsRedraw || anchors == null) { Invalidate(); return; }
-            float radius = (flow ? 86 : 95) + (lowResource ? 1 : 32);
-            var current = ScreenBounds(Circle(anchors["core"], radius));
+            var current = ScreenBounds(Circle(anchors["core"], CoreR + 36));
             double seconds = time.Elapsed.TotalSeconds;
             foreach (var node in nodes)
             {
                 if (node.Key == "core" || !node.Active) continue;
                 PointF packet;
-                if (PacketPosition(EdgeOrigin(node), anchors[node.Key], node, seconds, out packet))
-                    current = Rectangle.Union(current, ScreenBounds(Circle(packet, 9)));
+                PointF[] edge;
+                if (edges.TryGetValue(node.Key, out edge) && PacketPosition(edge, node, seconds, out packet))
+                    current = Rectangle.Union(current, ScreenBounds(Circle(packet, 14)));
             }
             var invalid = lastMotion.IsEmpty ? current : Rectangle.Union(current, lastMotion);
             lastMotion = current;
             Invalidate(Rectangle.Intersect(invalid, ClientRectangle));
         }
 
+        private float BaseScale() { return Math.Max(.1f, Math.Min(Width / DesignWidth, Height / DesignHeight)); }
+        private float WorldScale() { return BaseScale() * zoom; }
+        private float WorldWidth() { return Width / BaseScale(); }
+
+        private PointF Origin()
+        {
+            return new PointF(Width / 2f + pan.X, Height / 2f + pan.Y + YShift * WorldScale());
+        }
+
         private Rectangle ScreenBounds(RectangleF area)
         {
             float scale = WorldScale();
-            float x = Width / 2f + pan.X;
-            float y = Height / 2f + pan.Y;
-            return Rectangle.FromLTRB((int)Math.Floor(x + area.Left * scale) - 2,
-                (int)Math.Floor(y + area.Top * scale) - 2, (int)Math.Ceiling(x + area.Right * scale) + 2,
-                (int)Math.Ceiling(y + area.Bottom * scale) + 2);
+            var o = Origin();
+            return Rectangle.FromLTRB((int)Math.Floor(o.X + area.Left * scale) - 2,
+                (int)Math.Floor(o.Y + area.Top * scale) - 2, (int)Math.Ceiling(o.X + area.Right * scale) + 2,
+                (int)Math.Ceiling(o.Y + area.Bottom * scale) + 2);
         }
 
         private void PrepareWorld(Graphics graphics)
         {
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            graphics.TranslateTransform(Width / 2f + pan.X, Height / 2f + pan.Y);
+            var o = Origin();
+            graphics.TranslateTransform(o.X, o.Y);
             float scale = WorldScale();
             graphics.ScaleTransform(scale, scale);
+        }
+
+        private PointF World(Point point)
+        {
+            float scale = WorldScale();
+            var o = Origin();
+            return new PointF((point.X - o.X) / scale, (point.Y - o.Y) / scale);
         }
 
         private void DrawScene(Graphics graphics)
@@ -212,37 +249,177 @@ namespace Eos.Nexus
             graphics.Clear(BackColor);
             DrawGrid(graphics);
             PrepareWorld(graphics);
-            PointF center = flow ? new PointF(-315, 10) : new PointF(0, TwoColumns() ? 14 : 4);
-            PointF router = flow ? new PointF(-315, -174) : new PointF(0, TwoColumns() ? -158 : -199);
             hits.Clear();
-
-            if (!flow)
-            {
-                using (var orbit = new Pen(Palette.With(Palette.Cyan, 41)))
-                {
-                    graphics.DrawEllipse(orbit, -362, -206, 724, 429);
-                    orbit.DashStyle = DashStyle.Dot;
-                    graphics.DrawEllipse(orbit, -326, -180, 652, 375);
-                    graphics.DrawEllipse(orbit, -144, -140, 288, 288);
-                }
-            }
-
-            anchors = LayoutNodes(center, router);
+            edges.Clear();
+            anchors = LayoutNodes();
+            if (!flow) DrawOrbits(graphics);
             foreach (var node in nodes.Where(x => x.Key != "core"))
-                DrawEdge(graphics, EdgeOrigin(node), anchors[node.Key], node);
+                DrawEdge(graphics, node);
             DrawCore(graphics, anchors["core"]);
             foreach (var node in nodes.Where(x => x.Key != "core"))
-                DrawNode(graphics, anchors[node.Key], node);
+                DrawNode(graphics, node);
             graphics.ResetTransform();
             using (var muted = new SolidBrush(Palette.Muted))
-                graphics.DrawString(subtitle, Palette.Small, muted, 12, Height - 21);
+                graphics.DrawString(subtitle, Palette.Small, muted, UiScale.Px(12), Height - Palette.Small.Height - UiScale.Px(6));
         }
 
-        private PointF EdgeOrigin(GraphNode node)
+        private void DrawOrbits(Graphics graphics)
         {
+            float wide = Math.Max(0f, WorldWidth() - DesignWidth) / 2f;
+            using (var orbit = new Pen(Palette.With(Palette.Cyan, 46), 1.2f))
+            {
+                graphics.DrawEllipse(orbit, -252 - wide * .35f, -224, 504 + wide * .7f, 448);
+                orbit.DashStyle = DashStyle.Dot;
+                orbit.Color = Palette.With(Palette.Cyan, 36);
+                graphics.DrawEllipse(orbit, -290 - wide * .45f, -243, 580 + wide * .9f, 486);
+                graphics.DrawEllipse(orbit, -165, -165, 330, 330);
+            }
+            using (var axis = new Pen(Palette.With(Palette.Cyan, 52), 1f) { DashStyle = DashStyle.Dash })
+            {
+                var router = anchors["router"];
+                graphics.DrawLine(axis, 0, router.Y + 23, 0, -CoreRadius);
+                PointF gate;
+                if (anchors.TryGetValue("gate", out gate)) graphics.DrawLine(axis, 0, CoreRadius, 0, gate.Y - 22);
+            }
+        }
+
+        private static bool IsLeft(GraphNode node)
+        {
+            return node.Key != "core" && node.Key != "router" && node.Key != "gate" && node.Key != "recovery"
+                && !node.Key.StartsWith("agent:", StringComparison.Ordinal) && node.Key != "more";
+        }
+
+        private Dictionary<string, PointF> LayoutNodes()
+        {
+            var map = new Dictionary<string, PointF>();
+            sizes.Clear();
+            float wide = WorldWidth();
+            if (flow)
+            {
+                float coreX = -wide / 2f + 190f;
+                map["core"] = new PointF(coreX, 0);
+                var rest = nodes.Where(x => x.Key != "core").ToList();
+                int perColumn = Math.Max(1, (int)Math.Ceiling(rest.Count / 2.0));
+                float step = Math.Min(48f, 500f / perColumn);
+                for (int i = 0; i < rest.Count; i++)
+                {
+                    int column = i / perColumn, row = i % perColumn;
+                    int rows = column == 0 ? perColumn : rest.Count - perColumn;
+                    float x = coreX + 120 + 170 + column * 320f;
+                    float y = (row - (rows - 1) / 2f) * step;
+                    map[rest[i].Key] = new PointF(x, y);
+                    sizes[rest[i].Key] = new SizeF(290f, Math.Min(40f, step - 7));
+                }
+            }
+            else
+            {
+                map["core"] = PointF.Empty;
+                map["router"] = new PointF(0, -251);
+                sizes["router"] = new SizeF(264, 46);
+                map["gate"] = new PointF(0, 215);
+                sizes["gate"] = new SizeF(330, 44);
+                map["recovery"] = new PointF(0, 267);
+                sizes["recovery"] = new SizeF(330, 34);
+                float columnX = wide / 2f - 19f - NodeWidth / 2f;
+                var left = nodes.Where(IsLeft).OrderBy(x => { int i = Array.IndexOf(LeftOrder, x.Key); return i < 0 ? 99 : i; }).ToList();
+                var right = nodes.Where(x => x.Key.StartsWith("agent:", StringComparison.Ordinal) || x.Key == "more").ToList();
+                Column(map, left, -columnX);
+                Column(map, right, columnX);
+            }
+            foreach (string key in map.Keys.ToList())
+            {
+                PointF custom;
+                if (moved.TryGetValue(key, out custom)) map[key] = custom;
+            }
+            return map;
+        }
+
+        private void Column(Dictionary<string, PointF> map, List<GraphNode> column, float x)
+        {
+            int rows = Math.Max(8, column.Count);
+            float step = Math.Min(49f, 392f / rows);
+            for (int i = 0; i < column.Count; i++)
+            {
+                map[column[i].Key] = new PointF(x, -23.5f + (i - (column.Count - 1) / 2f) * step);
+                sizes[column[i].Key] = new SizeF(NodeWidth, Math.Min(40f, step - 8f));
+            }
+        }
+
+        private SizeF SizeOf(string key)
+        {
+            SizeF size;
+            return sizes.TryGetValue(key, out size) ? size : new SizeF(NodeWidth, 40);
+        }
+
+        // Edge geometry: from the core (or the parent agent) to the facing edge of the node.
+        private PointF[] EdgeOf(GraphNode node)
+        {
+            PointF target = anchors[node.Key];
+            var size = SizeOf(node.Key);
             PointF start;
-            return node.Parent != null && node.Parent != node.Key && anchors.TryGetValue(node.Parent, out start)
-                ? start : anchors["core"];
+            bool childOfAgent = node.Parent != null && node.Parent != node.Key && anchors.TryGetValue(node.Parent, out start);
+            PointF core = anchors["core"];
+            PointF from, to;
+            if (flow)
+            {
+                from = childOfAgent ? new PointF(anchors[node.Parent].X + SizeOf(node.Parent).Width / 2, anchors[node.Parent].Y) : new PointF(core.X + CoreR, core.Y);
+                to = new PointF(target.X - size.Width / 2, target.Y);
+            }
+            else if (childOfAgent)
+            {
+                var parent = anchors[node.Parent];
+                bool leftSide = target.X < 0;
+                from = new PointF(parent.X + (leftSide ? 1 : -1) * SizeOf(node.Parent).Width / 2, parent.Y);
+                to = new PointF(target.X + (leftSide ? 1 : -1) * size.Width / 2, target.Y);
+            }
+            else if (node.Key == "router") { from = new PointF(core.X, core.Y - CoreR); to = new PointF(target.X, target.Y + size.Height / 2); }
+            else if (node.Key == "gate") { from = new PointF(core.X, core.Y + CoreR); to = new PointF(target.X, target.Y - size.Height / 2); }
+            else if (node.Key == "recovery")
+            {
+                PointF gate;
+                float gateY = anchors.TryGetValue("gate", out gate) ? gate.Y + SizeOf("gate").Height / 2 : core.Y + CoreR;
+                from = new PointF(core.X, gateY); to = new PointF(target.X, target.Y - size.Height / 2);
+            }
+            else if (target.X < core.X) { from = new PointF(core.X - CoreR, core.Y); to = new PointF(target.X + size.Width / 2, target.Y); }
+            else { from = new PointF(core.X + CoreR, core.Y); to = new PointF(target.X - size.Width / 2, target.Y); }
+            return new[] { from, to };
+        }
+
+        private static PointF[] Curve(PointF[] edge)
+        {
+            float x = edge[1].X - edge[0].X, y = edge[1].Y - edge[0].Y;
+            bool vertical = Math.Abs(x) < Math.Abs(y) * .2f;
+            if (vertical)
+                return new[] { edge[0], new PointF(edge[0].X, edge[0].Y + y * .4f), new PointF(edge[1].X, edge[1].Y - y * .4f), edge[1] };
+            return new[] { edge[0], new PointF(edge[0].X + x * .48f, edge[0].Y), new PointF(edge[1].X - x * .48f, edge[1].Y), edge[1] };
+        }
+
+        private void DrawEdge(Graphics graphics, GraphNode node)
+        {
+            var edge = EdgeOf(node);
+            edges[node.Key] = edge;
+            if (node.Key == "router" || node.Key == "gate" || node.Key == "recovery") return;
+            var curve = Curve(edge);
+            bool emphasized = node.Active || node.Key == selected;
+            if (emphasized)
+                using (var glow = new Pen(Palette.With(node.Accent, 36), 6f))
+                    graphics.DrawBezier(glow, curve[0], curve[1], curve[2], curve[3]);
+            using (var pen = new Pen(Palette.With(node.Accent, emphasized ? 205 : 120), emphasized ? 2f : 1.3f))
+                graphics.DrawBezier(pen, curve[0], curve[1], curve[2], curve[3]);
+            using (var dot = new SolidBrush(Palette.With(node.Accent, emphasized ? 255 : 190)))
+                graphics.FillEllipse(dot, edge[1].X - 3.5f, edge[1].Y - 3.5f, 7, 7);
+        }
+
+        private static bool PacketPosition(PointF[] edge, GraphNode node, double seconds, out PointF point)
+        {
+            var curve = Curve(edge);
+            float t = (float)((seconds * .27 + (uint)node.Key.GetHashCode() % 73 / 73.0) % 1);
+            point = PointF.Empty;
+            float u = 1 - t;
+            float px = u * u * u * curve[0].X + 3 * u * u * t * curve[1].X + 3 * u * t * t * curve[2].X + t * t * t * curve[3].X;
+            float py = u * u * u * curve[0].Y + 3 * u * u * t * curve[1].Y + 3 * u * t * t * curve[2].Y + t * t * t * curve[3].Y;
+            point = new PointF(px, py);
+            return true;
         }
 
         private void DrawMotion(Graphics graphics)
@@ -250,170 +427,130 @@ namespace Eos.Nexus
             double seconds = time.Elapsed.TotalSeconds;
             PrepareWorld(graphics);
             var point = anchors["core"];
-            float radius = flow ? 86 : 95;
-            float angle = (float)(seconds * 27 % 360);
-            DrawRing(graphics, point, radius - 7, Palette.Cyan, angle, 35);
-            DrawRing(graphics, point, radius - 15, Palette.Violet, -angle * 1.4f, 48);
+            float radius = CoreR;
+            float angle = (float)(seconds * 40 % 360);
+            DrawRing(graphics, point, radius - 12, Palette.Cyan, angle, 52, 3.2f);
+            DrawRing(graphics, point, radius - 25, Palette.Violet, -angle * 1.3f, 70, 3.0f);
             if (!lowResource)
             {
-                float progress = (float)(seconds % 2.5 / 2.5);
-                using (var pulse = new Pen(Palette.With(Palette.Cyan, (int)(105 * (1 - progress)))))
-                    graphics.DrawEllipse(pulse, Circle(point, radius + progress * 31));
+                float progress = (float)(seconds % 2.8 / 2.8);
+                using (var pulse = new Pen(Palette.With(Palette.Cyan, (int)(120 * (1 - progress))), 1.6f))
+                    graphics.DrawEllipse(pulse, Circle(point, radius + progress * 34));
             }
             foreach (var node in nodes)
-                if (node.Key != "core" && node.Active)
-                    DrawPacket(graphics, EdgeOrigin(node), anchors[node.Key], node, seconds);
+            {
+                PointF[] edge;
+                if (node.Key != "core" && node.Active && edges.TryGetValue(node.Key, out edge)) DrawPacket(graphics, edge, node, seconds);
+            }
             graphics.ResetTransform();
         }
 
         private void DrawGrid(Graphics graphics)
         {
-            using (var brush = new SolidBrush(Color.FromArgb(33, 53, 72)))
-                for (int y = 13; y < Height; y += 18)
-                    for (int x = 13; x < Width; x += 18)
+            using (var brush = new SolidBrush(Color.FromArgb(30, 48, 66)))
+            {
+                int step = Math.Max(14, UiScale.Px(20));
+                for (int y = step / 2; y < Height; y += step)
+                    for (int x = step / 2; x < Width; x += step)
                         graphics.FillRectangle(brush, x, y, 1, 1);
-        }
-
-        private Dictionary<string, PointF> LayoutNodes(PointF center, PointF router)
-        {
-            var anchors = new Dictionary<string, PointF> { { "core", center }, { "router", router } };
-            var outer = nodes.Where(x => x.Key != "router" && x.Key != "core").ToList();
-            int half = (outer.Count + 1) / 2;
-            // The scene is height-limited on a wide control: spread the two node columns over the free
-            // width instead of leaving the sides empty. Never narrower than the original +-312 layout.
-            float baseScale = Math.Max(.1f, Math.Min(Width / 872f, Height / WorldHeight()));
-            float reach = Math.Max(340f, Math.Min(560f, Width / (2f * baseScale) - 175f));
-            for (int index = 0; index < outer.Count; index++)
-            {
-                int side = index < half ? 0 : 1;
-                int row = index - side * half;
-                int count = Math.Max(1, side == 0 ? half : outer.Count - half);
-                float x, y;
-                if (TwoColumns())
-                {
-                    // Two node columns per side: far shorter graph, so the core and nodes stay large.
-                    int rows = (count + 1) / 2;
-                    int column = row / rows, line = row % rows;
-                    float spacingTwo = Math.Min(56, 300f / rows);
-                    y = (line - (rows - 1) / 2f) * spacingTwo + 22;
-                    float outerX = reach, innerX = reach - 225;
-                    x = side == 0 ? -(column == 0 ? outerX : innerX) : (column == 0 ? outerX : innerX);
-                }
-                else
-                {
-                    float spacing = Math.Min(56, 400f / count);
-                    y = (row - (count - 1) / 2f) * spacing + 18;
-                    x = flow ? 16 + side * 251 : (side == 0 ? -reach : reach);
-                }
-                anchors[outer[index].Key] = new PointF(x, y);
-            }
-            foreach (string key in anchors.Keys.ToList())
-            {
-                PointF custom;
-                if (moved.TryGetValue(key, out custom)) anchors[key] = custom;
-            }
-            return anchors;
-        }
-
-        private void DrawEdge(Graphics graphics, PointF from, PointF to, GraphNode node)
-        {
-            float x = to.X - from.X;
-            PointF a = new PointF(from.X + x * .44f, from.Y);
-            PointF b = new PointF(to.X - x * .44f, to.Y);
-            bool emphasized = node.Active || node.Key == selected;
-            using (var pen = new Pen(Palette.With(node.Accent, emphasized ? 179 : 62), emphasized ? 1.8f : 1.05f))
-            {
-                if (!emphasized) pen.DashStyle = DashStyle.Dash;
-                graphics.DrawBezier(pen, from, a, b, to);
             }
         }
 
-        private static bool PacketPosition(PointF from, PointF to, GraphNode node, double seconds, out PointF point)
-        {
-            float x = to.X - from.X;
-            PointF a = new PointF(from.X + x * .44f, from.Y);
-            PointF b = new PointF(to.X - x * .44f, to.Y);
-            float t = (float)((seconds * .29 + (uint)node.Key.GetHashCode() % 73 / 73.0) % 1);
-            // Hide the endpoints while packets pass beneath the node cards.
-            point = PointF.Empty;
-            if (t < .21 || t > .83) return false;
-            float u = 1 - t;
-            float px = u * u * u * from.X + 3 * u * u * t * a.X + 3 * u * t * t * b.X + t * t * t * to.X;
-            float py = u * u * u * from.Y + 3 * u * u * t * a.Y + 3 * u * t * t * b.Y + t * t * t * to.Y;
-            point = new PointF(px, py);
-            return true;
-        }
-
-        private static void DrawPacket(Graphics graphics, PointF from, PointF to, GraphNode node, double seconds)
+        private static void DrawPacket(Graphics graphics, PointF[] edge, GraphNode node, double seconds)
         {
             PointF point;
-            if (!PacketPosition(from, to, node, seconds, out point)) return;
-            using (var glow = new SolidBrush(Palette.With(node.Accent, 54)))
-            using (var packet = new SolidBrush(node.Accent))
+            if (!PacketPosition(edge, node, seconds, out point)) return;
+            using (var halo = new SolidBrush(Palette.With(node.Accent, 40)))
+            using (var glow = new SolidBrush(Palette.With(node.Accent, 90)))
+            using (var packet = new SolidBrush(Color.White))
             {
-                graphics.FillEllipse(glow, point.X - 8, point.Y - 8, 16, 16);
-                graphics.FillEllipse(packet, point.X - 3, point.Y - 3, 6, 6);
+                graphics.FillEllipse(halo, point.X - 11, point.Y - 11, 22, 22);
+                graphics.FillEllipse(glow, point.X - 6.5f, point.Y - 6.5f, 13, 13);
+                graphics.FillEllipse(packet, point.X - 2.8f, point.Y - 2.8f, 5.6f, 5.6f);
             }
         }
 
         private void DrawCore(Graphics graphics, PointF point)
         {
             var core = nodes.FirstOrDefault(x => x.Key == "core");
-            float radius = flow ? 86 : 95;
+            float radius = CoreR;
             hits["core"] = Circle(point, radius);
             if (!lowResource)
-                for (int index = 4; index > 0; index--)
-                    using (var glow = new SolidBrush(Palette.With(Palette.Cyan, 6)))
-                        graphics.FillEllipse(glow, Circle(point, radius + index * 12));
-            using (var outer = new SolidBrush(Color.FromArgb(9, 28, 40)))
-            using (var inner = new SolidBrush(Color.FromArgb(12, 41, 56)))
-            using (var border = new Pen(Palette.With(Palette.Cyan, 207), 1.5f))
+                for (int index = 6; index > 0; index--)
+                    using (var glow = new SolidBrush(Palette.With(Palette.Cyan, 5)))
+                        graphics.FillEllipse(glow, Circle(point, radius + index * 11));
+            using (var outer = new SolidBrush(Color.FromArgb(9, 26, 38)))
+            using (var inner = new SolidBrush(Color.FromArgb(11, 38, 52)))
+            using (var border = new Pen(Palette.With(Palette.Cyan, 215), 1.8f))
+            using (var innerBorder = new Pen(Palette.With(Palette.Cyan, 130), 1.2f))
             {
                 graphics.FillEllipse(outer, Circle(point, radius));
                 graphics.DrawEllipse(border, Circle(point, radius));
-                graphics.FillEllipse(inner, Circle(point, radius - 27));
-                graphics.DrawEllipse(border, Circle(point, radius - 27));
+                graphics.FillEllipse(inner, Circle(point, radius * .70f));
+                graphics.DrawEllipse(innerBorder, Circle(point, radius * .70f));
             }
-
             if (!clock.Enabled)
             {
-                DrawRing(graphics, point, radius - 7, Palette.Cyan, 0, 35);
-                DrawRing(graphics, point, radius - 15, Palette.Violet, 0, 48);
+                DrawRing(graphics, point, radius - 12, Palette.Cyan, 20, 52, 3.2f);
+                DrawRing(graphics, point, radius - 25, Palette.Violet, 200, 70, 3.0f);
             }
-            TextAt(graphics, "EOS CORE", Palette.Label, Palette.Muted, point.X, point.Y - 35);
-            TextAt(graphics, "CEO", Palette.Core, Palette.Cyan, point.X, point.Y - 4);
-            TextAt(graphics, core == null ? "UNKNOWN" : core.Status, Palette.Mono,
-                core == null ? Palette.Muted : Palette.Status(core.Status), point.X, point.Y + 42);
+            float s = radius / CoreRadius;
+            TextAt(graphics, "EOS CORE", coreCaption, Palette.Muted, point.X, point.Y - 46 * s, 160);
+            TextAt(graphics, "CEO", coreBig, Palette.Cyan, point.X, point.Y - 3 * s, 190);
+            TextAt(graphics, "CHIEF ARCHITECT", coreSmall, Palette.Text, point.X, point.Y + 44 * s, 170);
+            TextAt(graphics, core == null ? "UNKNOWN" : core.Status, coreSmall,
+                core == null ? Palette.Muted : Palette.Status(core.Status), point.X, point.Y + 62 * s, 170);
         }
 
-        private static void DrawRing(Graphics graphics, PointF point, float radius, Color color, float angle, float sweep)
+        private static void DrawRing(Graphics graphics, PointF point, float radius, Color color, float angle, float sweep, float width)
         {
-            using (var pen = new Pen(color, 2.3f))
-            {
-                pen.StartCap = LineCap.Round;
-                pen.EndCap = LineCap.Round;
-                for (int index = 0; index < 4; index++)
-                    graphics.DrawArc(pen, Circle(point, radius), angle + index * 90, sweep);
-            }
+            for (int pass = 0; pass < 2; pass++)
+                using (var pen = new Pen(pass == 0 ? Palette.With(color, 48) : color, pass == 0 ? width * 2.6f : width))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    graphics.DrawArc(pen, Circle(point, radius), angle, sweep);
+                    graphics.DrawArc(pen, Circle(point, radius), angle + 180, sweep * .62f);
+                }
         }
 
-        private void DrawNode(Graphics graphics, PointF point, GraphNode node)
+        private void DrawNode(Graphics graphics, GraphNode node)
         {
+            PointF point = anchors[node.Key];
+            var size = SizeOf(node.Key);
             bool emphasized = node.Active || node.Key == selected;
-            float width = flow ? 184 : 216;
-            var bounds = new RectangleF(point.X - width / 2, point.Y - 20, width, 40);
+            var bounds = new RectangleF(point.X - size.Width / 2, point.Y - size.Height / 2, size.Width, size.Height);
             hits[node.Key] = bounds;
-            using (var path = Rounded(bounds, 7))
-            using (var fill = new SolidBrush(emphasized ? Color.FromArgb(17, 38, 54) : Palette.Panel))
-            using (var pen = new Pen(Palette.With(node.Accent, emphasized ? 235 : 123), emphasized ? 1.6f : 1))
-            using (var dot = new SolidBrush(node.Active ? Palette.Cyan : Palette.With(node.Accent, 146)))
+            bool gate = node.Key == "gate";
+            Color accent = gate ? Palette.Green : node.Accent;
+            using (var path = Rounded(bounds, 6))
             {
-                graphics.FillPath(fill, path);
-                graphics.DrawPath(pen, path);
-                graphics.FillEllipse(dot, bounds.Left + 11, bounds.Top + 10, 6, 6);
+                if (emphasized)
+                    using (var glow = new Pen(Palette.With(accent, 40), 5f))
+                        graphics.DrawPath(glow, path);
+                using (var fill = new LinearGradientBrush(bounds, gate ? Color.FromArgb(13, 41, 36) : Color.FromArgb(17, 38, 56),
+                    gate ? Color.FromArgb(10, 31, 28) : Color.FromArgb(11, 26, 41), 90f))
+                using (var pen = new Pen(Palette.With(accent, emphasized ? 240 : 150), emphasized ? 1.8f : 1.2f))
+                {
+                    graphics.FillPath(fill, path);
+                    graphics.DrawPath(pen, path);
+                }
             }
-            TextAt(graphics, node.Name, Palette.Label, Palette.Text, point.X, point.Y - 6, width - 35);
-            TextAt(graphics, node.Status, Palette.Small, Palette.Status(node.Status), point.X, point.Y + 10, width - 24);
+            if (node.Key != "router" && node.Key != "gate" && node.Key != "recovery")
+                using (var dot = new SolidBrush(node.Active ? Palette.Cyan : Palette.With(accent, 170)))
+                    graphics.FillEllipse(dot, bounds.Left + 11, point.Y - 3, 6, 6);
+            bool tall = size.Height >= 36;
+            string sub = node.Key == "router" ? "TASK · RISK · PROJECT" : gate && node.Status == "UNKNOWN" ? "VERIFY · REVIEW · PROVE"
+                : node.Key == "recovery" ? null : node.Status;
+            Color subTone = node.Key == "router" ? Palette.Green : gate && node.Status == "UNKNOWN" ? Palette.Muted : Palette.Status(node.Status);
+            if (sub == null)
+                TextAt(graphics, node.Name, nodeTitle, Palette.Text, point.X, point.Y, size.Width - 30);
+            else
+            {
+                float lift = tall ? 7.5f : 6.5f;
+                TextAt(graphics, node.Name, nodeTitle, gate ? Palette.Green : Palette.Text, point.X, point.Y - lift, size.Width - 40);
+                TextAt(graphics, sub, nodeStatus, subTone, point.X, point.Y + lift + 1f, size.Width - 40);
+            }
         }
 
         private static GraphicsPath Rounded(RectangleF rectangle, float radius)
@@ -442,27 +579,18 @@ namespace Eos.Nexus
             return cached;
         }
 
-        private static void TextAt(Graphics graphics, string value, Font font, Color color, float x, float y, float width = 170)
+        private static void TextAt(Graphics graphics, string value, Font font, Color color, float x, float y, float width)
         {
             var world = WorldFont(font, UiScale.WorldFont(graphics));
             using (var brush = new SolidBrush(color))
             using (var style = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center,
                 Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                graphics.DrawString(value, world, brush, new RectangleF(x - width / 2, y - 29, width, 58), style);
+                graphics.DrawString(value, world, brush, new RectangleF(x - width / 2, y - 24, width, 48), style);
         }
 
         private static RectangleF Circle(PointF point, float radius)
         {
             return new RectangleF(point.X - radius, point.Y - radius, radius * 2, radius * 2);
-        }
-
-        private bool TwoColumns() { return !flow && Width >= Height * 1.9f && nodes.Count(x => x.Key != "router" && x.Key != "core") > 6; }
-        private float WorldHeight() { return TwoColumns() ? 450f : 545f; }
-        private float WorldScale() { return Math.Max(.1f, Math.Min(Width / 872f, Height / WorldHeight())) * zoom; }
-        private PointF World(Point point)
-        {
-            float scale = WorldScale();
-            return new PointF((point.X - Width / 2f - pan.X) / scale, (point.Y - Height / 2f - pan.Y) / scale);
         }
 
         protected override void OnMouseDown(MouseEventArgs args)
@@ -477,18 +605,15 @@ namespace Eos.Nexus
             if (dragging != null && Selected != null) Selected(dragging);
             else if (args.Button == MouseButtons.Left && Selected != null)
             {
-                // Edge hit test is against the same Bézier shape as the renderer.
                 foreach (var node in nodes.Where(x => x.Key != "core"))
                 {
-                    RectangleF target, origin;
-                    if (!hits.TryGetValue(node.Key, out target) || !hits.TryGetValue(node.Parent ?? "core", out origin)) continue;
-                    var from = new PointF(origin.Left + origin.Width / 2, origin.Top + origin.Height / 2);
-                    var to = new PointF(target.Left + target.Width / 2, target.Top + target.Height / 2);
-                    float delta = (to.X - from.X) * .44f;
+                    PointF[] edge;
+                    if (!edges.TryGetValue(node.Key, out edge)) continue;
+                    var curve = Curve(edge);
                     using (var path = new GraphicsPath())
                     using (var outline = new Pen(Color.Black, 12))
                     {
-                        path.AddBezier(from, new PointF(from.X + delta, from.Y), new PointF(to.X - delta, to.Y), to);
+                        path.AddBezier(curve[0], curve[1], curve[2], curve[3]);
                         if (path.IsOutlineVisible(point, outline)) { Selected(node.Key); break; }
                     }
                 }
@@ -554,6 +679,8 @@ namespace Eos.Nexus
     internal sealed class Radar : Control
     {
         private List<Observation> observations = new List<Observation>();
+        private int allow, ask, deny;
+        private string caption = "";
 
         internal Radar()
         {
@@ -563,9 +690,11 @@ namespace Eos.Nexus
             AccessibleName = "Security event radar";
         }
 
-        internal void Update(List<Observation> events)
+        internal void Update(List<Observation> events, int allowed, int asked, int denied, string text)
         {
             observations = events;
+            allow = allowed; ask = asked; deny = denied; caption = text;
+            AccessibleName = "Security event radar. " + text;
             Invalidate();
         }
 
@@ -573,20 +702,28 @@ namespace Eos.Nexus
         {
             base.OnPaint(args);
             var graphics = args.Graphics;
+            graphics.Clear(BackColor);
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            float radius = Math.Max(2, Math.Min(Width, Height) / 2f - 7);
-            float x = Width / 2f, y = Height / 2f;
-            using (var fill = new SolidBrush(Color.FromArgb(8, 25, 23)))
-            using (var tick = new Pen(Palette.With(Palette.Green, 76)))
+            int footer = Palette.Body.Height * 2 + UiScale.Px(10);
+            float radius = Math.Max(2, Math.Min(Width / 2f - 4, (Height - footer) / 2f - 2));
+            float x = Width / 2f, y = radius + 2;
+            using (var fill = new SolidBrush(Color.FromArgb(8, 27, 25)))
+            using (var tick = new Pen(Palette.With(Palette.Green, 80)))
+            using (var rim = new Pen(Palette.With(Palette.Green, 150), 1.4f))
             {
                 graphics.FillEllipse(fill, x - radius, y - radius, radius * 2, radius * 2);
-                for (int index = 1; index <= 3; index++)
+                graphics.DrawEllipse(rim, x - radius, y - radius, radius * 2, radius * 2);
+                for (int index = 1; index <= 2; index++)
                 {
                     float r = radius * index / 3;
                     graphics.DrawEllipse(tick, x - r, y - r, 2 * r, 2 * r);
                 }
                 graphics.DrawLine(tick, x - radius, y, x + radius, y);
                 graphics.DrawLine(tick, x, y - radius, x, y + radius);
+                using (var sweep = new SolidBrush(Palette.With(Palette.Green, 46)))
+                    graphics.FillPie(sweep, x - radius, y - radius, radius * 2, radius * 2, 8, 58);
+                using (var edge = new Pen(Palette.With(Palette.Green, 190), 1.4f))
+                    graphics.DrawLine(edge, x, y, x + (float)Math.Cos(8 * Math.PI / 180) * radius, y + (float)Math.Sin(8 * Math.PI / 180) * radius);
             }
             var recent = observations.Reverse<Observation>().Take(30).ToArray();
             for (int i = 0; i < recent.Length; i++)
@@ -594,10 +731,24 @@ namespace Eos.Nexus
                 var status = recent[i].Verdict.Length > 0 ? recent[i].Verdict : recent[i].Status;
                 double angle = (uint)recent[i].Id.GetHashCode() % 360 * Math.PI / 180;
                 float r = radius * ((i % 3) + 1) / 4;
+                float dot = UiScale.Px(3);
                 using (var signal = new SolidBrush(Palette.Status(status)))
-                    graphics.FillEllipse(signal, x + (float)Math.Cos(angle) * r - 2.6f,
-                        y + (float)Math.Sin(angle) * r - 2.6f, 5.2f, 5.2f);
+                    graphics.FillEllipse(signal, x + (float)Math.Cos(angle) * r - dot, y + (float)Math.Sin(angle) * r - dot, dot * 2, dot * 2);
             }
+            var flags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+            int top = (int)(y + radius) + UiScale.Px(6);
+            if (observations.Count == 0)
+            {
+                TextRenderer.DrawText(graphics, caption, Palette.Small, new Rectangle(0, top, Width, Height - top), Palette.Muted,
+                    flags | TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak);
+                return;
+            }
+            int third = Width / 3;
+            string[] labels = { "ALLOW " + allow, "ASK " + ask, "DENY " + deny };
+            Color[] tones = { Palette.Green, Palette.Amber, Palette.Red };
+            for (int i = 0; i < 3; i++)
+                TextRenderer.DrawText(graphics, labels[i], Palette.Label, new Rectangle(i * third, top, third, Palette.Body.Height + UiScale.Px(4)),
+                    tones[i], flags | TextFormatFlags.HorizontalCenter);
         }
     }
 }
