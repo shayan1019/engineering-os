@@ -456,7 +456,7 @@ namespace Eos.Nexus
             return new RectangleF(point.X - radius, point.Y - radius, radius * 2, radius * 2);
         }
 
-        private bool TwoColumns() { return !flow && nodes.Count(x => x.Key != "router" && x.Key != "core") > 6; }
+        private bool TwoColumns() { return !flow && Width >= Height * 1.9f && nodes.Count(x => x.Key != "router" && x.Key != "core") > 6; }
         private float WorldHeight() { return TwoColumns() ? 450f : 545f; }
         private float WorldScale() { return Math.Max(.1f, Math.Min(Width / 872f, Height / WorldHeight())) * zoom; }
         private PointF World(Point point)

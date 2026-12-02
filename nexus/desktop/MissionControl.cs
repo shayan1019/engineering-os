@@ -142,7 +142,7 @@ namespace Eos.Nexus
         private void Build()
         {
             int cardHeight = (InventoryCard.RequiredHeight() + UiScale.Px(8)) * 2;
-            int headerHeight = UiScale.Px(134), lowerRow = UiScale.Px(150), footerHeight = UiScale.Px(46);
+            int headerHeight = UiScale.Px(134), lowerRow = UiScale.Px(150), footerHeight = UiScale.Px(58);
             int lowerHeight = lowerRow * 2;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1,
                 BackColor = Palette.Obsidian, Margin = new Padding(0), Padding = UiScale.Px(12, 5, 12, 0) };
@@ -154,7 +154,7 @@ namespace Eos.Nexus
             scroller.Dock = DockStyle.Fill;
             scroller.AutoScroll = true;
             scroller.BackColor = Palette.Obsidian;
-            scroller.AutoScrollMinSize = new Size(UiScale.Px(1240),
+            scroller.AutoScrollMinSize = new Size(UiScale.Px(1100),
                 headerHeight + cardHeight + UiScale.Px(300) + lowerHeight + footerHeight + UiScale.Px(10));
             scroller.Controls.Add(root);
             Controls.Add(scroller);
@@ -173,8 +173,8 @@ namespace Eos.Nexus
             root.Controls.Add(strip, 0, 1);
 
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 76));
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
             root.Controls.Add(body, 0, 2);
             body.Controls.Add(topology, 0, 0);
             body.Controls.Add(BuildInspectors(), 1, 0);
