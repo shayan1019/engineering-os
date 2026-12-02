@@ -31,8 +31,8 @@
     {
       "source": "AGENTS.md",
       "path": "docs/control-plane.md",
-      "sha256": "B4FBA93A2B3D1F562D747A1138859FA7C15922E091C1FD0BC3EE1321D6C5BAFA",
-      "bytes": 7734
+      "sha256": "4668A738CB00E7145E0396244006AF3A5D197D887C3A32AF379BC0D74E4DCFE4",
+      "bytes": 3370
     },
     {
       "source": ".agents/eos/agents/architect.md",
@@ -43,8 +43,8 @@
     {
       "source": ".agents/eos/agents/chief-architect.md",
       "path": "engine/agents/chief-architect.md",
-      "sha256": "F6AF577AF2EC61D81C88DBE17327A68A449F78FFABE3E86939A77E01A6BF2AE6",
-      "bytes": 2636
+      "sha256": "EA191E22C3F7427DC8A3EA43E05419E56F0D12346D1F48381ECE53FD52530E2A",
+      "bytes": 1970
     },
     {
       "source": ".agents/eos/agents/evidence-analyst.md",
@@ -115,8 +115,8 @@
     {
       "source": ".agents/registry/GATES.json",
       "path": "engine/registry/GATES.json",
-      "sha256": "E4537F90432F5E79A0872B844991EA6E12A0015791046A580D82F531F72C0EAA",
-      "bytes": 7636
+      "sha256": "A52FCA979B91FC6B350C02EB89828869A4C7A77886F062E79DBAE0B1B7757E1F",
+      "bytes": 15790
     },
     {
       "source": ".agents/registry/ORCHESTRATORS.json",
@@ -133,8 +133,8 @@
     {
       "source": ".agents/registry/ROUTING_MAP.json",
       "path": "engine/registry/ROUTING_MAP.json",
-      "sha256": "06A432037D59930FA911FAA666C7FA2DFE9D7C3EF4B12FB00E4A4AE9B0362662",
-      "bytes": 5697
+      "sha256": "C5E6F6EA6C315A54A657C9B3484135D04648E05E3DE02886EC3E608137041086",
+      "bytes": 5799
     },
     {
       "source": ".agents/router/new_project.py",
@@ -145,14 +145,14 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "19D188978644411FA272B5EA827C5D3DAB9E4BE2B4A58F518F298863CAF62972",
-      "bytes": 19525
+      "sha256": "1D286EDE6AB0CB828BF39E3A20B57D62CDD4F605C049BA79F78811BCA77B2464",
+      "bytes": 35574
     },
     {
       "source": ".agents/router/route_tests.py",
       "path": "engine/router/route_tests.py",
-      "sha256": "F7EF81A772A953ABBBA41E3BED8F76C9C69D8B0E3DBE4EABA768DC4429A648A0",
-      "bytes": 21818
+      "sha256": "137D1095D1A9783472AA6D7C30FFB7DEC9210C45C560C21AAA13BE1A274A75B8",
+      "bytes": 23439
     },
     {
       "source": ".agents/router/validate_skills.py",
@@ -187,20 +187,20 @@
     {
       "source": ".agents/tools/_eos_paths.py",
       "path": "engine/tools/_eos_paths.py",
-      "sha256": "7A17F1EBB4F208299E08D46DC387F09430D434C38791C24681339D08F2C6A880",
-      "bytes": 5004
+      "sha256": "1B9B5A39A5B185CE9F9C7C79F2E0123403C7E601613E6F824A706858F06576CC",
+      "bytes": 14738
     },
     {
       "source": ".agents/tools/agent_dispatch_test.py",
       "path": "engine/tools/agent_dispatch_test.py",
-      "sha256": "69938E788F49D275A099236541BAE8C0205A79B4B93C04A5280061E571E7CB2B",
-      "bytes": 8393
+      "sha256": "DB3E7E41ED88C451AB173312F10DE9DCB9167D1566A737B007E722650C3B117C",
+      "bytes": 7935
     },
     {
       "source": ".agents/tools/agent_install.py",
       "path": "engine/tools/agent_install.py",
-      "sha256": "C842F964FCF56DF2967C45213F053FF3CAE24D791E8725C092EF6393F6CD1CA6",
-      "bytes": 25254
+      "sha256": "35634A85C37DA4B85AE070C4063CDD1045F081859304E96B0126F2553BAC85F5",
+      "bytes": 30803
     },
     {
       "source": ".agents/tools/apply_shell_policy.py",
@@ -217,8 +217,8 @@
     {
       "source": ".agents/tools/eos_activate.py",
       "path": "engine/tools/eos_activate.py",
-      "sha256": "0D2CC189DF5AB478248DBED5AD4D3FDBAEF8925B5963B25E678E8C21302AF3AB",
-      "bytes": 10996
+      "sha256": "836A3F2C8ECE3C49C6167766383AEF11F80F4C30AA8013BDFA710716C6C55B60",
+      "bytes": 18615
     },
     {
       "source": ".agents/tools/graph_freshness.py",
@@ -247,8 +247,8 @@
     {
       "source": ".agents/tools/plugin_install.py",
       "path": "engine/tools/plugin_install.py",
-      "sha256": "917BADF9D64C11EA3F75E233C080CCE872BF93AAF3D31A3E49B08CB32FBD9394",
-      "bytes": 6650
+      "sha256": "96E8E3BE101975C604F1F8B01896F32B315B240894744B31F29554D234C01E75",
+      "bytes": 8298
     },
     {
       "source": ".agents/tools/project_bootstrap.py",
@@ -259,8 +259,8 @@
     {
       "source": ".agents/tools/promote.py",
       "path": "engine/tools/promote.py",
-      "sha256": "E85921642EC46013E6049670EECC11AC1BA3DB1C112264F5582DB3477CD64D2D",
-      "bytes": 6753
+      "sha256": "8592033DC784A823DC805378BA90646BF0AA55D75DDBBB532392AE58AED8FC85",
+      "bytes": 10236
     },
     {
       "source": ".agents/tools/publish.py",
@@ -271,8 +271,8 @@
     {
       "source": ".agents/tools/quality_gate.py",
       "path": "engine/tools/quality_gate.py",
-      "sha256": "3A1DCDAF51D438338AFDDB4960CACDDAE5D4A0C2695B285BE24AD43A3DF0E389",
-      "bytes": 16766
+      "sha256": "91C0588636A55850916EEDDD4FB02C3DDCB80C65F02E6C798091A12BD8CF65BB",
+      "bytes": 27071
     },
     {
       "source": ".agents/tools/release_gate.py",
@@ -283,8 +283,8 @@
     {
       "source": ".agents/tools/runtime_permissions.py",
       "path": "engine/tools/runtime_permissions.py",
-      "sha256": "F6A57A81E91F0EB41811AE0F70D331DECEB044BC17F7D087F6051FF0B7B3C383",
-      "bytes": 25626
+      "sha256": "653A76F8577B3752A002D135C16DB0A0795C919F154CA8405574896FF8BEF26E",
+      "bytes": 26341
     },
     {
       "source": ".agents/tools/secret_scan.py",
@@ -295,8 +295,8 @@
     {
       "source": ".agents/tools/skill_index.py",
       "path": "engine/tools/skill_index.py",
-      "sha256": "B7EC229A7C799B962ECD539DA217942C9790C58EBE4F14BC7B8F99F7CF5DE12E",
-      "bytes": 28745
+      "sha256": "0E404676E793706B3930B7E7086D8713007867C49AA0DF9091554E60B8511CB2",
+      "bytes": 34291
     },
     {
       "source": ".agents/tools/snapshot.py",
