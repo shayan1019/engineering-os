@@ -65,7 +65,8 @@ class GateBinding(unittest.TestCase):
     def artifacts(self):
         folder = os.path.join(self.temp, "home", "evidence", "gates", "demo")
         names = sorted(os.listdir(folder)) if os.path.isdir(folder) else []
-        return [os.path.join(folder, n) for n in names if n.endswith(".json")]
+        found = [os.path.join(folder, n) for n in names if n.endswith(".json")]
+        return sorted(found, key=os.path.getmtime)
 
     def passed(self, suite="check", session="s1"):
         self.approve()
@@ -247,6 +248,13 @@ class GateBinding(unittest.TestCase):
         result = completion.check(self.workspace, "demo", "t", "ATOMIC", decision_id, "owner-session")
         gate_problems = [item for item in result["problems"] if item.startswith("gate:")]
         self.assertEqual(gate_problems, [], gate_problems)
+
+    def test_two_gate_runs_in_one_second_keep_both_records(self):
+        self.approve()
+        for session in ("a", "b", "c"):
+            result = self.tool("quality_gate.py", "run", "--project", "demo", "--suite", "check", "--session", session)
+            self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(self.artifacts()), 3)
 
     def test_a_suite_that_rewrites_the_project_does_not_attest_it(self):
         self.approve()

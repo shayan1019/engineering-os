@@ -443,7 +443,8 @@ def cmd_run(args) -> int:
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = os.path.join(EVIDENCE, args.project)
     os.makedirs(out_dir, exist_ok=True)
-    base = f"gate-{args.suite}-{stamp}"
+    # Two runs in one second must not overwrite each other's evidence.
+    base = f"gate-{args.suite}-{stamp}-{os.urandom(2).hex()}"
     log_path = os.path.join(out_dir, base + ".log")
     art_path = os.path.join(out_dir, base + ".json")
 
