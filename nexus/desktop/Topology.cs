@@ -212,8 +212,8 @@ namespace Eos.Nexus
             graphics.Clear(BackColor);
             DrawGrid(graphics);
             PrepareWorld(graphics);
-            PointF center = flow ? new PointF(-315, 10) : new PointF(0, 4);
-            PointF router = flow ? new PointF(-315, -174) : new PointF(0, -199);
+            PointF center = flow ? new PointF(-315, 10) : new PointF(0, TwoColumns() ? 14 : 4);
+            PointF router = flow ? new PointF(-315, -174) : new PointF(0, TwoColumns() ? -158 : -199);
             hits.Clear();
 
             if (!flow)
@@ -281,16 +281,30 @@ namespace Eos.Nexus
             int half = (outer.Count + 1) / 2;
             // The scene is height-limited on a wide control: spread the two node columns over the free
             // width instead of leaving the sides empty. Never narrower than the original +-312 layout.
-            float baseScale = Math.Max(.1f, Math.Min(Width / 872f, Height / 545f));
-            float reach = Math.Max(312f, Math.Min(620f, Width / (2f * baseScale) - 125f));
+            float baseScale = Math.Max(.1f, Math.Min(Width / 872f, Height / WorldHeight()));
+            float reach = Math.Max(340f, Math.Min(560f, Width / (2f * baseScale) - 175f));
             for (int index = 0; index < outer.Count; index++)
             {
                 int side = index < half ? 0 : 1;
                 int row = index - side * half;
                 int count = Math.Max(1, side == 0 ? half : outer.Count - half);
-                float spacing = Math.Min(56, 400f / count);
-                float y = (row - (count - 1) / 2f) * spacing + 18;
-                float x = flow ? 16 + side * 251 : (side == 0 ? -reach : reach);
+                float x, y;
+                if (TwoColumns())
+                {
+                    // Two node columns per side: far shorter graph, so the core and nodes stay large.
+                    int rows = (count + 1) / 2;
+                    int column = row / rows, line = row % rows;
+                    float spacingTwo = Math.Min(56, 300f / rows);
+                    y = (line - (rows - 1) / 2f) * spacingTwo + 22;
+                    float outerX = reach, innerX = reach - 225;
+                    x = side == 0 ? -(column == 0 ? outerX : innerX) : (column == 0 ? outerX : innerX);
+                }
+                else
+                {
+                    float spacing = Math.Min(56, 400f / count);
+                    y = (row - (count - 1) / 2f) * spacing + 18;
+                    x = flow ? 16 + side * 251 : (side == 0 ? -reach : reach);
+                }
                 anchors[outer[index].Key] = new PointF(x, y);
             }
             foreach (string key in anchors.Keys.ToList())
@@ -442,7 +456,9 @@ namespace Eos.Nexus
             return new RectangleF(point.X - radius, point.Y - radius, radius * 2, radius * 2);
         }
 
-        private float WorldScale() { return Math.Max(.1f, Math.Min(Width / 872f, Height / 545f)) * zoom; }
+        private bool TwoColumns() { return !flow && nodes.Count(x => x.Key != "router" && x.Key != "core") > 6; }
+        private float WorldHeight() { return TwoColumns() ? 450f : 545f; }
+        private float WorldScale() { return Math.Max(.1f, Math.Min(Width / 872f, Height / WorldHeight())) * zoom; }
         private PointF World(Point point)
         {
             float scale = WorldScale();

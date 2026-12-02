@@ -109,6 +109,7 @@ namespace Eos.Nexus
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
             Build();
+            DarkTheme.Apply(this);
             ActiveControl = hostTabs;
 
             Shown += (sender, args) =>
@@ -141,7 +142,7 @@ namespace Eos.Nexus
         private void Build()
         {
             int cardHeight = (InventoryCard.RequiredHeight() + UiScale.Px(8)) * 2;
-            int headerHeight = UiScale.Px(166), lowerRow = UiScale.Px(174), footerHeight = UiScale.Px(64);
+            int headerHeight = UiScale.Px(134), lowerRow = UiScale.Px(150), footerHeight = UiScale.Px(46);
             int lowerHeight = lowerRow * 2;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1,
                 BackColor = Palette.Obsidian, Margin = new Padding(0), Padding = UiScale.Px(12, 5, 12, 0) };
@@ -154,7 +155,7 @@ namespace Eos.Nexus
             scroller.AutoScroll = true;
             scroller.BackColor = Palette.Obsidian;
             scroller.AutoScrollMinSize = new Size(UiScale.Px(1240),
-                headerHeight + cardHeight + UiScale.Px(380) + lowerHeight + footerHeight + UiScale.Px(10));
+                headerHeight + cardHeight + UiScale.Px(300) + lowerHeight + footerHeight + UiScale.Px(10));
             scroller.Controls.Add(root);
             Controls.Add(scroller);
             root.Controls.Add(BuildHeader(), 0, 0);
@@ -241,16 +242,16 @@ namespace Eos.Nexus
         {
             var header = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1,
                 Margin = new Padding(0), BackColor = Palette.Obsidian };
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(52)));
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(34)));
-            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(40)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(48)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(0)));
+            header.RowStyles.Add(new RowStyle(SizeType.Absolute, UiScale.Px(38)));
             header.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var line = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = new Padding(0) };
             line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             line.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var title = new Label { Text = "EOS NEXUS", AutoSize = true, ForeColor = Palette.Text, Anchor = AnchorStyles.Left,
-                Font = new Font("Segoe UI Semibold", 26 * UiScale.FontRatio), Margin = new Padding(0, 0, UiScale.Px(16), 0) };
+                Font = new Font("Segoe UI Semibold", 24 * UiScale.FontRatio), Margin = new Padding(0, 0, UiScale.Px(16), 0) };
             line.Controls.Add(title, 0, 0);
             modeBadge.Font = Palette.Label;
             modeBadge.Size = new Size(UiScale.Px(118), UiScale.Px(28));
@@ -258,11 +259,10 @@ namespace Eos.Nexus
             modeBadge.Margin = new Padding(0);
             modeBadge.AccessibleName = L("Connection mode", "Bağlantı modu");
             line.Controls.Add(modeBadge, 1, 0);
-            header.Controls.Add(line, 0, 0);
-
             chips.Dock = DockStyle.Fill;
-            chips.Margin = new Padding(0, UiScale.Px(2), 0, UiScale.Px(4));
-            header.Controls.Add(chips, 0, 1);
+            chips.Margin = new Padding(UiScale.Px(16), UiScale.Px(10), 0, UiScale.Px(10));
+            line.Controls.Add(chips, 2, 0);
+            header.Controls.Add(line, 0, 0);
 
             hostTabs.Dock = DockStyle.Fill;
             hostTabs.Margin = new Padding(0, UiScale.Px(2), 0, UiScale.Px(4));

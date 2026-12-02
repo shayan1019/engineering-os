@@ -523,9 +523,11 @@ namespace Eos.Nexus
 
         internal CardData Data { get { return data; } }
 
+        private static int SummaryLines { get { return UiScale.Px(100) > 100 ? 3 : 2; } }
+
         internal static int RequiredHeight()
         {
-            return UiScale.Px(18) + Palette.Small.Height + Palette.Big.Height + UiScale.Px(4) + Palette.Small.Height * 3;
+            return UiScale.Px(18) + Palette.Small.Height + Palette.Big.Height + UiScale.Px(4) + Palette.Small.Height * SummaryLines;
         }
 
         internal void Show(CardData next)
@@ -606,7 +608,7 @@ namespace Eos.Nexus
             }
             if (unknown > 0) parts.Add(unknown + " " + (unknown == 1 ? "value" : "values") + " unknown (no session evidence)");
             string summary = string.Join("  ·  ", parts);
-            var summaryBox = new Rectangle(pad, y, captionWidth, Palette.Small.Height * 3);
+            var summaryBox = new Rectangle(pad, y, captionWidth, Palette.Small.Height * SummaryLines);
             var wrap = TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
             var need = TextRenderer.MeasureText(g, summary, Palette.Small, new Size(captionWidth, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
             if (need.Height > summaryBox.Height) { clipped++; names.Append(data.Title).Append(';'); }

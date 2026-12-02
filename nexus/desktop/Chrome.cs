@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Eos.Nexus
@@ -306,6 +307,39 @@ namespace Eos.Nexus
             Shape.Panel(g, ClientRectangle, Palette.With(ForeColor, 34), Palette.With(ForeColor, 190), Shape.Radius);
             TextRenderer.DrawText(g, Text, Font, ClientRectangle, ForeColor,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    // Dark scrollbars and edit-control chrome (the stock light scrollbars are the most visible
+    // leftover of the default Windows look). Applied to every control as it is created.
+    internal static class DarkTheme
+    {
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr handle, string app, string list);
+
+        internal static void Apply(Control control)
+        {
+            Hook(control);
+            foreach (Control child in control.Controls) Apply(child);
+        }
+
+        private static void Hook(Control control)
+        {
+            control.ControlAdded -= Added;
+            control.ControlAdded += Added;
+            control.HandleCreated -= Created;
+            control.HandleCreated += Created;
+            if (control.IsHandleCreated) Theme(control);
+        }
+
+        private static void Added(object sender, ControlEventArgs args) { Apply(args.Control); }
+        private static void Created(object sender, EventArgs args) { Theme((Control)sender); }
+
+        private static void Theme(Control control)
+        {
+            if (control is ListBox || control is RichTextBox || control is TextBox || control is TreeView
+                || control is TrackBar || control is ComboBox || control is ScrollableControl)
+                try { SetWindowTheme(control.Handle, "DarkMode_Explorer", null); } catch (Exception) { }
         }
     }
 }
