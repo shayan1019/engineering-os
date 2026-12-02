@@ -27,3 +27,11 @@ node --test engine/host-plugins/opencode/eos-activation.test.mjs
 ```
 
 Run `nexus/desktop/build.ps1` and `eos nexus --print` separately on Windows to verify the executable build and installed hashes.
+
+## Mission Control layout and measurement
+
+The window shows eight inventory cards. Each line is tagged with its scope: <code>CAT</code> for the global catalog or registry, <code>GLB</code> for a global observation, <code>SES</code> for the selected session, <code>ALL</code> for all live sessions when no session is selected, and <code>STR</code> for the observer stream. Values a source did not report are shown as <code>UNKNOWN</code>. A card opens its detail in the inspector; the Skills card opens the Skills tab, which lists the full registry with search, state filters and per-skill evidence.
+
+The footer reports the NEXUS process CPU, working set and render rate, sampled every two seconds (four in low-resource mode) from this process only, with the observer child shown separately. EOS activation latency is the duration a host reported for its latest activation event, and is <code>UNKNOWN</code> when no host supplied one.
+
+For layout checks on a single display, the smoke options <code>--dpi-scale 1.25</code> and <code>--size WxH</code> simulate a larger interface scale and window size. A simulation scales fonts and metrics together; it is not a rendering by Windows at that DPI. <code>--screenshot</code> and <code>--screenshot-bottom</code> capture the visible window and the scrolled-to-end window from the screen.

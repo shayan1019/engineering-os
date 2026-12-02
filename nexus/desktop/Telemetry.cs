@@ -62,6 +62,20 @@ namespace Eos.Nexus
             return text == null ? "" : text.Substring(0, Math.Min(text.Length, 8192));
         }
 
+        internal static long? Number(object raw)
+        {
+            if (raw is int) return (int)raw;
+            if (raw is long) return (long)raw;
+            if (raw is decimal) return (long)(decimal)raw;
+            if (raw is double) return (long)(double)raw;
+            return null;
+        }
+
+        internal static long? Count(Dictionary<string, object> value, string key)
+        {
+            return Number(Get(value, key));
+        }
+
         internal static bool Bool(Dictionary<string, object> value, string key)
         {
             return Object.Equals(Get(value, key), true);
@@ -144,6 +158,7 @@ namespace Eos.Nexus
     {
         internal readonly string Id, Project, Host, Mode;
         internal readonly DateTime LastSeen;
+        internal readonly Dictionary<string, object> Stats;
 
         internal SessionInfo(object raw)
         {
@@ -151,6 +166,7 @@ namespace Eos.Nexus
             Id = Wire.String(fields, "id"); Project = Wire.String(fields, "project");
             Host = Wire.String(fields, "host"); Mode = Wire.String(fields, "mode");
             LastSeen = Wire.Time(fields, "lastSeen");
+            Stats = Wire.Get(fields, "stats") as Dictionary<string, object>;
         }
 
         internal string Key { get { return Project + "\0" + Host + "\0" + Id; } }
@@ -169,6 +185,9 @@ namespace Eos.Nexus
         internal readonly Dictionary<string, object> Registries;
         internal readonly Dictionary<string, string> Projects;
         internal readonly Dictionary<string, Observation> Graphify;
+        internal readonly Dictionary<string, Dictionary<string, object>> Ledgers;
+        internal readonly Dictionary<string, object> Engine, Stream, HomeGates;
+        internal readonly List<string[]> SkillCatalog;
         internal readonly List<string> Issues;
         internal readonly Dictionary<string, object> IssueCounts;
         internal readonly DateTime Received;
@@ -190,10 +209,19 @@ namespace Eos.Nexus
                 .Select(x => x.First()).OrderBy(x => x.Timestamp).ToList();
             Projects = new Dictionary<string, string>(StringComparer.Ordinal);
             Graphify = new Dictionary<string, Observation>(StringComparer.Ordinal);
+            Ledgers = new Dictionary<string, Dictionary<string, object>>(StringComparer.Ordinal);
+            Engine = Wire.Map(Wire.Get(value, "engine"));
+            Stream = Wire.Get(value, "stream") as Dictionary<string, object>;
+            HomeGates = Wire.Get(value, "homeGates") as Dictionary<string, object>;
+            SkillCatalog = Wire.Array(Wire.Map(Wire.Get(Registries, "SKILL_INDEX")), "catalog").OfType<System.Collections.IList>()
+                .Take(1024).Select(x => x.Cast<object>().Select(y => (y as string) ?? "").ToArray())
+                .Where(x => x.Length >= 4 && x[0].Length > 0).ToList();
             foreach (var project in Wire.Array(value, "projects").Take(512).Select(Wire.Map))
             {
                 string id = Wire.String(project, "id");
                 if (id.Length > 0) Projects[id] = Wire.String(project, "label");
+                var ledger = Wire.Get(project, "ledger") as Dictionary<string, object>;
+                if (id.Length > 0 && ledger != null) Ledgers[id] = ledger;
                 var build = new Observation(Wire.Get(project, "graphify"));
                 if (id.Length > 0 && build.Project == id && build.Id.Length > 0 && build.Kind == "graph.reported"
                     && build.Read("source") == "graphify-build-state" && build.Timestamp != DateTime.MinValue)
@@ -206,7 +234,7 @@ namespace Eos.Nexus
         internal IEnumerable<string> Items(string name)
         {
             return Wire.Array(Wire.Map(Wire.Get(Registries, name)), "items").OfType<string>()
-                .Where(x => !String.IsNullOrWhiteSpace(x) && x.Length < 128).Take(512);
+                .Where(x => !String.IsNullOrWhiteSpace(x) && x.Length < 128).Take(1024);
         }
 
         internal IEnumerable<string> AdapterOnly(string name)

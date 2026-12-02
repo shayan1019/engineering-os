@@ -20,20 +20,22 @@ namespace Eos.Nexus
         internal static readonly Color Green = Color.FromArgb(99, 230, 174);
         internal static readonly Color Red = Color.FromArgb(255, 117, 134);
         internal static readonly Color Amber = Color.FromArgb(255, 205, 119);
-        internal static readonly Font Body = new Font("Segoe UI", 9.0f);
-        internal static readonly Font Small = new Font("Segoe UI", 8.0f);
-        internal static readonly Font Label = new Font("Segoe UI Semibold", 9.0f);
-        internal static readonly Font Mono = new Font("Consolas", 9.0f);
-        internal static readonly Font Title = new Font("Segoe UI Semibold", 13.0f);
-        internal static readonly Font Core = new Font("Segoe UI Semibold", 36.0f);
+        internal static Font Body = new Font("Segoe UI", 9.0f);
+        internal static Font Small = new Font("Segoe UI", 8.0f);
+        internal static Font Label = new Font("Segoe UI Semibold", 9.0f);
+        internal static Font Mono = new Font("Consolas", 9.0f);
+        internal static Font Title = new Font("Segoe UI Semibold", 13.0f);
+        internal static Font Core = new Font("Segoe UI Semibold", 36.0f);
 
         internal static Color With(Color color, int alpha) { return Color.FromArgb(alpha, color); }
         internal static Color Status(string status)
         {
             if (status == "DENIED" || status == "DENY" || status == "FAIL" || status == "FAILED") return Red;
-            if (status == "PASS") return Green;
-            if (status == "BLOCKED" || status == "STALE") return Amber;
-            if (status == "ACTIVE" || status == "IN_USE" || status == "LIVE") return Cyan;
+            if (status == "PASS" || status == "VERIFIED" || status == "COMPLETED" || status == "ALLOW") return Green;
+            if (status == "BLOCKED" || status == "STALE" || status == "REJECTED" || status == "UNAVAILABLE"
+                || status == "CONTEXT_EMITTED" || status == "ASK" || status == "UNVERIFIED") return Amber;
+            if (status == "ACTIVE" || status == "IN_USE" || status == "LIVE" || status == "STARTED"
+                || status == "RUNNING" || status == "INJECTED") return Cyan;
             if (status == "LOADED" || status == "SELECTED") return Violet;
             return Muted;
         }
@@ -409,9 +411,10 @@ namespace Eos.Nexus
         private static void TextAt(Graphics graphics, string value, Font font, Color color, float x, float y, float width = 170)
         {
             using (var brush = new SolidBrush(color))
+            using (var world = new Font(font.FontFamily, font.Size * UiScale.WorldFont(graphics), font.Style))
             using (var style = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center,
                 Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                graphics.DrawString(value, font, brush, new RectangleF(x - width / 2, y - 29, width, 58), style);
+                graphics.DrawString(value, world, brush, new RectangleF(x - width / 2, y - 29, width, 58), style);
         }
 
         private static RectangleF Circle(PointF point, float radius)
