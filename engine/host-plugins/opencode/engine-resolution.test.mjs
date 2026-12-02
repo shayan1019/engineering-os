@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const sha = (text) => createHash("sha256").update(text).digest("hex").toUpperCase()
 const resolvers = [["guard", (w) => guardResolve(w)], ["activation", (w) => activation.resolveEngine(w)]]
 
-function makeVersion(home, version) {
+function makeVersion(home, version, sources = {}) {
   const dir = join(home, "versions", version)
   const tools = join(dir, "engine", "tools")
   mkdirSync(tools, { recursive: true })
@@ -24,6 +24,12 @@ function makeVersion(home, version) {
     const text = `# ${version} ${name}\n`
     writeFileSync(join(tools, name), text)
     entries.push({ rel: `engine/tools/${name}`, sha256: sha(text), size: text.length })
+  }
+  for (const [name, text] of Object.entries(sources)) {
+    const path = join(dir, "engine", name)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, text)
+    entries.push({ rel: "engine/" + name, sha256: sha(text), size: Buffer.byteLength(text) })
   }
   writeFileSync(join(dir, "install-manifest.json"),
     JSON.stringify({ schema: 1, version, runtime_mode: "system", entries }))
@@ -57,6 +63,27 @@ function withEnv(values, fn) {
   restore()
   return out
 }
+
+test("OpenCode injects both installed core disciplines before a task exists", async () => {
+  const home = mkdtempSync(join(tmpdir(), "eos-core-"))
+  try {
+    const version = "1.0.10"
+    const policy = "<!-- eos-discipline revision=3 -->\nEOS Unified Engineering Discipline\n\n" +
+      "## Fable 5.2\n\nFable guidance.\n\n## GPT-6.2 Astra\n\nAstra guidance.\n"
+    const record = makeVersion(home, version, { "skills/fable-5-1/core/activation-discipline.md": policy })
+    writeFileSync(join(home, "config.json"), JSON.stringify({ schema: 1, active_version: version, versions: [record] }))
+    await withEnv({ EOS_HOME: home }, async () => {
+      const hooks = {}
+      await activation.setup({ location: { directory: home }, session: { async hook(name, callback) { hooks[name] = callback } } })
+      const event = { sessionID: "startup", system: [], messages: [] }
+      await hooks.context(event)
+      assert.match(event.system[0].text, /Fable guidance\.[\s\S]*Astra guidance\./)
+      assert.doesNotMatch(event.system[0].text, /<eos-context/)
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 for (const [name, resolveEngine] of resolvers) {
   const run = (f, env = {}) => withEnv({ EOS_HOME: f.home, ...env }, () => resolveEngine(f.workspace))

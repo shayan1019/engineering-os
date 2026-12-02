@@ -79,6 +79,15 @@ class ObserverStreamTest(StreamFixture):
         self.assertEqual([(row["status"], row["content_sha256"], row["model"]) for row in events],
                          [("INJECTED", content_hash, "test-model")])
 
+    def test_native_prompt_receipt_cannot_claim_injection(self):
+        journal = self.host_log(self.project, "claude-resume")
+        self.append(journal, self.row("session.started", host="claude") +
+                    self.row("discipline.injected", host="claude", version="revision-3",
+                             mechanism="native-prompt-context", content_sha256="b" * 64))
+        events = [event for event in self.observer.scan(self.now)["events"]
+                  if event["family"] == "discipline"]
+        self.assertEqual([event["status"] for event in events], ["CONTEXT_EMITTED"])
+
     def test_native_skill_stages_and_host_only_fields(self):
         self.append(self.log, b''.join([
             self.row('session.started'),

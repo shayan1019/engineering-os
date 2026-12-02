@@ -120,6 +120,21 @@ class ActivationTests(unittest.TestCase):
         self.assertIn("discipline.context_emitted", kinds)
         self.assertNotIn("discipline.injected", kinds)
 
+    def test_both_core_sections_survive_missing_task_route(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            for handler, event in ((eos_host_hooks.context, "SessionStart"),
+                                   (eos_host_hooks.prompt, "UserPromptSubmit")):
+                with patch.object(eos_host_hooks, "route", return_value=None):
+                    output, records = self.run_hook(handler, {"cwd": root, "session_id": "resumed",
+                                                             "hook_event_name": event, "source": "compact",
+                                                             "prompt": "continue"}, root, home)
+                context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("## Fable 5.2", context)
+                self.assertIn("## GPT-6.2 Astra", context)
+                mechanism = "native-session-context" if event == "SessionStart" else "native-prompt-context"
+                self.assertTrue(any(row["kind"] == "discipline.context_emitted" and row["mechanism"] == mechanism
+                                    for row in records))
+
     def test_prompt_routing_records_selection_without_the_prompt(self):
         payload = {"cwd": None, "session_id": "s", "hook_event_name": "UserPromptSubmit",
                    "prompt": "fix a security bug and add tests canary-sensitive"}

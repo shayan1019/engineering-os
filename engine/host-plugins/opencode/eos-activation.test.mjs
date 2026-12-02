@@ -11,7 +11,7 @@
  *   2. the block is injected into the system prompt and nothing else changes,
  *   3. one user turn activates EOS once, not once per model step,
  *   4. a resumed session (no prompt hook) still activates from its transcript,
- *   5. a missing engine is visible as UNAVAILABLE; an empty turn injects nothing.
+ *   5. a missing engine is visible as UNAVAILABLE; an empty turn skips task routing.
  *
  * Run: node engine/host-plugins/opencode/eos-activation.test.mjs
  */
@@ -216,7 +216,7 @@ async function main() {
           JSON.stringify(event.system).includes("UNAVAILABLE"))
   }
 
-  // 5. an empty turn carries no task -> nothing is injected, nothing is run
+  // 5. an empty turn cannot route or supply cached task-specific context
   {
     const dir = mkdtempSync(join(tmpdir(), "eos-plugin-blank-"))
     const engine = fakeEngine(dir, "<eos-context>should-not-appear</eos-context>")
@@ -229,7 +229,7 @@ async function main() {
     const event = contextEvent([])
     await host.hooks.context(event)
 
-    check("an empty turn injects nothing", event.system.length === 0)
+    check("an empty turn injects no task context", !JSON.stringify(event.system).includes("<eos-context"))
     check("an empty turn runs no engine", engine.runs() === 0, `runs=${engine.runs()}`)
 
     delete process.env.EOS_ACTIVATE_COMMAND

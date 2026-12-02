@@ -163,6 +163,7 @@ $invLog = Join-Path $invHome "evidence\nexus\$invId\$invSession.jsonl"
 New-Item -ItemType Directory -Path (Split-Path $invLog -Parent) -Force | Out-Null
 $policyPath = Join-Path $engine 'skills\fable-5-1\core\activation-discipline.md'
 $policyText = ([IO.File]::ReadAllText($policyPath, [Text.Encoding]::UTF8)).Replace("`r`n", "`n").Trim()
+$revision = [regex]::Match($policyText, '^<!-- eos-discipline revision=(\d+) -->').Groups[1].Value
 $policyBody = $policyText.Substring($policyText.IndexOf("`n") + 1).Trim()
 $sha = [Security.Cryptography.SHA256]::Create()
 $policyHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($policyBody))).Replace('-', '').ToLowerInvariant()
@@ -175,7 +176,7 @@ $artifact = (Get-FileHash -LiteralPath $gateFile -Algorithm SHA256).Hash.ToLower
 $hostEvents = @(
     @{ kind = 'session.started' },
     @{ kind = 'query.routed'; duration_seconds = 0.42 },
-    @{ kind = 'discipline.injected'; version = 'revision-2'; content_sha256 = $policyHash; mechanism = 'opencode-system-context'; model = 'test-model' },
+    @{ kind = 'discipline.injected'; version = "revision-$revision"; content_sha256 = $policyHash; mechanism = 'opencode-system-context'; model = 'test-model' },
     @{ kind = 'model.reported'; model = 'test-model'; provider = 'test-provider' },
     @{ kind = 'skill.selected'; skill = 'code-quality'; reason = 'routing-map'; task = 'smoke-task' },
     @{ kind = 'skill.selected'; skill = 'fable-5-1'; reason = 'shared-methodology' },
@@ -241,7 +242,7 @@ if ($m.skillTop[0] -notmatch '^LOADED\s+EOS Unified Engineering Discipline' -or 
 if ($m.skillProbe.searchRows -ne 1) { throw 'Skill search did not narrow the list.' }
 if ($m.skillEmpty -ne '') { throw 'Skill empty state shown despite pinned skills.' }
 if ($m.discipline -notmatch '(?m)^VERIFIED?$') { throw 'Discipline digest from the host did not verify against the installed policy.' }
-if ($m.discipline -notmatch 'Fable 5.2' -or $m.discipline -notmatch 'GPT-6.2 Astra') { throw 'Methodology inspiration labels are missing.' }
+if ($m.discipline -notmatch '#fable-52' -or $m.discipline -notmatch '#gpt-62-astra') { throw 'Core discipline sources are missing.' }
 if ($m.coreStatus -ne 'COORDINATING') { throw "Core status should follow a started agent, was $($m.coreStatus)." }
 if (@($m.agents | Where-Object { $_ -match 'reviewer\s+·\s+STARTED' }).Count -ne 1 -or
     @($m.agents | Where-Object { $_ -match 'verifier\s+·\s+FAILED' }).Count -ne 1 -or

@@ -287,6 +287,7 @@ function debugStatus(message) {
 
 async function activateBlock(task, cwd, session) {
   let taskFile = null
+  const bootstrap = installedDiscipline()
   try {
     // The task is handed over in a file, never on a command line: a task may
     // contain quotes, ampersands and pipes, and none of them may be
@@ -320,10 +321,10 @@ async function activateBlock(task, cwd, session) {
       nexusEvent(cwd, session, "engine.reported", { version: live.version, mechanism: live.source })
     }
     if (live.notice) block += `\n<eos-engine>${live.notice}</eos-engine>`
-    return withDiscipline(block)
+    return withDiscipline(block, bootstrap)
   } catch (error) {
     debug(error)
-    return withDiscipline(unavailableBlock(error && error.message ? error.message : "unknown error"))
+    return withDiscipline(unavailableBlock(error && error.message ? error.message : "unknown error"), bootstrap)
   } finally {
     if (taskFile) {
       try {
@@ -333,29 +334,33 @@ async function activateBlock(task, cwd, session) {
   }
 }
 
-function withDiscipline(block) {
+function installedDiscipline() {
+  const home = nexusHome()
+  if (!existsSync(join(home, "config.json"))) return null
+  try {
+    const active = activeEngine(home, false)
+    const rel = "skills/fable-5-1/core/activation-discipline.md"
+    const path = join(active.engine, rel)
+    const entry = active.entries.find((item) => item.rel === "engine/" + rel)
+    if (entry && statSync(path).size <= 1601) {
+      const bytes = readFileSync(path)
+      const parsed = /^<!-- eos-discipline revision=([1-9][0-9]{0,3}) -->\n([\s\S]+)$/
+        .exec(bytes.toString("utf8").replace(/\r\n/g, "\n").trim())
+      const body = parsed?.[2].trim() || ""
+      const components = /^EOS Unified Engineering Discipline\n\n## Fable 5\.2\n\n\S[\s\S]*?\n\n## GPT-6\.2 Astra\n\n\S[\s\S]*$/
+      if (parsed && body && digest(bytes) === entry.sha256 && body.length <= 1500 &&
+          (Number(parsed[1]) < 3 || components.test(body))) {
+        return `<eos-discipline revision="${parsed[1]}" sha256="${digest(body).toLowerCase()}">\n${body}\n</eos-discipline>\n`
+      }
+    }
+  } catch (error) { debug(error) }
+  return ""
+}
+
+function withDiscipline(block, bootstrap = installedDiscipline()) {
   const envelope = /^<eos-discipline(?: [^>\r\n]*)?>\r?\n?[\s\S]*?<\/eos-discipline>\r?\n?/
   const original = block.match(envelope)?.[0]
-  let policy = original?.replace(/\r\n/g, "\n")
-  const home = nexusHome()
-  if (existsSync(join(home, "config.json"))) {
-    policy = ""
-    try {
-      const active = activeEngine(home, false)
-      const rel = "skills/fable-5-1/core/activation-discipline.md"
-      const path = join(active.engine, rel)
-      const entry = active.entries.find((item) => item.rel === "engine/" + rel)
-      if (entry && statSync(path).size <= 1601) {
-        const bytes = readFileSync(path)
-        const parsed = /^<!-- eos-discipline revision=([1-9][0-9]{0,3}) -->\n([\s\S]+)$/
-          .exec(bytes.toString("utf8").replace(/\r\n/g, "\n").trim())
-        if (parsed && digest(bytes) === entry.sha256 && parsed[2].trim().length <= 1500) {
-          const body = parsed[2].trim()
-          policy = `<eos-discipline revision="${parsed[1]}" sha256="${digest(body).toLowerCase()}">\n${body}\n</eos-discipline>\n`
-        }
-      }
-    } catch (error) { debug(error) }
-  }
+  const policy = bootstrap ?? original?.replace(/\r\n/g, "\n")
   const receipt = /^<eos-discipline revision="([1-9][0-9]{0,3})" sha256="([0-9a-f]{64})">\n([\s\S]+)\n<\/eos-discipline>/
     .exec(policy || "")
   const fields = receipt && digest(receipt[3]).toLowerCase() === receipt[2]
@@ -404,7 +409,7 @@ function activationFor(key, task, cwd, session) {
   const epoch = `${contextEpoch(cwd)}|${live.engine}|${live.problem || ""}`
   const known = activations.get(key)
   if (known && known.task === task && known.epoch === epoch) return known.block
-  const block = activateBlock(task, cwd, session || key)
+  const block = task ? activateBlock(task, cwd, session || key) : withDiscipline("")
   activations.delete(key)
   activations.set(key, { task, epoch, block })
   while (activations.size > CACHE_LIMIT) {
@@ -750,7 +755,7 @@ async function resolveBlock(event, cwd) {
   const task = taskText(event && event.prompt && event.prompt.text) || latestUserTask(event && event.messages)
   if (task) return await activationFor(key, task, cwd, key)
   const known = activations.get(key)
-  return known ? await known.block : null
+  return known ? await known.block : activationFor(key, "", cwd, key)
 }
 
 async function install(ctx) {
@@ -779,7 +784,7 @@ async function install(ctx) {
   await ctx.session.hook("context", async (event) => {
     try {
       const block = await resolveBlock(event, cwd)
-      if (!block) return
+      if (!block?.text) return
       if (Array.isArray(event.system)) {
         event.system.push({ type: "text", text: block.text })
         observeDiscipline(cwd, event, block)
@@ -805,9 +810,8 @@ async function install(ctx) {
 async function serveV1(input, output, cwd) {
   try {
     const task = taskText(lastUserText(input))
-    if (!task) return
     const block = await activationFor(sessionKey(input), task, cwd, sessionKey(input))
-    if (!block) return
+    if (!block?.text) return
     if (Array.isArray(output?.system)) output.system.push(block.text)
     else if (typeof output?.system === "string") output.system = output.system + "\n" + block.text
     else return
