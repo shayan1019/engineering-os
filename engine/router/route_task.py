@@ -324,6 +324,19 @@ def catalog_skills(root):
     return [{"name": e.get("name", "")} for e in entries]
 
 
+def indexed_skill_names():
+    """Names a host can load on the model's request (command-only skills excluded); empty when the index is unavailable."""
+    try:
+        tools_dir = os.path.join(_ENGINE_ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import skill_index
+        return {e.get("name", "") for e in (skill_index.load_index().get("entries") or [])
+                if e.get("name") and e.get("autoinvoke", True)}
+    except Exception:  # noqa: BLE001 - a broken index must not break routing
+        return set()
+
+
 def catalog_match(catalog, domains):
     """Catalog domains -> skill adlari (minimum-yeterli aktivasyon icin aday havuzu)."""
     if not domains:
@@ -630,7 +643,12 @@ def main():
     routing_map = load_routing_map(root)
     available = set(skills["preferred"]) | set(skills["catalog"])
     installed = available | {e.get("name", "") for e in catalog_entries}
-    map_primary, map_suppressed, triggered = apply_routing_map(task, skills, routing_map, available, installed)
+    # A skill the catalog lists but no host can load on the model's request (command-only, or absent from
+    # the index) must not be a routing primary: the host answers "Unable to load skill" and the cluster's
+    # loadable fallback is never reached. Only narrow when an index exists.
+    loadable = indexed_skill_names()
+    map_installed = (installed & loadable) if loadable else installed
+    map_primary, map_suppressed, triggered = apply_routing_map(task, skills, routing_map, available, map_installed)
     primary = list(map_primary)
     selection_reasons = dict.fromkeys(map_primary, "routing-map")
     t_l = task.lower()

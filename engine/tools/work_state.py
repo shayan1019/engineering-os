@@ -209,8 +209,40 @@ def same_session(state: dict, session: str) -> bool:
     return str(state.get("session_id") or "") == str(session or "")
 
 
+def stale_hours() -> float:
+    try:
+        return max(0.1, float(os.environ.get("EOS_LEDGER_STALE_HOURS", "4")))
+    except ValueError:
+        return 4.0
+
+
+def is_stale(state: dict, now: float | None = None) -> bool:
+    """An owner that has not touched the record for hours has left the work.
+
+    A session is not a lease (the lock is released when the tool exits), so an
+    abandoned record would otherwise stay owned by a dead session forever."""
+    try:
+        written = datetime.strptime(str(state.get("updated_at") or ""), "%Y-%m-%dT%H:%M:%SZ")             .replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return False
+    return ((now if now is not None else time.time()) - written) >= stale_hours() * 3600
+
+
+def adopt_stale(state: dict, session: str) -> None:
+    """Hand a stale record to the calling session, keeping an auditable trail."""
+    trail = list(state.get("adopted_from") or [])[-20:]
+    trail.append({"session": state.get("session_id"), "owner": state.get("owner"),
+                  "last_update": state.get("updated_at"), "adopted_at": utc_now(), "by": session})
+    state["adopted_from"] = trail
+    state["session_id"] = session
+    state["owner"] = session
+
+
 def guard_owner(state: dict, session: str, takeover: bool, reason: str) -> bool:
     if same_session(state, session) or state.get("status") == "closed":
+        return True
+    if not takeover and is_stale(state):
+        adopt_stale(state, session)
         return True
     if takeover:
         if not (reason or "").strip():
@@ -397,7 +429,13 @@ def _objective(args, workspace: str) -> int:
             for number, text in pending[:12]:
                 print(f"  [ ] {number}. {text}")
             return 1
+        evidence = (getattr(args, "evidence", "") or "").strip()
+        if not evidence:
+            print("BLOCKED: done requires --evidence (a verified gate artifact path, a closed decision id, "
+                  "or the test output that proves the result); saying done is not completion")
+            return 1
         value["status"] = "done"
+        value["evidence"] = evidence[:600]
     elif args.action == "abandon":
         if not (args.reason or "").strip():
             print("BLOCKED: abandon requires --reason")
@@ -829,6 +867,18 @@ def selftest() -> int:
         assert cmd_update(args) == 1
         return "blocked"
 
+    @case("a stale owner's record is adopted by the next session with a trail")
+    def _():
+        old = {"session_id": "dead", "owner": "dead", "status": "blocked",
+               "updated_at": "2026-01-01T00:00:00Z"}
+        assert is_stale(old)
+        assert not is_stale({**old, "updated_at": utc_now()})
+        assert guard_owner(old, "s9", False, "")
+        assert old["session_id"] == "s9" and old["adopted_from"][0]["session"] == "dead"
+        fresh = {"session_id": "s1", "owner": "s1", "status": "in_progress", "updated_at": utc_now()}
+        assert not guard_owner(fresh, "s2", False, "")
+        return "adopted"
+
     @case("takeover with a reason succeeds")
     def _():
         root = workspace()
@@ -1009,7 +1059,7 @@ def selftest() -> int:
         return cmd_record_atomic(args)
 
     def objective(root, action, **kw):
-        base = dict(project="demo", session="s1", task="", done=[], add=[], next="", reason="",
+        base = dict(project="demo", session="s1", task="", done=[], add=[], next="", reason="", evidence="",
                     json=False, workspace=root, action=action, file=[], decision="")
         base.update(kw)
         return cmd_objective(argparse.Namespace(**base))
@@ -1055,7 +1105,8 @@ def selftest() -> int:
         assert objective(root, "done") == 1
         assert objective(root, "abandon") == 1
         assert objective(root, "checkpoint", done=[9]) == 1
-        assert objective(root, "done", done=[1, 2, 3]) == 0
+        assert objective(root, "done", done=[1, 2, 3]) == 1
+        assert objective(root, "done", done=[1, 2, 3], evidence="gate PASS artifact + 33 tests") == 0
         assert open_objective(root, "demo") is None
         assert step(root, 4) == 0
         assert open_objective(root, "demo") is None, "a late write reopened a finished request"
@@ -1278,6 +1329,7 @@ def main() -> int:
     p.add_argument("--task", default="")
     p.add_argument("--done", type=int, action="append", default=[])
     p.add_argument("--add", action="append", default=[])
+    p.add_argument("--evidence", default="")
     p.add_argument("--next", default="")
     p.add_argument("--reason", default="")
     p.add_argument("--json", action="store_true")

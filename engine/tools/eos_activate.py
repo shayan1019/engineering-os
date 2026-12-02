@@ -294,7 +294,9 @@ def render(ctx: dict) -> str:
                 "'next block' is not one: the host compacts context. After each item run "
                 f"{work_state} objective checkpoint --project {project} "
                 f"--session {ctx.get('session') or '<id>'} --done <N> --next <text>; "
-                "end with objective done, or abandon --reason when the user drops it.")
+                "split work you discover into items with objective checkpoint --add <item>; "
+                "end with objective done --evidence <gate artifact, closed decision or test output>, "
+                "or abandon --reason when the user drops it.")
         for blocker in (preflight.get("blockers") or [])[:3]:
             lines.append(f"preflight blocker: {blocker}")
         excerpt = (preflight.get("map") or {}).get("excerpt") or ""
