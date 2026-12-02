@@ -20,7 +20,7 @@ actually ran.
 
 ![Animated EOS NEXUS Mission Control concept](docs/assets/eos-nexus-mission-control.svg)
 
-*Animated design reference.* [Windows desktop candidate](docs/EOS_NEXUS_WINDOWS.md)
+*Animated design reference — simulated values, not live telemetry.* [Full Mission Control design and skill inspector](docs/EOS_NEXUS_DESIGN.md) · [Windows desktop candidate](docs/EOS_NEXUS_WINDOWS.md)
 
 ## Why EOS
 
