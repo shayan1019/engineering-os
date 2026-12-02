@@ -3,7 +3,14 @@
 All notable public changes are recorded here. EOS uses pre-1.0 alpha versions
 while the CLI, registry format, and package layout are still stabilizing.
 
-## 1.0.10-rc.2 - unreleased candidate
+## 1.0.10-rc.3 - unreleased candidate
+
+- Accept Unicode hook input and keep prompt text out of subprocess arguments.
+- Keep routing relevance separate from workspace preferences and restore explicit invention routing.
+- Show a bound quality-gate receipt only after verification. Keep native agent stop signals separate from completed results.
+- Check unrelated Python, JavaScript and Rust projects with the installed CLI during Windows setup acceptance.
+
+## 1.0.10-rc.2 - historical candidate
 
 Source candidate only. No release, tag or installer has been published for this version.
 

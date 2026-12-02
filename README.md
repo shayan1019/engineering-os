@@ -39,7 +39,7 @@ An AI agent working on a real codebase usually lacks five things:
 | Track | Status |
 | --- | --- |
 | Latest verified published release at documentation review | [v1.0.8 — Windows x64](https://github.com/shayan1019/engineering-os/releases/tag/v1.0.8) |
-| Source candidate | 1.0.10-rc.2 (this tree); unreleased, no tag or installer published |
+| Source candidate | 1.0.10-rc.3 (this tree); unreleased |
 | Distribution | The v1.0.8 Windows assets are unsigned; verify the published hashes before running |
 | Production readiness | Not asserted; consult the release-specific evidence and limitations |
 
@@ -52,6 +52,9 @@ See [all releases](https://github.com/shayan1019/engineering-os/releases), [hist
 1. Visit [Releases](https://github.com/shayan1019/engineering-os/releases) and select the published Windows version. The v1.0.8 release includes `EngineeringOS-Setup-1.0.8.exe` and a portable ZIP.
 2. Verify the downloaded file against the release's `SHA256SUMS.txt` before running it. Review the unsigned-package warning and release notes.
 3. Follow the installer instructions and open a new terminal. Run `eos doctor` to check the actual environment.
+4. Register a project with `eos workspace add "<project path>"`, then run `eos open "<project path>" --host <host>`. Review native hook trust if the host requests it.
+
+Windows acceptance exercises installation, startup registration and uninstall in a disposable user profile. The installed launcher also routes fresh Python, JavaScript and Rust sample projects using their repository markers. This check does not exercise model-driven tasks.
 4. Use the [first-run examples](#first-run) below.
 
 ### Portable Windows archive

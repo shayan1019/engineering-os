@@ -118,17 +118,17 @@ def load_scope(root: str | None = None) -> dict:
     if root:
         current = real(root)
         while True:
-            candidates.append(os.path.join(current, SCOPE_NAME, "scope.json"))
+            candidates.append((scope_path(current), "workspace"))
             parent = os.path.dirname(current)
             if parent == current:
                 break
             current = parent
-    candidates.append(global_scope_path())
-    for candidate in candidates:
+    candidates.append((global_scope_path(), "global"))
+    for candidate, candidate_mode in candidates:
         if os.path.isfile(candidate):
             try:
                 data = read_json(candidate)
-                if data.get("schema") == SCHEMA and data.get("mode") in ("workspace", "global"):
+                if data.get("schema") == SCHEMA and data.get("mode") == candidate_mode:
                     data["_source"] = candidate
                     return data
             except (OSError, json.JSONDecodeError):
@@ -394,6 +394,14 @@ def selftest() -> int:
         result = resolve(root)
         assert result["in_scope"] is False
         assert result["mode"] == "unconfigured"
+        return "denied"
+
+    @case("a project-local global setting cannot expand the installation scope")
+    def _():
+        root, _ = fixture()
+        write_json(scope_path(root), {"schema": SCHEMA, "mode": "global"})
+        result = resolve(root)
+        assert not result["in_scope"], result["mode"]
         return "denied"
 
     @case("scope write is atomic and keeps a backup")

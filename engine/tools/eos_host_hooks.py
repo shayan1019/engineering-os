@@ -91,12 +91,12 @@ def context(host):
                          mechanism="native-session-context")
 
 
-def route(task, root):
+def route(task, root, cwd=None):
     """Run the engine router in this process, so the prompt never reaches a command line."""
     router = Path(ep.ENGINE_ROOT) / "router" / "route_task.py"
     output = io.StringIO()
     argv, path = sys.argv, list(sys.path)
-    sys.argv = [str(router), "--task", task, "--root", str(root), "--cwd", str(root)]
+    sys.argv = [str(router), "--task", task, "--root", str(root), "--cwd", str(cwd or root)]
     try:
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
             try:
@@ -112,18 +112,26 @@ def route(task, root):
         sys.argv, sys.path[:] = argv, path
 
 
+def _line(value, limit=200):
+    """One printable line from registry text: no control characters, bounded length."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(ch for ch in value if ch.isprintable()).strip()[:limit]
+
+
 def prompt(host):
     raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
     if len(raw) > nexus_event.MAX_HOOK_BYTES:
         return
     try:
-        event = json.loads(raw)
+        event = json.loads(raw.decode("utf-8", "replace"))
         if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
             return
         root = nexus_event.hook_workspace(event)
         task = event.get("prompt")
         if root is None or not isinstance(task, str) or not task.strip():
             return
+        task = task.encode("utf-8", "replace").decode("utf-8")
     except (AttributeError, OSError, ValueError, TypeError):
         return
     try:
@@ -131,7 +139,7 @@ def prompt(host):
         host_guard.remember_task(str(event.get("session_id") or ""), task)
     except OSError:
         pass  # without it the guard asks instead of opening a record itself
-    routed = route(task.strip()[:8000], root)
+    routed = route(task.strip()[:8000], root, event.get("cwd"))
     if routed is None:
         return
     project = nexus_event.identifier((routed.get("resolved") or {}).get("project_id"))
@@ -142,10 +150,33 @@ def prompt(host):
     specialists = [name for name in ((routed.get("agents") or {}).get("specialists") or [])[:6]
                    if nexus_event.identifier(name)]
     lines = ["<eos-route>", f"project: {project or 'unresolved'} | risk: {risk}"]
+    # One contract: the risk gate, policy, graph and discipline signals the workspace route hook
+    # used to inject separately now ride in this single block, so a prompt is routed once.
+    policy = (routed.get("risk") or {}).get("policy") or {}
+    gate = nexus_event.identifier(policy.get("gate"))
+    if gate:
+        lines.append(f"gate: {gate}")
+        action = _line(policy.get("action"))
+        if action and gate != "auto":
+            lines.append(f"policy: {action}")
+    if routed.get("kg_required"):
+        lines.append("kg_required: true")
+    signal = routed.get("fable_5_1_signal") or {}
+    if signal.get("active"):
+        lines.append("fable-5-1: active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
     if names:
         lines.append("skills selected (load only what the task needs): " + ", ".join(names))
     if specialists:
         lines.append("specialists selected (delegate when the benefit warrants it): " + ", ".join(specialists))
+    if project and task.strip().casefold().rstrip(".!?") in {"continue", "resume", "devam", "devam et"}:
+        try:
+            import work_state
+            objective = work_state.open_objective(str(root), project)
+        except (OSError, ValueError, SystemExit):
+            objective = None
+        if objective:
+            lines.extend(_line(line, 240) for line in work_state.objective_lines(objective)[:12])
+            lines.append("next: " + _line(work_state.derived_next(objective), 240))
     lines.append("</eos-route>")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                             "additionalContext": "\n".join(lines)}}), flush=True)

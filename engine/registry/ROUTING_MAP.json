@@ -83,6 +83,13 @@
       "note": "Skill format and evaluation."
     },
     {
+      "id": "invention",
+      "triggers": ["icat", "icat et", "mucit", "invent something", "invent a", "invent an", "invent new", "invention", "yeni konsept", "yaratici fikir", "yaratıcı fikir", "yaratıcı çözüm", "original concept"],
+      "primary": ["ai-inventor"],
+      "fallback": ["idea-refine", "ideate"],
+      "note": "Route explicit invention requests to the invention skill."
+    },
+    {
       "id": "knowledge-graph",
       "triggers": ["knowledge graph", "ontology", "graphrag", "entity resolution", "graph engineering"],
       "primary": ["graph-engineering"],

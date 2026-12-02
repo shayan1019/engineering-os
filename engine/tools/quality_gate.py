@@ -553,9 +553,21 @@ def verify_artifact(path: str, project: str | None = None, max_age_min: int | No
 
 
 def cmd_verify(args) -> int:
+    try:
+        original = sha256_file(args.file)
+    except OSError:
+        original = None
     result = verify_artifact(args.file, args.project, args.max_age_min, args.session or "")
     a = result.get("artifact") or {}
     if result["ok"]:
+        bound = bound_session(a)
+        if bound and original:
+            try:
+                if sha256_file(args.file) == original:
+                    import nexus_event
+                    nexus_event.record_verified_gate(WORKSPACE, bound, original)
+            except (OSError, ValueError, RecursionError):
+                pass
         print(f"PASS: gate artifact is valid ({a.get('project')}/{a.get('suite')}, {a.get('created_at')})")
         print(f"  baseline: {(a.get('baseline') or {}).get('label')}")
         for c in a.get("commands", []):

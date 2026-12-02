@@ -513,13 +513,39 @@ fn nexus_hook_config(engine: &Path, python: &Path, host: &str) -> Result<serde_j
         .map_err(|error| format!("invalid EOS hook configuration: {error}"))
 }
 
-pub fn claude_session_hooks(engine: &Path, python: &Path) -> Result<PathBuf, String> {
-    let config = nexus_hook_config(engine, python, "claude")?;
+pub fn claude_session_hooks(engine: &Path, python: &Path) -> Result<Option<PathBuf>, String> {
+    let mut config = nexus_hook_config(engine, python, "claude")?;
+    let global_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+        .unwrap_or_else(|| paths::home_dir().join(".claude"));
+    if let Ok(settings) = paths::read_json::<serde_json::Value>(&global_dir.join("settings.json")) {
+        if settings["disableAllHooks"].as_bool() == Some(true) {
+            return Ok(None);
+        }
+        if let Some(events) = config["hooks"].as_object_mut() {
+            events.retain(|event, groups| {
+                let Some(wanted) = groups.as_array_mut() else { return true; };
+                let Some(existing) = settings["hooks"][event].as_array() else { return true; };
+                wanted.retain_mut(|group| {
+                    let matcher = group.get("matcher").cloned();
+                    let Some(hooks) = group["hooks"].as_array_mut() else { return true; };
+                    hooks.retain(|hook| !existing.iter().any(|entry| {
+                        entry.get("matcher") == matcher.as_ref()
+                            && entry["hooks"].as_array().is_some_and(|other| other.contains(hook))
+                    }));
+                    !hooks.is_empty()
+                });
+                !wanted.is_empty()
+            });
+            if events.is_empty() {
+                return Ok(None);
+            }
+        }
+    }
     let root = paths::state_dir().join("host-hooks");
     fs::create_dir_all(&root).map_err(|error| format!("cannot prepare hook directory: {error}"))?;
     let path = root.join(format!("claude-{}.json", uuid::Uuid::new_v4()));
     paths::write_json(&path, &config)?;
-    Ok(path)
+    Ok(Some(path))
 }
 
 fn codex_project_hooks(engine: &Path, python: &Path, project: &Path, target: &Path)

@@ -4,7 +4,9 @@ reused for anything but what it attested."""
 from __future__ import annotations
 
 import json
+import hashlib
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -98,6 +100,23 @@ class GateBinding(unittest.TestCase):
         artifact = self.passed()
         result = self.verify(artifact, "--session", "s1")
         self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_verified_gate_reaches_only_the_bound_host_stream(self):
+        workspace = Path(self.workspace).resolve().as_posix()
+        project_hash = hashlib.sha256((workspace.lower() if os.name == "nt" else workspace).encode()).hexdigest()[:24]
+        directory = Path(self.env["EOS_HOME"]) / "evidence" / "nexus" / project_hash
+        directory.mkdir(parents=True)
+        for session in ("s1", "s2"):
+            (directory / f"{session}.jsonl").write_text('{"host":"opencode","kind":"session.started"}\n',
+                                                         encoding="utf-8")
+        artifact = self.passed()
+        self.assertEqual(self.verify(artifact, "--session", "s2").returncode, 1)
+        self.assertEqual(self.verify(artifact, "--session", "s1").returncode, 0)
+        first = [json.loads(line) for line in (directory / "s1.jsonl").read_text(encoding="utf-8").splitlines()]
+        second = (directory / "s2.jsonl").read_text(encoding="utf-8")
+        self.assertEqual([item["kind"] for item in first], ["session.started", "gate.verified"])
+        self.assertEqual(first[-1]["artifact_sha256"], hashlib.sha256(Path(artifact).read_bytes()).hexdigest().upper())
+        self.assertNotIn("gate.verified", second)
 
     def test_a_later_change_invalidates_the_artifact(self):
         artifact = self.passed()

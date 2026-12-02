@@ -43,8 +43,10 @@ jobs:
           python engine/tools/completion.py selftest
           python engine/tools/test_gate_binding.py
           python engine/tools/test_host_guard.py
+          python engine/tools/test_claude_route_hook.py
           python engine/tools/scope_install.py selftest
           python engine/router/routing_eval.py
+          python engine/router/test_project_preference.py
       - name: Activation plugin test (automatic EOS activation)
         run: node engine/host-plugins/opencode/eos-activation.test.mjs
       - name: Guard and engine-resolution plugin tests
@@ -87,8 +89,17 @@ jobs:
       - name: Prepare NSIS and bundled Python
         shell: pwsh
         run: |
-          choco install nsis -y --no-progress
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            if (Test-Path -LiteralPath $makensis -PathType Leaf) { break }
+            choco install nsis -y --no-progress
+            if (-not (Test-Path -LiteralPath $makensis -PathType Leaf) -and $attempt -lt 3) {
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          if (-not (Test-Path -LiteralPath $makensis -PathType Leaf)) {
+            throw 'NSIS did not install after three attempts.'
+          }
           $source = python -c 'import sys; print(sys.base_prefix)'
           New-Item -ItemType Directory -Force runtime/python | Out-Null
           Copy-Item -Recurse (Join-Path $source '*') runtime/python

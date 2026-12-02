@@ -525,7 +525,6 @@ fn doctor_product(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
     //    activation plugin that makes EOS automatic in a native session.
     let dispatch = engine.root.join("tools").join("agent_dispatch_test.py");
     let plugin = engine.root.join("tools").join("plugin_install.py");
-    let plugin_file = ws.join(".opencode").join("plugin").join("eos-activation.js");
     if dispatch.is_file() {
         let out = Command::new(&engine.python)
             .arg(&dispatch)
@@ -561,17 +560,29 @@ fn doctor_product(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
         }
     }
     if plugin.is_file() {
-        let current = plugin_file.is_file()
-            && fs::read_to_string(&plugin_file)
-                .map(|a| fs::read_to_string(engine.root.join("host-plugins").join("opencode").join("eos-activation.js")).map(|b| a == b).unwrap_or(false))
-                .unwrap_or(false);
+        let global = env::var_os("OPENCODE_CONFIG_DIR").filter(|path| !path.is_empty())
+            .map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".config").join("opencode"));
+        let workspace_config = ws.join(".opencode");
+        let installed = [workspace_config.join("plugins"), workspace_config.join("plugin"),
+                         global.join("plugins"), global.join("plugin")].into_iter()
+            .filter(|dir| dir.join("eos-activation.js").is_file() || dir.join("eos-guard.js").is_file())
+            .collect::<Vec<_>>();
+        let plugin_source = engine.root.join("host-plugins").join("opencode");
+        let current = installed.len() == 1 && ["eos-activation.js", "eos-guard.js"].iter().all(|name| {
+            match (fs::read(installed[0].join(name)), fs::read(plugin_source.join(name))) {
+                (Ok(actual), Ok(expected)) => actual == expected,
+                _ => false,
+            }
+        });
         checks.push((
             if current { "PASS" } else { "WARN" }.into(),
             "activation plugin".into(),
             if current {
-                format!("automatic EOS activation is installed in {}", ws.display())
+                format!("activation and guard match the engine in {}", installed[0].display())
+            } else if installed.len() > 1 {
+                "EOS plugins are present in more than one OpenCode plugin directory".into()
             } else {
-                format!("not installed or out of date in {}; run: eos open {}", ws.display(), ws.display())
+                "activation and guard are missing or differ from the active engine".into()
             },
         ));
     }
@@ -628,6 +639,10 @@ fn doctor_product(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
 // -------------------------------------------------------------------- open
 
 fn cmd_open(args: &Args, engine: &Engine) -> i32 {
+    if args.has("help") || args.has("h") {
+        say!("usage: eos open <path> [--host HOST] [--no-integrate] [--print] [--json]");
+        return 0;
+    }
     let target = match args.positionals.first() {
         Some(p) => resolve_workspace(Some(Path::new(p))),
         None => resolve_workspace(None),
@@ -750,10 +765,11 @@ fn cmd_open(args: &Args, engine: &Engine) -> i32 {
             say!("  launching  : {}", bin.display());
             let hook_file = if integrate && host.id == "claude" {
                 match hosts::claude_session_hooks(&engine.root, &engine.python) {
-                    Ok(file) => {
+                    Ok(Some(file)) => {
                         argv.extend(["--settings".into(), file.display().to_string()]);
                         Some(file)
                     }
+                    Ok(None) => None,
                     Err(error) => {
                         warn!("EOS Claude session hooks unavailable: {error}");
                         None
