@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""EOS write guard for hosts that run a PreToolUse command hook (Claude Code, Codex).
+
+It only ever narrows what the host would do: the answer is silence, `ask` or
+`deny`, never `allow`, so the host's own permission rules and sandbox stay in
+charge of everything EOS has no objection to.
+
+What it covers
+  * file-edit tools: EOS state and the engine mirror are refused; a file inside a
+    registered workspace goes through the same write gate and decision records as
+    the OpenCode guard.
+  * shell tools: only writes that reach EOS state or the mirror, and commands
+    that change the installed product or its approvals. Other shell writes are
+    NOT gated here; the host's permission system governs them.
+
+Host limits (from the hosts' hook documentation)
+  * Codex does not implement `ask`; it would run the call. EOS answers `deny`.
+  * Both hosts run the call when a hook cannot start or times out, unless the
+    hook entry says `onFailure: block` (Claude Code 2.1.295 and later).
+
+Usage: host_guard.py claude|codex   (hook input on stdin)
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import _eos_paths as ep  # noqa: E402
+    import nexus_event  # noqa: E402
+except Exception as exc:  # noqa: BLE001 - a guard that cannot start must hold the call, not release it
+    sys.stderr.write(f"EOS write guard cannot start and refused the call: {type(exc).__name__}: {exc}\n")
+    sys.exit(2)
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+MAX_INPUT = 8_000_000
+# The host runs the call when a hook is still going at its own timeout (120 s).
+DEADLINE = time.monotonic() + 90
+HEADER = re.compile(r"^\s*\*\*\*\s*(Add File|Update File|Delete File|Move to)\s*:\s*(.+?)\s*$", re.I)
+ENVELOPE = re.compile(r"^\s*\*\*\*\s*(Begin Patch|End Patch|End of File)\s*$", re.I)
+AUTHORITY = re.compile(r"/(\.claude/settings(\.local)?\.json|\.codex/(hooks\.json|config\.toml))$", re.I)
+SECRET_ARGUMENT = re.compile(r"(?i)((?:token|secret|password|passwd|api[_-]?key|authorization)[=:\s]+)\S+")
+
+
+def remaining() -> float:
+    return max(1.0, DEADLINE - time.monotonic())
+FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"}
+SHELL_TOOLS = {"Bash", "PowerShell", "shell", "exec_command", "local_shell"}
+SURFACE_WORDS = re.compile(r"trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)", re.I)
+
+
+class Verdict(Exception):
+    def __init__(self, effect: str, reason: str):
+        super().__init__(reason)
+        self.effect, self.reason = effect, reason
+
+
+def norm(path) -> str:
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+def resolved(path: str) -> str:
+    """The file a path really is: links, junctions and short names followed."""
+    return os.path.realpath(path)
+
+
+def under(path, parent) -> bool:
+    path, parent = norm(path), norm(parent)
+    return path == parent or path.startswith(parent.rstrip("\\/") + os.sep)
+
+
+def absolute(path: str, cwd: str) -> str:
+    # NTFS stream and trailing-dot spellings name the same file.
+    path = re.sub(r"::\$DATA$", "", os.path.expanduser(str(path)), flags=re.I)
+    if not os.path.isabs(path):
+        path = os.path.join(cwd, path)
+    parts = [p if set(p) <= {"."} else p.rstrip(". ") for p in path.replace("\\", "/").split("/")]
+    return os.path.abspath("/".join(parts))
+
+
+def mirror_roots(path: str):
+    """The managed `.agents` folders above a path."""
+    for parent in Path(resolved(path)).parents:
+        if parent.name.lower() == ".agents" and (parent / ".eos-install.json").is_file():
+            yield parent
+
+
+def surface(path: str, home: Path) -> None:
+    """Refuse or question a write by what it would change, wherever the session is."""
+    if under(path, ep.EOS_HOME):
+        raise Verdict("deny", "EOS state is written only by EOS commands")
+    for root in mirror_roots(path):
+        rel = Path(resolved(path)).relative_to(root).as_posix().lower()
+        if re.match(r"(tools|router)(/|$)|\.eos-install\.json$", rel):
+            raise Verdict("deny", "the managed engine mirror is updated only by: eos install --local .agents --force")
+    name = os.path.basename(path).lower()
+    if name in {"eos-guard.js", "eos-activation.js"} and under(path, home / ".config" / "opencode"):
+        raise Verdict("deny", "the installed OpenCode guard is changed only by EOS")
+    posix = Path(resolved(path)).as_posix().lower()
+    if re.search(r"/\.agents/registry/(gates|project_profiles)\.json$", posix):
+        raise Verdict("ask", "this file decides what EOS gates run; it loses its approval when changed")
+    if AUTHORITY.search(posix):
+        raise Verdict("ask", "this host configuration can remove the EOS guard")
+    hooks = [home / ".claude" / "settings.json", home / ".claude" / "settings.local.json",
+             home / ".codex" / "hooks.json", home / ".codex" / "config.toml"]
+    if any(norm(path) == norm(item) for item in hooks):
+        raise Verdict("ask", "this host configuration can remove the EOS guard")
+
+
+def targets(tool: str, tool_input: dict) -> list:
+    if tool == "apply_patch" or (tool in FILE_TOOLS and "command" in tool_input):
+        command = tool_input.get("command")
+        text = "\n".join(map(str, command)) if isinstance(command, list) else str(command or tool_input.get("input") or "")
+        found = []
+        for line in text.splitlines():
+            header = HEADER.match(line)
+            if header:
+                found.append(header.group(2))
+            elif re.match(r"^\s*\*\*\*", line) and not ENVELOPE.match(line):
+                # A header this parser does not know could be one Codex does.
+                raise Verdict("deny", f"EOS cannot read this patch line: {line.strip()[:60]}")
+    else:
+        found = [tool_input.get(key) for key in ("file_path", "notebook_path", "path")]
+        found = [item for item in found if isinstance(item, str) and item.strip()][:1]
+    if not found:
+        raise Verdict("deny", f"EOS cannot read which file this {tool} call writes")
+    return found
+
+
+# ------------------------------------------------------------- decision records
+def task_file(session: str) -> Path:
+    return Path(ep.EOS_HOME) / "state" / "host-task" / f"{nexus_event.opaque(session) or 'none'}.json"
+
+
+def remember_task(session: str, task: str) -> None:
+    """The prompt hook keeps the request so a first write can open its record."""
+    if not session or not task.strip():
+        return
+    path = task_file(session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # "go ahead" must not replace the request it refers to.
+    if len(task.split()) < 4 and path.is_file():
+        return
+    path.write_text(json.dumps({"task": task.strip()[:4000]}), encoding="utf-8")
+    cutoff = time.time() - 7 * 86400
+    for old in path.parent.glob("*.json"):
+        try:
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+        except OSError:
+            pass
+
+
+def task_for(session: str) -> str:
+    try:
+        return str(json.loads(task_file(session).read_text(encoding="utf-8"))["task"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
+def run_tool(workspace: str, name: str, *args: str) -> dict:
+    env = {**os.environ, "EOS_WORKSPACE": workspace, "EOS_HOME": ep.EOS_HOME,
+           "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+    try:
+        result = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, name), *args], cwd=workspace, env=env,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                timeout=remaining())
+    except subprocess.TimeoutExpired:
+        raise Verdict("deny", f"{name} did not answer in time")
+    for line in reversed(result.stdout.strip().splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    raise Verdict("deny", f"{name} gave no verdict: {(result.stderr or result.stdout)[-300:]}")
+
+
+def gate(workspace: str, path: str, session: str) -> str:
+    """Returns the covering decision id, or raises."""
+    verdict = run_tool(workspace, "write_gate.py", "check", "--workspace", workspace, "--path", path,
+                       "--session", session, "--json")
+    if verdict.get("allow"):
+        return str(verdict.get("decision") or "")
+    reasons = "; ".join(map(str, verdict.get("reasons") or []))[:600]
+    if not verdict.get("needs_decision"):
+        # Evidence paths and an invalid map are refused; "another session holds the task" and "the
+        # project could not be inferred" are for a person to decide, as the host's own prompt does.
+        hard = verdict.get("map_state") in ("PROTECTED", "INVALID") or "outside the workspace" in reasons
+        raise Verdict("deny" if hard else "ask", f"EOS write gate: {reasons}")
+    task = task_for(session)
+    if not task:
+        raise Verdict("ask", "no EOS decision covers this file and no request text is recorded for the session")
+    auto = run_tool(workspace, "auto_decision.py", "prepare", "--workspace", workspace, "--task", task,
+                    "--scope", path, "--session", session, "--approve", "--json")
+    if auto.get("approved") is True:
+        return str(auto.get("decision") or "")
+    why = "; ".join(map(str, auto.get("reasons") or auto.get("problems") or []))[:600]
+    raise Verdict("ask", f"EOS needs an approved decision for this change: {why or reasons}")
+
+
+# ------------------------------------------------------------------------ shell
+def shell(command: str, workspace: str) -> None:
+    node = nexus_node(workspace)
+    script = os.path.join(TOOLS, "shell_surface.mjs")
+    if node:
+        try:
+            result = subprocess.run([node, script], input=json.dumps({"command": command, "workspace": workspace,
+                                                                     "home": ep.EOS_HOME}),
+                                    capture_output=True, text=True, encoding="utf-8", timeout=min(30, remaining()),
+                                    cwd=TOOLS)
+        except subprocess.TimeoutExpired:
+            raise Verdict("deny", "EOS could not inspect this command in time")
+        try:
+            value = json.loads(result.stdout)
+        except ValueError:
+            raise Verdict("deny", f"EOS could not inspect this command: {result.stderr[-300:]}")
+        if value.get("effect") in {"deny", "ask"}:
+            raise Verdict(value["effect"], str(value.get("reason", "")))
+        return
+    if SURFACE_WORDS.search(command):
+        raise Verdict("ask", "Node.js is not available, so EOS cannot inspect a command naming its own state")
+
+
+def nexus_node(workspace: str = "") -> str:
+    """Node from PATH only: never one that sits in the repository being worked on."""
+    configured = os.environ.get("EOS_NODE", "")
+    if configured and os.path.isabs(configured) and os.path.isfile(configured):
+        return configured
+    return ep.program("node", (workspace,))
+
+
+# --------------------------------------------------------------------- judgement
+def record(workspace: str, session: str, host: str, action: str, resource: str, verdict: str,
+           reason: str, decision: str = "") -> None:
+    """The same evidence file the OpenCode guard writes; never the reason to fail."""
+    try:
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", session or "default")[:80]
+        path = Path(workspace) / ".agents" / "evidence" / "tools"
+        if not (Path(workspace) / ".agents").is_dir():
+            return
+        path.mkdir(parents=True, exist_ok=True)
+        resource = SECRET_ARGUMENT.sub(r"\1[redacted]", nexus_event.SECRET.sub("[redacted]", resource))
+        line = {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"), "session": session,
+                "kind": "permission", "action": action, "resource": resource[:300], "verdict": verdict,
+                "reason": reason[:600], "decision": decision, "host": host}
+        with open(path / f"{safe}.jsonl", "a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(line) + "\n")
+    except OSError:
+        pass
+
+
+def judge(host: str, payload: dict) -> None:
+    tool = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input")
+    if tool not in FILE_TOOLS and tool not in SHELL_TOOLS:
+        return
+    if not isinstance(tool_input, dict):
+        raise Verdict("deny", f"EOS cannot read the input of this {tool} call")
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+    if not cwd or not os.path.isabs(cwd):
+        raise Verdict("deny", "the hook input carries no working directory")
+    session = str(payload.get("session_id") or "")
+    root = nexus_event.hook_workspace(payload)
+    workspace = str(root) if root else ""
+    action = "shell" if tool in SHELL_TOOLS else "write"
+    resource = ""
+    try:
+        if tool in SHELL_TOOLS:
+            command = tool_input.get("command") or tool_input.get("cmd") or tool_input.get("script")
+            resource = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
+            if not resource.strip():
+                raise Verdict("deny", "EOS cannot see which command this call runs")
+            shell(resource, workspace or cwd)
+            decision = ""
+            if re.search(r"\bapply_patch\b", resource):
+                # A patch handed to the shell edits files like the patch tool does.
+                for item in targets("apply_patch", {"command": resource}):
+                    surface(absolute(item, cwd), Path.home())
+        else:
+            decision = ""
+            files = [absolute(item, cwd) for item in targets(tool, tool_input)]
+            for resource in files:
+                surface(resource, Path.home())
+            for resource in files:
+                # The folder the file is in decides, not where the session was started.
+                folder = os.path.dirname(resource)
+                while folder and not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+                    folder = os.path.dirname(folder)
+                owner = nexus_event.hook_workspace({"cwd": folder}) if folder else None
+                if owner and under(resource, owner):
+                    workspace = str(owner)
+                    decision = gate(workspace, resource, session) or decision
+    except Verdict as verdict:
+        if workspace:
+            record(workspace, session, host, action, resource, verdict.effect.upper(), verdict.reason)
+        raise
+    if workspace:
+        record(workspace, session, host, action, resource, "NO_OBJECTION", "", decision)
+
+
+def answer(host: str, effect: str, reason: str) -> dict:
+    if host == "codex" and effect == "ask":
+        # Codex runs a call it was asked to confirm; only deny holds it.
+        effect = "deny"
+        reason += " (Codex cannot ask from a hook; make this change yourself, or record the decision first)"
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": effect,
+                                   "permissionDecisionReason": f"EOS: {reason}"}}
+
+
+def main() -> int:
+    host = sys.argv[1] if len(sys.argv) > 1 else ""
+    if host not in {"claude", "codex"}:
+        print("usage: host_guard.py claude|codex", file=sys.stderr)
+        return 2
+    outcome = {}
+
+    def work():
+        try:
+            raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+            if len(raw) > MAX_INPUT:
+                raise Verdict("deny", "the tool input is too large to inspect")
+            payload = json.loads(raw.decode("utf-8-sig"))
+            if not isinstance(payload, dict):
+                raise Verdict("deny", "the hook input is not an object")
+            judge(host, payload)
+        except Verdict as verdict:
+            outcome["answer"] = answer(host, verdict.effect, verdict.reason)
+        except Exception as exc:  # noqa: BLE001 - a broken guard must hold the call
+            outcome["error"] = f"{type(exc).__name__}: {exc}"
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(max(1.0, DEADLINE - time.monotonic() + 5))
+    if thread.is_alive():
+        # Answer before the host's own timeout runs the call unchecked.
+        outcome["answer"] = answer(host, "deny", "the EOS write guard did not finish in time")
+    if "error" in outcome:
+        print(f"EOS write guard failed and refused the call: {outcome['error']}", file=sys.stderr)
+        return 2
+    if "answer" in outcome:
+        print(json.dumps(outcome["answer"]), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

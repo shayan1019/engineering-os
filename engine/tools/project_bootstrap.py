@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """project_bootstrap.py — universal per-project Graphify bootstrap (stdlib only).
 
-EOS project bootstrap. Makes repository-graph discovery project-local and optional:
-the graph provider is never global.
+Makes Fable universal and Graphify auto-discovered but
+always project-local:
 
   GLOBAL (this control plane): methodology, bootstrap/discovery logic,
                                capability detection.

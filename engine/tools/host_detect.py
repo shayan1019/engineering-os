@@ -51,8 +51,6 @@ COMMON_PATHS = {
         r"C:\Program Files\Cursor\resources\app\bin\cursor.cmd",
     ],
     "blackbox": [
-        r"C:\Users\{user}\AppData\Local\hermes\node\blackbox-cli.cmd",
-        r"C:\Users\{user}\AppData\Local\hermes\node\blackbox-cli",
     ],
 }
 

@@ -7,8 +7,9 @@ older alpha builds are not maintained.
 
 | Version | Supported |
 | --- | --- |
-| 0.2.6-alpha | yes (latest) |
-| 0.2.5-alpha and earlier | no |
+| 1.0.10-rc.1 | unreleased candidate, not supported until published |
+| 1.0.8 | yes (latest published release) |
+| earlier than 1.0.8 | no |
 
 ## Reporting a vulnerability
 

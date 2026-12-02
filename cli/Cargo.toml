@@ -1,9 +1,9 @@
 [package]
 name = "eos"
-version = "1.0.10-nexus.4"
+version = "1.0.10-rc.1"
 edition = "2021"
 description = "Engineering OS CLI: install, workspace, host adapters, gate and evidence"
-license = "proprietary"
+license = "Apache-2.0"
 publish = false
 
 [[bin]]

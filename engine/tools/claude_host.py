@@ -120,59 +120,30 @@ def _backup_file(path: str, manifest: dict) -> str | None:
 
 
 def install_agents(force: bool = False) -> int:
-    src = ep.AGENTS_CANONICAL
-    if not os.path.isdir(src):
-        print(f"BLOCKED: canonical agents not found at {src}")
+    """One installer for Claude agents: `claude_agents` renders the contracts and
+    never replaces a file it cannot prove is its own. `force` does not change
+    that; a user's agent definition is theirs."""
+    import claude_agents  # noqa: PLC0415
+    try:
+        report = claude_agents.install(AGENTS_DIR, True, source_dir=ep.AGENTS_CANONICAL)
+    except (OSError, ValueError) as exc:
+        print(f"BLOCKED: {exc}")
         return 1
-
-    os.makedirs(AGENTS_DIR, exist_ok=True)
     manifest = _load_manifest()
-    installed = 0
-    skipped = 0
-    backed_up = 0
-
-    for name in sorted(os.listdir(src)):
-        if not name.endswith(".md"):
-            continue
-        safe = _safe_path(AGENTS_DIR, name)
-        if safe is None:
-            print(f"BLOCKED: unsafe path for {name}")
-            continue
-        src_path = os.path.join(src, name)
-        dst_path = safe
-
-        # Check if file exists and is not EOS-owned
-        if os.path.exists(dst_path):
-            existing_hash = _sha256_file(dst_path)
-            eos_owned = dst_path in manifest.get("agents", {}) and \
-                        manifest["agents"][dst_path].get("hash") == existing_hash
-            if not eos_owned and not force:
-                print(f"SKIP: {name} (exists, not EOS-owned; use --force)")
-                skipped += 1
-                continue
-            if not eos_owned and force:
-                bp = _backup_file(dst_path, manifest)
-                if bp:
-                    backed_up += 1
-                    print(f"BACKUP: {name} -> {os.path.basename(bp)}")
-
-        # Record original hash if file existed
-        original_hash = _sha256_file(dst_path) if os.path.exists(dst_path) else None
-
-        _atomic_copy(src_path, dst_path)
-        new_hash = _sha256_file(dst_path)
-
-        manifest.setdefault("agents", {})[dst_path] = {
-            "source": src_path,
-            "hash": new_hash,
-            "original_hash": original_hash,
+    for name in report["written"]:
+        path = os.path.join(AGENTS_DIR, name + ".md")
+        manifest.setdefault("agents", {})[path] = {
+            "source": os.path.join(ep.AGENTS_CANONICAL, name + ".md"),
+            "hash": _sha256_file(path),
+            "original_hash": None,
             "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-        installed += 1
         print(f"INSTALL: {name}")
-
+    for name in report["conflicts"]:
+        print(f"SKIP: {name}.md (not written by EOS; left unchanged)")
     _save_manifest(manifest)
-    print(f"PASS: installed {installed}, skipped {skipped}, backed up {backed_up}")
+    print(f"PASS: installed {len(report['written'])}, unchanged {len(report['unchanged'])}, "
+          f"left as is {len(report['conflicts'])}")
     return 0
 
 

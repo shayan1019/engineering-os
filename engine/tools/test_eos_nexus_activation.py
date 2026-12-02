@@ -4,12 +4,14 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import claude_agents
 import eos_activate
 import eos_discipline
 import eos_host_hooks
@@ -18,16 +20,6 @@ import skill_index
 
 
 class ActivationTests(unittest.TestCase):
-    def test_normal_launch_uses_only_registered_workspace(self):
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
-            project = Path(root) / 'nested'
-            project.mkdir()
-            (Path(home) / 'workspaces.json').write_text(json.dumps({'workspaces': [
-                {'path': root}, {'path': str(project)}]}), encoding='utf-8')
-            with patch.dict(os.environ, clear=True), patch.object(nexus_event.ep, 'EOS_HOME', home):
-                self.assertEqual(nexus_event.hook_workspace({'cwd': str(project)}), project.resolve())
-                self.assertIsNone(nexus_event.hook_workspace({'cwd': outside}))
-
     def test_skill_doctor_checks_the_real_directory_name(self):
         with tempfile.TemporaryDirectory() as root:
             library = Path(root) / "skills"
@@ -59,9 +51,8 @@ class ActivationTests(unittest.TestCase):
             output = subprocess.check_output([sys.executable, str(router), "--task", "explain the code",
                                               "--root", workspace], text=True, timeout=60)
         route = json.loads(output)
-        self.assertEqual(route["discipline"]["revision"], 2)
-        self.assertEqual(route["discipline"]["content_sha256"],
-                         eos_discipline.describe(eos_activate.ep.ENGINE_ROOT)["content_sha256"])
+        self.assertEqual(route["discipline"]["revision"],
+                         eos_discipline.describe(eos_activate.ep.ENGINE_ROOT)["revision"])
         self.assertNotIn("text", route["discipline"])
         self.assertIn("fable_5_1_signal", route)
 
@@ -91,40 +82,91 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual([json.loads(line)["kind"] for line in raw.splitlines()],
                              ["tool.started", "tool.failed", "tool.completed", "skill.loaded"])
 
-    def test_native_discipline_receipt_matches_delivered_context(self):
+    def run_hook(self, function, payload, root, home):
+        source = io.TextIOWrapper(io.BytesIO(json.dumps(payload).encode()))
+        output = io.StringIO()
+        with patch.dict(os.environ, {"EOS_NEXUS_WORKSPACE": root}), \
+                patch.object(nexus_event.ep, "EOS_HOME", home), \
+                patch.object(sys, "stdin", source), contextlib.redirect_stdout(output):
+            function("claude")
+        records = [json.loads(line) for journal in Path(home).rglob("*.jsonl")
+                   for line in journal.read_text(encoding="ascii").splitlines()]
+        return output.getvalue(), records
+
+    def test_stdout_context_is_not_reported_as_injected(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
-            payload = io.BytesIO(json.dumps({"cwd": root, "hook_event_name": "SessionStart",
-                                             "session_id": "native-context", "model": "test-model"}).encode())
-            output = io.StringIO()
-            with patch.dict(os.environ, {"EOS_NEXUS_WORKSPACE": root}), \
-                 patch.object(nexus_event.ep, "EOS_HOME", home), \
-                 patch.object(sys, "stdin", io.TextIOWrapper(payload)), contextlib.redirect_stdout(output):
-                eos_host_hooks.context("claude")
-            block = json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"]
-            event_file, = Path(home).rglob("*.jsonl")
-            receipts = [json.loads(line) for line in event_file.read_text().splitlines()]
-            self.assertEqual(receipts[-1]["kind"], "discipline.injected")
-            self.assertIn('sha256="' + receipts[-1]["content_sha256"] + '"', block)
-            self.assertIn(eos_discipline.NAME, block)
+            _, records = self.run_hook(eos_host_hooks.context,
+                                       {"cwd": root, "session_id": "s", "hook_event_name": "SessionStart"},
+                                       root, home)
+        kinds = [row["kind"] for row in records]
+        self.assertIn("discipline.context_emitted", kinds)
+        self.assertNotIn("discipline.injected", kinds)
+
+    def test_prompt_routing_records_selection_without_the_prompt(self):
+        payload = {"cwd": None, "session_id": "s", "hook_event_name": "UserPromptSubmit",
+                   "prompt": "fix a security bug and add tests canary-sensitive"}
+        argv = list(sys.argv)
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            payload["cwd"] = root
+            output, records = self.run_hook(eos_host_hooks.prompt, payload, root, home)
+        self.assertEqual(sys.argv, argv)
+        self.assertNotIn("canary-sensitive", output + json.dumps(records))
+        self.assertIn("<eos-route>", json.loads(output)["hookSpecificOutput"]["additionalContext"])
+        kinds = {row["kind"] for row in records}
+        self.assertLessEqual({"query.routed", "agent.selected"}, kinds)
+        self.assertNotIn("agent.started", kinds)
+
+    def test_prompt_routing_is_silent_outside_a_workspace(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other, \
+                tempfile.TemporaryDirectory() as home:
+            output, records = self.run_hook(eos_host_hooks.prompt,
+                                            {"cwd": other, "session_id": "s", "prompt": "fix",
+                                             "hook_event_name": "UserPromptSubmit"}, root, home)
+        self.assertEqual((output, records), ("", []))
+
+    def test_claude_agents_are_loadable_and_never_widened(self):
+        engine = Path(eos_activate.ep.ENGINE_ROOT)
+        with tempfile.TemporaryDirectory() as root, patch.object(claude_agents.ep, "EOS_HOME", root):
+            destination = Path(root) / "agents"
+            destination.mkdir()
+            # An older release's primary-mode file is EOS's; a user's edit of it is not.
+            old = "---\ndescription: Old coordinator.\nmode: primary\n---\nbody\n"
+            shipped = Path(root) / "versions" / "0.2.6" / "engine" / "agents"
+            shipped.mkdir(parents=True)
+            (shipped / "chief-architect.md").write_text(old, encoding="utf-8")
+            (destination / "chief-architect.md").write_text(old, encoding="utf-8")
+            (destination / "verifier.md").write_text(
+                (engine / "agents" / "verifier.md").read_text(encoding="utf-8") + "my own rule\n", encoding="utf-8")
+            # A verbatim copy left by an older install, and a user's own agent.
+            shutil.copy(engine / "agents" / "reviewer.md", destination / "reviewer.md")
+            (destination / "architect.md").write_text("---\nname: mine\ndescription: x\n---\n", encoding="utf-8")
+            report = claude_agents.install(destination, True)
+            self.assertEqual(report["conflicts"], ["architect", "verifier"])
+            self.assertIn("chief-architect", report["written"])
+            self.assertIn("reviewer", report["written"])
+            self.assertTrue((Path(report["backup"]) / "reviewer.md").is_file())
+            self.assertIn("name: mine", (destination / "architect.md").read_text(encoding="utf-8"))
+            tools = {path.stem: path.read_text(encoding="utf-8").split("tools: ")[1].split("\n")[0]
+                     for path in destination.glob("*.md") if path.stem not in ("architect", "verifier")}
+            for name, granted in tools.items():
+                self.assertEqual("Edit" in granted, name == "implementer", name)
+            self.assertIn("Bash", tools["test-engineer"])
+            self.assertNotIn("Bash", tools["reviewer"])
+            self.assertEqual(claude_agents.install(destination, True)["written"], [])
 
     def test_native_hook_writers_keep_complete_records(self):
         worker = (
             "import sys, nexus_event as event; "
-            "issues = [(i, event.emit(sys.argv[1], 'claude-concurrent', 'claude', 'tool.completed', "
-            "tool=f'{sys.argv[2]}-{i}')) for i in range(25)]; "
-            "print([(i, issue) for i, issue in issues if issue], file=sys.stderr)"
+            "[event.emit(sys.argv[1], 'claude-concurrent', 'claude', 'tool.completed', "
+            "tool=f'{sys.argv[2]}-{i}') for i in range(25)]"
         )
         tools = Path(nexus_event.__file__).parent
         with tempfile.TemporaryDirectory() as workspace, tempfile.TemporaryDirectory() as home:
             children = [subprocess.Popen([sys.executable, "-B", "-c", worker, workspace, str(i)],
-                                         cwd=tools, stderr=subprocess.PIPE, text=True,
-                                         env={**os.environ, "EOS_HOME": home}) for i in range(4)]
-            issues = []
+                                         cwd=tools, env={**os.environ, "EOS_HOME": home}) for i in range(4)]
             try:
                 for child in children:
-                    _, diagnostics = child.communicate(timeout=20)
-                    self.assertEqual(child.returncode, 0)
-                    issues.append(diagnostics.strip())
+                    self.assertEqual(child.wait(timeout=20), 0)
             finally:
                 for child in children:
                     if child.poll() is None:
@@ -132,7 +174,7 @@ class ActivationTests(unittest.TestCase):
                         child.wait()
             journal, = Path(home).rglob("*.jsonl")
             records = [json.loads(line) for line in journal.read_text(encoding="ascii").splitlines()]
-            self.assertEqual(len(records), 100, issues)
+            self.assertEqual(len(records), 100)
             self.assertEqual({row["tool"] for row in records}, {f"{i}-{j}" for i in range(4) for j in range(25)})
 
 

@@ -22,7 +22,7 @@ from typing import BinaryIO
 
 MAX_LINE = 16384
 MAX_FILES = 64
-MAX_SCAN_ENTRIES = 256
+MAX_SCAN_ENTRIES = 4096
 MAX_EVENTS = 500
 MAX_SESSIONS = 256
 MAX_PROJECTS = 16
@@ -34,12 +34,12 @@ POLL_BYTES = 262144
 LIVE_SECONDS = 60
 HELLO_CONTEXT = b"eos-nexus-stdio-v1"
 FAMILIES = ("tools", "skills")
-ALLOWED_STATUS = {"ALLOW", "DENY", "AFTER", "USED", "SKIPPED", "CLOSED", "FAILED", "TOUCHED", "BLOCKED", "PASS", "FAIL"}
+ALLOWED_STATUS = {"ALLOW", "NO_OBJECTION", "ASK", "ERROR", "DENY", "AFTER", "USED", "SKIPPED", "CLOSED", "FAILED", "TOUCHED", "BLOCKED", "PASS", "FAIL"}
 
 EVENT_STATES = {
     "session.started": "ACTIVE", "session.heartbeat": "ACTIVE",
     "session.resumed": "ACTIVE", "session.idle": "IDLE", "session.ended": "COMPLETED",
-    "agent.started": "ACTIVE", "agent.completed": "COMPLETED",
+    "agent.selected": "SELECTED", "agent.started": "ACTIVE", "agent.completed": "COMPLETED",
     "agent.failed": "FAILED", "agent.denied": "DENIED",
     "skill.discovered": "DISCOVERED", "skill.selected": "SELECTED",
     "skill.loaded": "LOADED", "skill.used": "IN_USE", "skill.completed": "COMPLETED",
@@ -48,8 +48,9 @@ EVENT_STATES = {
     "tool.denied": "DENIED",
     "model.reported": "OBSERVED", "mcp.reported": "OBSERVED",
     "context.resolved": "OBSERVED", "query.routed": "OBSERVED",
+    "discipline.context_emitted": "CONTEXT_EMITTED",
     "discipline.injected": "INJECTED", "discipline.unavailable": "UNAVAILABLE",
-    "graph.reported": "OBSERVED", "orchestrator.reported": "OBSERVED",
+    "engine.reported": "OBSERVED", "graph.reported": "OBSERVED", "orchestrator.reported": "OBSERVED",
     "security.denied": "DENY", "security.allowed": "ALLOW",
     "gate.verified": "OBSERVED", "evidence.recorded": "OBSERVED",
     "promotion.recorded": "OBSERVED", "rollback.recorded": "OBSERVED",
@@ -199,7 +200,7 @@ def registry_items(name: str, document: dict) -> list[str]:
         "ORCHESTRATORS": ("providers",),
         "PROJECT_PROFILES": ("profiles", "projects"),
         "ROUTING_MAP": ("clusters",),
-        "SKILL_INDEX": ("skills",),
+        "SKILL_INDEX": ("skills", "entries"),
     }
     items = set()
     for key in fields.get(name, ()):
@@ -243,6 +244,19 @@ def read_registry(engine: Path) -> dict:
                     and isinstance(row.get("execution"), dict) and row["execution"].get("protocol") is None})
         except (OSError, ValueError, RecursionError):
             result[name] = {"state": "unavailable"}
+    # An installed engine writes its skill index per workspace under the product
+    # home; the newest one describes what routing actually saw.
+    if engine.parent.parent.name == "versions":
+        for _, path, _ in list_candidates(engine.parent.parent.parent / "state" / "skill-index", ".json", Counter()):
+            try:
+                raw = bounded_bytes(path, MAX_REGISTRY)
+                value = json.loads(raw.decode("utf-8-sig"))
+                result["SKILL_INDEX"] = {"state": "discovered", "sha256": hashlib.sha256(raw).hexdigest(),
+                                         "counts": {"entries": len(value["entries"])},
+                                         "items": registry_items("SKILL_INDEX", value)}
+                break
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                continue
     policy_path = engine / "skills" / "fable-5-1" / "core" / "activation-discipline.md"
     result["DISCIPLINE"] = {"state": "unavailable"}
     try:
@@ -506,7 +520,7 @@ def typed_event(value: dict, issues: Counter) -> dict | None:
     if required and required not in result:
         issues["invalid_host_event"] += 1
         return None
-    if kind == "discipline.injected":
+    if kind in ("discipline.injected", "discipline.context_emitted"):
         content = value.get("content_sha256")
         if (not isinstance(content, str) or not re.fullmatch(r"[0-9a-f]{64}", content)
                 or not re.fullmatch(r"revision-[1-9][0-9]{0,3}", result.get("version", ""))
@@ -516,6 +530,9 @@ def typed_event(value: dict, issues: Counter) -> dict | None:
             issues["invalid_host_event"] += 1
             return None
         result["content_sha256"] = content
+        # A stdout hook proves emission only, including journals written by older builds.
+        if result.get("mechanism") == "native-session-context":
+            result["status"] = "CONTEXT_EMITTED"
     reason = value.get("reason")
     if kind == "skill.selected" and reason in ("routing-map", "explicit-request", "project-preference",
                                                "shared-methodology", "skill-index-ranking"):
@@ -661,7 +678,7 @@ class Observer:
             verdict = event["verdict"]
             # Legacy permission receipts may show a denial. A legacy skill
             # "USED" receipt can come from a pre-execution permission request.
-            event["status"] = verdict if source == "tools" and verdict in {"ALLOW", "DENY"} else "UNKNOWN"
+            event["status"] = verdict if source == "tools" and verdict in {"ALLOW", "NO_OBJECTION", "ASK", "DENY", "BLOCKED", "ERROR"} else "UNKNOWN"
             event["verdict"] = event["status"]
             event["host"] = "opencode"
             event["source"] = "recorded"

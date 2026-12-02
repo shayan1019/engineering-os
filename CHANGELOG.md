@@ -3,6 +3,20 @@
 All notable public changes are recorded here. EOS uses pre-1.0 alpha versions
 while the CLI, registry format, and package layout are still stabilizing.
 
+## 1.0.10-rc.1 - unreleased candidate
+
+Source candidate only. No release, tag or installer has been published for this version.
+
+### Changed
+- Workspace `GATES.json` and `PROJECT_PROFILES.json` carry authority only after a human approves them
+  (`eos trust approve`); gate artifacts are signed and bound to workspace, session, objective and a tree digest.
+- PreToolUse guard for Claude Code and Codex; the OpenCode permission hook only tightens the host decision.
+- Install transaction journal with undo of partial moves; `eos recover` no longer wedges after a double failure.
+- The public registry ships the `eos` project only, with suites a public checkout can run.
+- `agent_install.py` also generates four specialists (researcher, dependency-analyst, logic-reviewer, bug-hunter)
+  beyond the nine roles in `AGENT_REGISTRY.json`.
+- Releases 1.0.x between 0.2.6-alpha and this candidate are listed on the GitHub releases page.
+
 ## 0.2.6-alpha — first public release
 
 This is the first source release intended for public distribution. Earlier alpha

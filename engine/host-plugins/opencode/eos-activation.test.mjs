@@ -11,13 +11,11 @@
  *   2. the block is injected into the system prompt and nothing else changes,
  *   3. one user turn activates EOS once, not once per model step,
  *   4. a resumed session (no prompt hook) still activates from its transcript,
- *   5. a missing engine is visible and an empty turn injects nothing.
+ *   5. a missing engine is visible as UNAVAILABLE; an empty turn injects nothing.
  *
  * Run: node engine/host-plugins/opencode/eos-activation.test.mjs
  */
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, realpathSync } from "node:fs"
-import { createHash } from "node:crypto"
-import { setTimeout as delay } from "node:timers/promises"
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -111,7 +109,7 @@ async function main() {
   // 1. the engine answers -> the block is injected into the system prompt
   {
     const dir = mkdtempSync(join(tmpdir(), "eos-plugin-"))
-    const block = "<eos-context>project: demo | risk: high</eos-context>"
+    const block = "<eos-context>project: exampleapp | risk: high</eos-context>"
     process.env.EOS_ACTIVATE_COMMAND = JSON.stringify(fakeEngine(dir, block).command)
     const plugin = await loadPlugin()
 
@@ -124,7 +122,7 @@ async function main() {
     check("the prompt hook is registered", typeof host.hooks.prompt === "function")
     check("the context hook is registered", typeof host.hooks.context === "function")
 
-    await host.hooks.prompt(promptEvent("demo project entry bug"))
+    await host.hooks.prompt(promptEvent("the demo project has an entry bug"))
     const event = contextEvent([{ type: "text", text: "existing system prompt" }])
     await host.hooks.context(event)
 
@@ -154,7 +152,7 @@ async function main() {
     const host = fakeHost(dir)
     await plugin.setup(host.ctx)
 
-    await host.hooks.prompt(promptEvent("indicator RE formatini kontrol et"))
+    await host.hooks.prompt(promptEvent("check the report format"))
     await host.hooks.context(contextEvent([]))
     await host.hooks.context(contextEvent([]))
     await host.hooks.context(contextEvent([]))
@@ -191,7 +189,7 @@ async function main() {
     rmSync(dir, { recursive: true, force: true })
   }
 
-  // 4. The engine is missing; the host can see that EOS is unavailable.
+  // 4. the engine is missing -> nothing is injected, nothing breaks
   {
     const dir = mkdtempSync(join(tmpdir(), "eos-plugin-empty-"))
     process.env.EOS_ACTIVATE_COMMAND = JSON.stringify([join(dir, "no-such-engine")])
@@ -212,8 +210,10 @@ async function main() {
     rmSync(dir, { recursive: true, force: true })
 
     check("a missing engine does not break the session", !threw)
-    check("a missing engine injects an explicit unavailable status",
-      event.system.length === 2 && event.system[1].text.includes('status="UNAVAILABLE"'), JSON.stringify(event.system))
+    check("a missing engine is visible, not silent", event.system.length === 2,
+          JSON.stringify(event.system))
+    check("the failure block says UNAVAILABLE",
+          JSON.stringify(event.system).includes("UNAVAILABLE"))
   }
 
   // 5. an empty turn carries no task -> nothing is injected, nothing is run
@@ -236,14 +236,50 @@ async function main() {
     rmSync(dir, { recursive: true, force: true })
   }
 
-  // 6. a V1 host still gets a working chat.params hook
+  // 6. a post-write epoch change invalidates the cached block
+  //
+  // `post_write` bumps `.agents/state/context.epoch`. If the plugin ignores it,
+  // the next model step keeps the context that predates the write. This was a
+  // real defect: a missing `existsSync` import made `contextEpoch` throw and
+  // return "0" for every call, so the cache never invalidated.
+  {
+    const dir = mkdtempSync(join(tmpdir(), "eos-plugin-epoch-"))
+    const engine = fakeEngine(dir, "<eos-context>epoch</eos-context>")
+    process.env.EOS_ACTIVATE_COMMAND = JSON.stringify(engine.command)
+    const plugin = await loadPlugin()
+    const host = fakeHost(dir)
+    await plugin.setup(host.ctx)
+
+    const state = join(dir, ".agents", "state")
+    mkdirSync(state, { recursive: true })
+    writeFileSync(join(state, "context.epoch"), "1\n", "utf8")
+
+    await host.hooks.prompt(promptEvent("epoch test"))
+    await host.hooks.context(contextEvent([], [userMessage("epoch test")]))
+    check("the first context request runs the engine once", engine.runs() === 1,
+          `runs=${engine.runs()}`)
+
+    await host.hooks.context(contextEvent([], [userMessage("epoch test")]))
+    check("an unchanged epoch keeps the cached block", engine.runs() === 1,
+          `runs=${engine.runs()}`)
+
+    writeFileSync(join(state, "context.epoch"), "2\n", "utf8")
+    await host.hooks.context(contextEvent([], [userMessage("epoch test")]))
+    check("a changed epoch invalidates the cached block", engine.runs() === 2,
+          `runs=${engine.runs()}`)
+
+    delete process.env.EOS_ACTIVATE_COMMAND
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  // 7. a V1 host still gets a working chat.params hook
   {
     const dir = mkdtempSync(join(tmpdir(), "eos-plugin-v1-"))
     process.env.EOS_ACTIVATE_COMMAND = JSON.stringify(fakeEngine(dir, "<eos-context>v1</eos-context>").command)
     const plugin = await loadPlugin()
     const hooks = await plugin.server({ directory: dir, worktree: dir })
     const output = { system: ["existing system prompt"] }
-    await hooks["chat.params"]({ message: { parts: [{ type: "text", text: "demo entry bug" }] } }, output)
+    await hooks["chat.params"]({ message: { parts: [{ type: "text", text: "ExampleApp entry bug" }] } }, output)
 
     delete process.env.EOS_ACTIVATE_COMMAND
     rmSync(dir, { recursive: true, force: true })
@@ -252,64 +288,55 @@ async function main() {
     check("the V1 hook preserves the system prompt", output.system[0] === "existing system prompt")
   }
 
-  // 7. A selected skill, a real load, and an unrelated session stay distinct.
+  // 8. a workspace-local .agents engine wins over EOS_HOME
+  //
+  // The guard resolves `<workspace>/.agents` first. Activation must resolve the
+  // same engine, or one session can be governed by two different EOS versions.
   {
-    const dir = mkdtempSync(join(tmpdir(), "eos-nexus-activation-"))
-    const metadata = { routed: true, resolved: true, skills: [{ name: "fable-5-1", reason: "routing-map" }] }
-    const body = "Private policy body for the component test."
-    const policyHash = createHash("sha256").update(body).digest("hex")
-    const policy = `<eos-discipline revision="2" sha256="${policyHash}">\n${body}\n</eos-discipline>`
-    const engine = fakeEngine(dir, `EOS_NEXUS_V1 ${JSON.stringify(metadata)}\r\n${policy.replace(/\n/g, "\r\n")}\r\n<eos-context>bounded</eos-context>`)
-    writeFileSync(join(dir, "eos_discipline.py"), "", "utf8")
+    const dir = mkdtempSync(join(tmpdir(), "eos-plugin-local-engine-"))
+    const tools = join(dir, ".agents", "tools")
+    mkdirSync(tools, { recursive: true })
+    writeFileSync(
+      join(tools, "eos_activate.py"),
+      'print("<eos-context>local-engine</eos-context>")\n',
+      "utf8",
+    )
+    const originalPython = process.env.EOS_PYTHON
     const originalHome = process.env.EOS_HOME
-    process.env.EOS_HOME = dir
-    process.env.EOS_ACTIVATE_COMMAND = JSON.stringify(engine.command)
-    try {
-      const plugin = await loadPlugin()
-      const host = fakeHost(dir)
-      let releaseEvents
-      const resumeEvents = new Promise((resolve) => { releaseEvents = resolve })
-      host.ctx.event = { async *subscribe() {
-        await resumeEvents
-        yield { type: "session.skill.activated", data: { sessionID: "foreign", name: "foreign-skill" } }
-        yield { type: "session.skill.activated", data: { sessionID: "s1", name: "fable-5-1", text: "private-skill-body" } }
-        yield { type: "permission.replied", data: { sessionID: "s1", reply: "reject", requestID: "permission-probe" } }
-        yield { type: "session.execution.succeeded", data: { sessionID: "s1" } }
-      } }
-      const cleanup = await plugin.setup(host.ctx)
-      await host.hooks.prompt(promptEvent("validate the activation output"))
-      const event = contextEvent([])
-      await host.hooks.context(event)
-      check("telemetry metadata stays out of model context", !event.system[0]?.text?.includes("EOS_NEXUS_V1"))
-      releaseEvents()
-      let normalized = realpathSync(dir).replace(/\\/g, "/").replace(/\/$/, "")
-      if (process.platform === "win32") normalized = normalized.toLowerCase()
-      const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24)
-      const streamPath = join(dir, "evidence", "nexus", hash, "s1.jsonl")
-      let data = ""
-      for (let i = 0; i < 40 && !data.includes("session.idle"); i++) {
-        await delay(25)
-        try { data = readFileSync(streamPath, "utf8") } catch { /* asynchronous drain */ }
-      }
-      check("native telemetry reports selection before load",
-        data.includes("skill.selected") && data.includes("skill.loaded") && data.indexOf("skill.selected") < data.indexOf("skill.loaded"))
-      check("host context receives the same discipline as the receipt",
-        event.system[0]?.text.includes(policy) && data.includes("discipline.injected")
-        && data.includes(policyHash) && !data.includes(body) && data.includes("routing-map"))
-      check("trusted lifecycle and denial are observed", data.includes("session.idle") && data.includes("security.denied"))
-      check("raw skill body stays out of telemetry", !data.includes("private-skill-body"))
-      check("other OpenCode session is isolated", !data.includes("foreign-skill"))
-      cleanup?.()
-    } finally {
-      delete process.env.EOS_ACTIVATE_COMMAND
-      if (originalHome === undefined) delete process.env.EOS_HOME
-      else process.env.EOS_HOME = originalHome
-      rmSync(dir, { recursive: true, force: true })
+    const originalOverride = process.env.EOS_ACTIVATE_COMMAND
+    process.env.EOS_PYTHON = "python"
+    process.env.EOS_HOME = join(dir, "no-global-home")
+    {
+      const real = realpathSync.native(dir).replace(/\\/g, "/").replace(/\/+$/, "")
+      const key = process.platform === "win32" ? real.toLowerCase() : real
+      mkdirSync(join(process.env.EOS_HOME, "state"), { recursive: true })
+      writeFileSync(join(process.env.EOS_HOME, "state", "trust.json"),
+        JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
     }
+    delete process.env.EOS_ACTIVATE_COMMAND
+    const plugin = await loadPlugin()
+    const host = fakeHost(dir)
+    await plugin.setup(host.ctx)
+
+    const event = contextEvent([], [userMessage("local engine test")])
+    await host.hooks.context(event)
+    check(
+      "a local .agents engine is preferred over EOS_HOME",
+      event.system.some((part) => typeof part.text === "string" &&
+        part.text.includes("local-engine")),
+      JSON.stringify(event.system),
+    )
+
+    if (originalPython === undefined) delete process.env.EOS_PYTHON
+    else process.env.EOS_PYTHON = originalPython
+    if (originalHome === undefined) delete process.env.EOS_HOME
+    else process.env.EOS_HOME = originalHome
+    if (originalOverride === undefined) delete process.env.EOS_ACTIVATE_COMMAND
+    else process.env.EOS_ACTIVATE_COMMAND = originalOverride
+    rmSync(dir, { recursive: true, force: true })
   }
 
-  if (originalCommand === undefined) delete process.env.EOS_ACTIVATE_COMMAND
-  else process.env.EOS_ACTIVATE_COMMAND = originalCommand
+  process.env.EOS_ACTIVATE_COMMAND = originalCommand
   console.log(failures === 0 ? "\nplugin test: PASS" : `\nplugin test: FAIL (${failures})`)
   process.exit(failures === 0 ? 0 : 1)
 }

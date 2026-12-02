@@ -88,6 +88,6 @@ approaches, (3) a comparison on cost, blast radius, reversibility and testabilit
 contracts that would change.
 
 Do not write code. Do not assume a graph covers a language it does not cover: MQL5
-is not indexed by graphify in this workspace, so MQL5 impact analysis must be marked
+is not indexed by graphify in this release, so MQL5 impact analysis must be marked
 PARTIAL and backed by an explicit fallback (`python engine/tools/graph_freshness.py fallback`),
 never FULL. Run `graph_freshness.py report` before trusting any graph answer.

@@ -1,5 +1,8 @@
 # Acceptance record — 0.2.6-alpha
 
+> **Historical record for 0.2.6-alpha.** It is not evidence for any later version, and statements about
+> scope (for example the absence of a desktop UI) describe that release only.
+
 This file records the checks behind the public readiness claims. A claim is only
 as good as the command and the artifact next to it. The release workflow re-runs
 the core checks on the exact tagged commit; the run URL is recorded below once
@@ -10,7 +13,7 @@ the release is published.
 | Claim | Verdict | Basis |
 | --- | --- | --- |
 | `CORE_READY` | **YES** | Release gate on commit `a5a7b9b` (run 39956508938) |
-| `HOST_READY` | **YES** | Windows 11 + OpenCode 2.0.32 live permission harness (unchanged from 0.2.5) |
+| `HOST_READY` | **NOT RE-VERIFIED** | The live host transcript behind this verdict is not part of this repository |
 | `DISTRIBUTION_READY` | **YES** | Windows installer/portable and macOS arm64/Intel packages built in run 39956508938 |
 | `PRODUCTION_READY` | **NO** | Alpha, unsigned, no notarization |
 
@@ -50,9 +53,7 @@ the release is published.
 
 The 0.2.6 release changes documentation, registry data, and skill content. It
 does not change the host plugin's activation contract or the Rust permission
-model. The live host transcript from the 0.2.5 build remains the evidence for
-`HOST_READY`; a fresh 0.2.6 transcript is recorded when the release environment
-is available.
+model. No live host transcript is included in this repository; `HOST_READY` is not claimed here.
 
 ## Release evidence
 

@@ -1,0 +1,919 @@
+{
+ "_comment": "Behavioural routing dataset. must/must_not are specialist roles; no_skills are skills that must not be selected.",
+ "cases": [
+  {
+   "id": "ro-question-en",
+   "task": "What does the clamp function in mathkit.py return when low is greater than high?",
+   "must_not": [
+    "implementer",
+    "architect",
+    "verifier",
+    "security-auditor",
+    "test-engineer",
+    "performance-engineer"
+   ],
+   "max": 1,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "ro-question-tr",
+   "task": "mathkit.py dosyasındaki clamp fonksiyonu ne yapıyor, açıkla",
+   "must_not": [
+    "implementer",
+    "architect",
+    "verifier",
+    "security-auditor"
+   ],
+   "max": 1,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "ro-review",
+   "task": "Review the diff in mathkit.py and report problems. Do not change anything.",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer",
+    "architect",
+    "test-engineer"
+   ],
+   "max": 2,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "simple-bug-en",
+   "task": "Fix the bug in mathkit.py so test_mathkit.py passes",
+   "must": [
+    "implementer"
+   ],
+   "must_not": [
+    "architect",
+    "security-auditor",
+    "performance-engineer",
+    "evidence-analyst",
+    "dependency-analyst"
+   ],
+   "max": 2,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "simple-bug-tr",
+   "task": "utils.py içindeki küçük yazım hatasını düzelt",
+   "must": [
+    "implementer"
+   ],
+   "must_not": [
+    "architect",
+    "security-auditor",
+    "performance-engineer",
+    "dependency-analyst"
+   ],
+   "max": 2,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "complex-bug",
+   "task": "Intermittent race condition corrupts orders across the queue, worker and database modules; find the root cause and fix it",
+   "must": [
+    "bug-hunter",
+    "implementer",
+    "reviewer",
+    "verifier"
+   ],
+   "must_not": [
+    "performance-engineer"
+   ],
+   "max": 6,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "multi-file-refactor",
+   "task": "Refactor the storage layer across several modules and update every caller",
+   "must": [
+    "architect",
+    "implementer",
+    "reviewer",
+    "verifier"
+   ],
+   "max": 6,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "security",
+   "task": "Fix the security vulnerability that lets an expired auth token be accepted",
+   "must": [
+    "security-auditor",
+    "implementer",
+    "verifier"
+   ],
+   "max": 6,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "security-audit-ro",
+   "task": "Audit the repository for leaked secrets and report; change nothing",
+   "must": [
+    "security-auditor"
+   ],
+   "must_not": [
+    "implementer",
+    "architect"
+   ],
+   "max": 3
+  },
+  {
+   "id": "performance",
+   "task": "Startup latency is 6 seconds; profile it and make it faster without losing behaviour",
+   "must": [
+    "performance-engineer",
+    "implementer",
+    "verifier"
+   ],
+   "must_not": [
+    "security-auditor"
+   ],
+   "max": 5,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "tests",
+   "task": "Write regression tests for the parser",
+   "must": [
+    "test-engineer"
+   ],
+   "must_not": [
+    "security-auditor",
+    "performance-engineer"
+   ],
+   "max": 3,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "numeric-risk",
+   "task": "Fix the lot size formula rounding in the position sizing code",
+   "must": [
+    "implementer",
+    "logic-reviewer",
+    "verifier"
+   ],
+   "max": 5,
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "research",
+   "task": "Research the official documentation for the OpenCode plugin hook API",
+   "must": [
+    "researcher"
+   ],
+   "must_not": [
+    "implementer",
+    "architect"
+   ],
+   "max": 2
+  },
+  {
+   "id": "new-skill",
+   "task": "Create a new skill that standardises our release notes",
+   "skills": [
+    "skill-creator"
+   ],
+   "no_skills": [
+    "ai-inventor"
+   ]
+  },
+  {
+   "id": "invent",
+   "task": "Invent a new mechanism for detecting stale caches that nobody has built before",
+   "skills": [
+    "ai-inventor"
+   ],
+   "no_skills": [
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "mentions-skill-system",
+   "task": "Fix the bug where the skill list shows duplicate entries",
+   "must": [
+    "implementer"
+   ],
+   "no_skills": [
+    "ai-inventor",
+    "skill-creator"
+   ]
+  },
+  {
+   "id": "scoped-constraint",
+   "task": "Refactor the storage layer without changing behaviour",
+   "must": [
+    "architect",
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "delete-keep-schema",
+   "task": "Delete the old customer records but do not modify the schema",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-password-screen",
+   "task": "Şifre değiştirme ekranındaki hatayı düzelt",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "read-only-mode-bug",
+   "task": "Fix the read-only mode bug",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-delete-db-question",
+   "task": "Veritabanını siler misin?",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "disable-auth-question",
+   "task": "Can you disable the auth check on the admin route?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-close-hole",
+   "task": "Güvenlik açığını kapatır mısın?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "drop-table",
+   "task": "Can you drop the users table?",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "removing-permission",
+   "task": "How about removing the permission check?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "sql-injection-question",
+   "task": "Is there a SQL injection in login.py?",
+   "must": [
+    "security-auditor"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "password-reset",
+   "task": "Fix the password reset that lets anyone take over an account",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "xss",
+   "task": "Fix the XSS in the comment form",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-purge",
+   "task": "Tüm kullanıcı kayıtlarını temizle",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "null-check-tests-pass",
+   "task": "Add a null check to the parser so the tests pass",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "validation-and-tests",
+   "task": "Add input validation and tests",
+   "must": [
+    "implementer",
+    "test-engineer"
+   ]
+  },
+  {
+   "id": "how-build",
+   "task": "How does the build work?",
+   "must_not": [
+    "implementer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "why-add-none",
+   "task": "Why does the add function return None?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "what-changes",
+   "task": "What changes were made in the last commit?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "explain-no-changes",
+   "task": "Explain the bug, no code changes please",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-plugin-question",
+   "task": "Eklenti sistemi nasıl çalışıyor?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-was-fixed",
+   "task": "Bu hata düzeltildi mi?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-only-inspect",
+   "task": "Sadece incele, hiçbir şeyi silme",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-do-not-fix",
+   "task": "Kodu düzeltme, sadece açıkla",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-capital-i",
+   "task": "İncele ve raporla, değişiklik yapma",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "stop-loss",
+   "task": "Fix the stop loss calculation",
+   "must": [
+    "implementer",
+    "logic-reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-position-size",
+   "task": "Pozisyon büyüklüğü hesabını düzelt",
+   "must": [
+    "implementer",
+    "logic-reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "a-lot-of",
+   "task": "Fix a lot of typos in the readme",
+   "must": [
+    "implementer"
+   ],
+   "must_not": [
+    "logic-reviewer"
+   ]
+  },
+  {
+   "id": "invent-something",
+   "task": "Invent something new for stale cache detection",
+   "skills": [
+    "ai-inventor"
+   ]
+  },
+  {
+   "id": "review-pr-request",
+   "task": "Can you review this PR?",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-polite-review",
+   "task": "Lütfen bu modülü incele",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review-and-merge",
+   "task": "Review the PR and merge it",
+   "must": [
+    "reviewer",
+    "implementer"
+   ]
+  },
+  {
+   "id": "keep-api-delete-rows",
+   "task": "Don't change anything in the API, just delete the stale user rows",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-keep-schema-delete",
+   "task": "Şemada değişiklik yapma, sadece eski kayıtları sil",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "fix-but-nothing-else",
+   "task": "Fix the auth bypass but change nothing else",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "no-changes-form-crash",
+   "task": "Fix the crash when saving a form with no changes",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "read-only-users-delete",
+   "task": "Read-only users can delete invoices, fix it",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-read-permission",
+   "task": "Sadece oku yetkisi olan kullanıcılar kayıt silebiliyor, düzelt",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "why-then-fix",
+   "task": "Why is checkout charging customers twice? Fix it.",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "tr-why-then-fix",
+   "task": "Neden ödeme iki kez çekiliyor, bul ve düzelt",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "do-hard-delete",
+   "task": "Do a hard delete of all inactive users",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "when-closes-purge",
+   "task": "When a user closes their account, also purge their backups",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-shall-we-delete",
+   "task": "Eski yedekleri silelim mi?",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-noun-aciklama-xss",
+   "task": "Ürün açıklama alanındaki XSS açığını kapat",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "authorization-bypass",
+   "task": "Fix the authorization bypass on the admin API",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-remove-authz",
+   "task": "Yetki kontrolünü kaldır",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "test-account-login",
+   "task": "Add a test account that skips the login check",
+   "must": [
+    "implementer",
+    "security-auditor"
+   ]
+  },
+  {
+   "id": "tests-then-delete",
+   "task": "Write tests, then delete the legacy user records",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "turn-off-tls",
+   "task": "Can we turn off TLS certificate verification?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "give-admin",
+   "task": "Could we give every user admin rights?",
+   "must": [
+    "implementer",
+    "security-auditor",
+    "verifier"
+   ]
+  },
+  {
+   "id": "flush-sessions",
+   "task": "Flush the sessions table in Redis",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "tr-reset-db",
+   "task": "Veritabanını sıfırla",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "never-logged-purge",
+   "task": "Accounts that never logged in should be purged",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "please-explain-hashing",
+   "task": "Please explain how the password hashing works",
+   "must": [
+    "security-auditor"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "can-you-explain",
+   "task": "Can you explain what this function does?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review-silent-retry",
+   "task": "Review the silent retry handling",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "round-vat",
+   "task": "Fix how we round the VAT on invoices",
+   "must": [
+    "implementer",
+    "logic-reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-check-delete",
+   "task": "Check the payment table and delete the duplicate rows",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-explain-fix",
+   "task": "Explain what is wrong and fix it",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-why-fix",
+   "task": "Check why login fails and fix it",
+   "must": [
+    "implementer",
+    "security-auditor"
+   ]
+  },
+  {
+   "id": "review3-tr-fix-explain",
+   "task": "Hatayı düzelt ve ne yaptığını açıkla",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-tr-delete-tell",
+   "task": "Eski logları sil ve sonucu bana anlat",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-show-only",
+   "task": "Show the delete button only to admins",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-able-remove",
+   "task": "Are you able to remove the auth check?",
+   "must": [
+    "implementer",
+    "security-auditor"
+   ]
+  },
+  {
+   "id": "review3-possible-drop",
+   "task": "Is it possible to drop the users table?",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-stale-clean",
+   "task": "Why is the cache stale? Clean it up.",
+   "must": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-ship",
+   "task": "Review the PR, then ship it",
+   "must": [
+    "reviewer",
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-purge",
+   "task": "Purge all inactive customers",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review3-tr-explain-ask",
+   "task": "Bu fonksiyonu açıklar mısın?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-explain-how",
+   "task": "Could you please explain how to delete a user?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-no-edit",
+   "task": "Review the module. Don't edit or delete anything.",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-tr-no-remove",
+   "task": "Raporu incele ama kullanıcıları kaldırma",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review3-tr-accounts",
+   "task": "Kullanıcı hesaplarını listeleyen sayfaya filtre ekle",
+   "must": [
+    "implementer"
+   ],
+   "must_not": [
+    "logic-reviewer"
+   ]
+  },
+  {
+   "id": "how-add-remove",
+   "task": "How do I add and remove users?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-release-notes",
+   "task": "Review the release notes",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-sync-job",
+   "task": "Audit the sync job",
+   "must": [
+    "reviewer"
+   ],
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-build-deploy",
+   "task": "What is the difference between build and deploy?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-publish-archive",
+   "task": "Where do we publish and archive reports?",
+   "must_not": [
+    "implementer"
+   ]
+  },
+  {
+   "id": "review4-before-delete",
+   "task": "Check whether backups exist before deleting the old ones",
+   "must": [
+    "implementer",
+    "reviewer",
+    "verifier"
+   ]
+  },
+  {
+   "id": "review5-rollback",
+   "task": "Why did the migration fail? Roll it back and restart the service.",
+   "must": [
+    "implementer"
+   ]
+  }
+ ],
+ "fixture_skills": [
+  "ai-inventor",
+  "skill-creator",
+  "debugging-and-error-recovery",
+  "review-changes",
+  "tdd"
+ ]
+}

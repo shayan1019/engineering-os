@@ -10,12 +10,12 @@ the host's permission boundaries. Selecting "Chief Architect" by hand for every
 task was the thing this replaces.
 
 The block is deliberately *lazy*: names, paths and one-line reasons only. The
-full instruction text of 200+ skills never enters the model context; a skill is
+full instruction text of hundreds of skills never enters the model context; a skill is
 read when the task actually needs it.
 
 Usage
 -----
-    python eos_activate.py --task "demo project entry bug" [--project id]
+    python eos_activate.py --task "the demo project has an entry bug" [--project id]
                             [--host opencode] [--max-skills 6] [--json]
 
 Exit codes: 0 = context produced, 1 = the task could not be routed,
@@ -45,7 +45,7 @@ ROLE_HINTS = [
     ("evidence-analyst", "provenance and evidence-chain claims"),
 ]
 
-MAX_BLOCK_CHARS = 2400
+MAX_BLOCK_CHARS = 6000
 
 
 def load_json(path: str, default=None):
@@ -63,10 +63,12 @@ def route(task: str) -> dict:
     router = os.path.join(ep.ENGINE_ROOT, "router", "route_task.py")
     if not os.path.isfile(router):
         return {}
+    workspace = ep.resolve_workspace()
     try:
         proc = subprocess.run(
-            [sys.executable, router, "--task", task, "--root", ep.resolve_workspace()],
-            capture_output=True, text=True, timeout=120, cwd=ep.resolve_workspace(),
+            [sys.executable, router, "--task", task,
+             "--root", workspace, "--cwd", workspace],
+            capture_output=True, text=True, timeout=120, cwd=workspace,
         )
     except (OSError, subprocess.SubprocessError):
         return {}
@@ -111,10 +113,31 @@ def skills_for(task: str, project: str, limit: int) -> list:
 
 
 def gate_for(project: str) -> dict:
-    """The gate suite that will judge a change in this project."""
-    gates = load_json(os.path.join(ep.REGISTRY, "GATES.json"), {}) or {}
+    """The gate suite that will judge a change in this project.
+
+    Prefer a real suite over a self-test fixture. `blocked`, `pass`, `fail` and
+    their siblings exist to test the gate itself; suggesting one as the project
+    gate would be a false instruction.
+    """
+    import workspace_trust as trust  # noqa: PLC0415
+    state, path = trust.registry_file(ep.resolve_workspace(), "GATES.json")
+    if state == "unapproved":
+        return {"suite": "", "description": "workspace GATES.json is not approved; "
+                                            "a person runs: eos trust approve"}
+    gates = load_json(path, {}) or {}
     suites = ((gates.get("projects") or {}).get(project) or {}).get("suites") or {}
+    fixtures = {"pass", "fail", "mixed", "timeout", "blocked", "missing_binary",
+                "optional_failure"}
+    preferred = {
+        "eos": ("vnext", "engine", "regression", "security"),
+    }.get(project, ())
+    for name in preferred:
+        suite = suites.get(name) or {}
+        if (suite.get("commands") or []) and suite.get("status") != "NOT_CONFIGURED":
+            return {"suite": name, "description": (suite.get("description") or "")[:160]}
     for name, suite in sorted(suites.items()):
+        if name in fixtures:
+            continue
         if (suite.get("commands") or []) and suite.get("status") != "NOT_CONFIGURED":
             return {"suite": name, "description": (suite.get("description") or "")[:160]}
     for name, suite in sorted(suites.items()):
@@ -139,7 +162,8 @@ def nexus_metadata(ctx):
     resolved = bool(ctx.get("project") and project_path and os.path.isdir(os.path.join(ctx["workspace"], project_path)))
     return {"routed": ctx["route_available"], "resolved": resolved,
             "skills": [{"name": skill["name"], "reason": skill.get("reason")}
-                       for skill in ctx["skills"] if skill.get("name")]}
+                       for skill in ctx["skills"] if skill.get("name")],
+            "agents": list(ctx.get("specialists") or [])}
 
 
 def build(task: str, project: str, host: str, max_skills: int, session: str = "") -> dict:
@@ -155,49 +179,37 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
     # to the same question.
     router_skills = routed.get("skills") or {}
     primary = [s for s in (router_skills.get("primary") or [])][:max_skills]
-    reasons = router_skills.get("selection_reasons") or {}
     ranked = {e.get("name"): e for e in (router_skills.get("ranked") or []) if isinstance(e, dict)}
-    skill_list = []
-    for name in primary:
-        # Resolve skill path
-        skill_path = None
-        # Check engine skills
-        candidate = os.path.join(ep.ENGINE_ROOT, "skills", name, "SKILL.md")
-        if os.path.isfile(candidate):
-            skill_path = candidate
-        else:
-            # Check workspace and user roots
-            ws = ep.resolve_workspace()
-            for prefix in (".agents", ".claude", ".opencode"):
-                c = os.path.join(ws, prefix, "skills", name, "SKILL.md")
-                if os.path.isfile(c):
-                    skill_path = c
-                    break
-            if not skill_path:
-                home = os.path.expanduser("~")
-                for root_dir in (os.path.join(home, ".agents", "skills"),
-                                 os.path.join(home, ".claude", "skills")):
-                    c = os.path.join(root_dir, name, "SKILL.md")
-                    if os.path.isfile(c):
-                        skill_path = c
-                        break
-        skill_list.append({
+    skill_list = [
+        {
             "name": name,
-            "path": skill_path,
             "trust": (ranked.get(name) or {}).get("trust"),
+            "path": (ranked.get(name) or {}).get("path"),
+            "reason": (router_skills.get("selection_reasons") or {}).get(name),
             "reasons": (ranked.get(name) or {}).get("reasons"),
-            "reason": reasons.get(name),
-        })
+        }
+        for name in primary
+    ]
     if not skill_list:
         skill_list = skills_for(task, resolved_project, max_skills)
 
     agents = routed.get("agents") or {}
     selected = [a for a in (agents.get("specialists") or [])]
     not_needed = [a for a in (agents.get("not_needed") or [])]
-    orchestrator = agents.get("orchestrator") or "chief-architect"
+    orchestrator = agents.get("orchestrator") or "host-session"
     rationale = agents.get("rationale") or {}
 
     gate = gate_for(resolved_project) if resolved_project else {}
+
+    preflight_ctx = {}
+    try:
+        import preflight as pf
+        project_path = resolved.get("path") or ""
+        cwd = os.path.join(workspace, project_path) if project_path else workspace
+        preflight_ctx = pf.run(task, workspace, resolved_project, cwd, session, use_route=False)
+    except Exception as exc:  # noqa: BLE001 - activation must not crash the host
+        preflight_ctx = {"verdict": "UNKNOWN",
+                         "error": f"{type(exc).__name__}: {exc}"}
 
     return {
         "task": task,
@@ -205,6 +217,8 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
         "project": resolved_project or None,
         "project_path": resolved.get("path"),
         "project_source": resolved.get("source"),
+        "tech": resolved.get("tech") or [],
+        "confidence": resolved.get("confidence") or "UNKNOWN",
         "risk": risk.get("level") or "unknown",
         "risk_gate": (risk.get("policy") or {}).get("gate"),
         "kg_required": kg,
@@ -219,10 +233,12 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
         "rationale": rationale,
         "roles": [{"name": n, "purpose": p} for n, p in ROLE_HINTS],
         "gate": gate,
-        "host": host,
+        "session": session,
+        "preflight": preflight_ctx,
         "session": session,
         "route_available": bool(routed),
         "discipline": eos_discipline.describe(ep.ENGINE_ROOT),
+        "host": host,
         "engine": ep.ENGINE_ROOT,
     }
 
@@ -234,6 +250,7 @@ def render(ctx: dict) -> str:
     how an agent framework becomes unusable.
     """
     lines = ["<eos-context>"]
+    engine_tools = os.path.join(str(ctx.get("engine") or ""), "tools")
     project = ctx.get("project")
     if project:
         lines.append(f"project: {project} (matched by {ctx.get('project_source') or 'unknown'})"
@@ -244,6 +261,40 @@ def render(ctx: dict) -> str:
         lines.append(f"project: unresolved (routing did not match a known project) | risk: {ctx.get('risk')}")
     if ctx.get("domains"):
         lines.append("domains: " + ", ".join(ctx["domains"][:8]))
+    if ctx.get("tech"):
+        lines.append("tech: " + ", ".join(str(item) for item in ctx["tech"][:8]))
+    preflight = ctx.get("preflight") or {}
+    if preflight:
+        map_state = (preflight.get("map") or {}).get("state", "UNKNOWN")
+        work = preflight.get("work") or {}
+        edr_ctx = preflight.get("edr") or {}
+        lines.append(f"preflight: {preflight.get('verdict')} | map={map_state} | "
+                     f"work={work.get('state', 'UNKNOWN')} | edr={edr_ctx.get('state', 'UNKNOWN')}")
+        if work.get("task"):
+            # Bounded: a long earlier request must not push everything else out.
+            lines.append(f"work: {str(work.get('task'))[:300]} [{work.get('state')}] "
+                         f"next: {work.get('next_action') or 'UNKNOWN'}")
+        if work.get("objective"):
+            # The workspace-relative form is the one the guard recognises unprompted.
+            local = os.path.basename(str(ctx.get("engine") or "")) == ".agents"
+            work_state = ("python .agents/tools/work_state.py" if local
+                          else 'python "' + os.path.join(engine_tools, "work_state.py") + '"')
+            lines.extend(work["objective"])
+            lines.append(
+                "  if the user's message continues this objective, work through its items in the same "
+                "turn; a different explicit request, a stop instruction, a risk gate or a human "
+                "approval always comes first. An unticked item may already be done: check before "
+                "redoing it. Valid reasons to stop: all items done, a human decision is required, or "
+                "a concrete blocker with its error text. Estimated session capacity, context size or "
+                "'next block' is not one: the host compacts context. After each item run "
+                f"{work_state} objective checkpoint --project {project} "
+                f"--session {ctx.get('session') or '<id>'} --done <N> --next <text>; "
+                "end with objective done, or abandon --reason when the user drops it.")
+        for blocker in (preflight.get("blockers") or [])[:3]:
+            lines.append(f"preflight blocker: {blocker}")
+        excerpt = (preflight.get("map") or {}).get("excerpt") or ""
+        if excerpt:
+            lines.extend("  " + row for row in excerpt.splitlines()[:12])
     if ctx.get("rules"):
         lines.append("rules in effect: " + ", ".join(ctx["rules"]))
     if ctx.get("skills"):
@@ -252,12 +303,16 @@ def render(ctx: dict) -> str:
             for s in ctx["skills"][:8]
         )
         lines.append("relevant skills: " + names)
-        for sk in ctx["skills"][:8]:
-            if sk.get("path"):
-                lines.append("  skill path: " + sk["path"])
-        lines.append("  read a skill file only when the task actually needs it; track activation via eos skills provenance")
+        lines.append("  selection is not usage: if a skill is required, read only its SKILL.md "
+                     "with the host read/skill tool; the guard records the read. If not required, "
+                     "record an explicit SKIPPED reason with "
+                     f'python "{engine_tools}\\skill_usage.py" skipped --skill <name> --reason <why>. '
+                     "Do not load every skill.")
+        for skill in ctx["skills"][:3]:
+            if skill.get("path"):
+                lines.append(f"  skill source: {skill['name']} -> {skill['path']}")
     if ctx.get("specialists"):
-        lines.append("orchestrator: " + str(ctx.get("orchestrator")))
+        lines.append("orchestrator: host session (EOS Core coordinates; no Chief mode required)")
         lines.append("specialists to use: " + ", ".join(ctx["specialists"]))
         purposes = {r["name"]: r["purpose"] for r in ctx["roles"]}
         rationale = ctx.get("rationale") or {}
@@ -271,11 +326,34 @@ def render(ctx: dict) -> str:
         if ctx["gate"].get("status") == "NOT_CONFIGURED":
             lines.append(f"gate: {ctx['gate']['suite']} is NOT_CONFIGURED - report BLOCKED, never PASS")
         else:
-            lines.append(f"gate for this project: eos gate run --project {ctx['project']} --suite {ctx['gate']['suite']}")
+            if ctx["gate"].get("suite"):
+                lines.append(f"gate for this project: eos gate run --project {ctx['project']} "
+                             f"--suite {ctx['gate']['suite']} --session <your session id>")
+            else:
+                lines.append(f"gate: {ctx['gate'].get('description') or 'no suite available'}")
+    lines.append("scope input: every approved path must be workspace-relative; "
+                 "pass multiple paths as repeated --scope arguments or a JSON scope array, "
+                 "never as a comma-joined string")
+    lines.append("recovery after BLOCKED: run "
+                 f'python "{engine_tools}\\recovery.py" diagnose --path <path> --task <task>; '
+                 "apply only the returned safe next step, retry at most twice, preserve sealed "
+                 "EDR history, and never bypass another session's ownership, a reviewer, or a "
+                 "CRITICAL human gate")
     lines.append("permissions: only the implementer may write; the others are read-only")
-    lines.append("procedure: use the specialists above, delegate the change to the implementer, "
-                 "review it, then verify with the gate")
+    lines.append("write gate: EOS prepares the EDR automatically; ATOMIC is auto-approved, "
+                 "STANDARD needs specialist review, CRITICAL needs a human")
+    lines.append("completion: `completion.py check --project <id> --task <text> --decision <edr-id>`; the id "
+                 "names a decision record whose status is closed (CLOSED is a status, not an id), plus a "
+                 "PASS gate and tool/skill evidence")
+    lines.append("review: STANDARD/CRITICAL must record inspected and not-inspected surfaces, "
+                 "falsification tests and unknown dispositions (`review_contract.py check`); "
+                 "zero open blockers alone is not completion")
+    if "implementer" in (ctx.get("specialists") or []):
+        lines.append("procedure: use the specialists above, delegate the change to the implementer, "
+                     "review it, then verify with the gate")
     lines.append("a PASS claim requires a gate artifact; an agent's own statement is never evidence")
+    if not {"implementer", "test-engineer"} & set(ctx.get("specialists") or []):
+        lines.append("no writer was selected for this request; the write gate still applies to any edit")
     lines.append("</eos-context>")
     block = "\n".join(lines)
     if len(block) > MAX_BLOCK_CHARS:

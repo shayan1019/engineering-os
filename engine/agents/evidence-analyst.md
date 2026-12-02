@@ -86,5 +86,4 @@ For every claim produce: source of truth, query or method, row counts, exclusion
 exact disagreement between sources. If sources disagree, do not pick one silently: report
 the discrepancy and mark the claim INSUFFICIENT_EVIDENCE.
 
-Known workspace lesson: a merged table can hold two trading accounts at once. Always check
-account or tenant isolation before treating a dataset as a single population.
+Check account or tenant isolation before treating a merged dataset as a single population.

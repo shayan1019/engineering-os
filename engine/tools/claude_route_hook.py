@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""claude_route_hook.py — UserPromptSubmit adapter for Claude Code (P0 fix).
+"""claude_route_hook.py — UserPromptSubmit adapter for Claude Code.
 
 Not a session manager, not a new state machine: a thin wrapper that calls the
 existing `.agents/router/route_task.py` on every prompt and injects its result
 as additionalContext, so routing happens BEFORE the model acts instead of
-depending on the model remembering to run it (AGENTS.md SS6 was advisory-only —
+depending on the model remembering to run it (the workspace instructions were advisory-only —
 this makes it mechanical, inside Claude Code's own hook contract).
 
 Mode (env FABLE_ROUTE_HOOK_MODE, default "warn"):
   warn    - router failure/timeout -> exit 0 with a visible warning context,
             prompt is NEVER blocked. This is the only mode wired up right now.
   enforce - (not implemented yet) would exit 2 on router failure per the
-            soak-then-flip plan; do not enable until failure/timeout count
+            staged rollout plan; do not enable until failure/timeout count
             over a real usage window is proven to be 0.
 
 Scope guard: this hook is registered at user level (~/.claude/settings.json),
@@ -30,7 +30,7 @@ import time
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))          # .agents/tools
 _WORKSPACE_ROOT = os.path.dirname(os.path.dirname(_SCRIPT_DIR))   # workspace root
 _ROUTER = os.path.join(_WORKSPACE_ROOT, ".agents", "router", "route_task.py")
-_BOUNDARY = os.path.dirname(_WORKSPACE_ROOT)                       # parent of the workspace
+_BOUNDARY = os.path.dirname(_WORKSPACE_ROOT)                       # e.g. /home/user/work
 _TELEMETRY = os.path.join(_WORKSPACE_ROOT, ".agents", "router", "route_hook_telemetry.jsonl")
 _MODE = os.environ.get("FABLE_ROUTE_HOOK_MODE", "warn").strip().lower()
 _SUBPROCESS_TIMEOUT_SEC = 5.0
@@ -88,7 +88,7 @@ def _summarize(route):
     if primary:
         lines.append("primary skills: {}".format(", ".join(primary)))
     if resolved.get("project_id") is None:
-        lines.append("note: no known project matched -> consider new_project.py route (AGENTS.md SS11)")
+        lines.append("note: no known project matched -> consider new_project.py route (workspace project rules)")
     return "\n".join(lines)
 
 

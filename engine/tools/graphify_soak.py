@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""graphify_soak.py — Faz 9 soak matrix (stdlib only, tmp repos only).
+"""graphify_soak.py — soak matrix (stdlib only, tmp repos only).
 
 Runs the bootstrap + freshness state machine through 10 scenarios in
 isolated /tmp directories. NEVER touches production projects.

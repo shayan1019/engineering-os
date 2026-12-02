@@ -91,7 +91,6 @@ AGENTS = {
                            ("shell", "python .agents/tools/decision.py *", "allow"),
                            ("shell", "python .agents/tools/challenge.py *", "allow"),
                            ("shell", "python .agents/tools/impact.py *", "allow"),
-                           ("shell", "python .agents/tools/team.py *", "allow"),
                            ("shell", "python .agents/tools/quality_gate.py list*", "allow"),
                            ("shell", "python .agents/tools/quality_gate.py show*", "allow"),
                            ("shell", "opencode debug agents", "allow")]
@@ -121,7 +120,7 @@ approaches, (3) a comparison on cost, blast radius, reversibility and testabilit
 contracts that would change.
 
 Do not write code. Do not assume a graph covers a language it does not cover: MQL5
-is not indexed by graphify in this workspace, so MQL5 impact analysis must be marked
+is not indexed by graphify in this release, so MQL5 impact analysis must be marked
 PARTIAL and backed by an explicit fallback (`python .agents/tools/graph_freshness.py fallback`),
 never FULL. Run `graph_freshness.py report` before trusting any graph answer.
 """,
@@ -355,8 +354,7 @@ For every claim produce: source of truth, query or method, row counts, exclusion
 exact disagreement between sources. If sources disagree, do not pick one silently: report
 the discrepancy and mark the claim INSUFFICIENT_EVIDENCE.
 
-Known workspace lesson: a merged table can hold two trading accounts at once. Always check
-account or tenant isolation before treating a dataset as a single population.
+Check account or tenant isolation before treating a merged dataset as a single population.
 """,
     },
 }

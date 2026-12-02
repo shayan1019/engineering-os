@@ -2,7 +2,7 @@
 """route_task.py — deterministic task router (stdlib only, no deps).
 
 Usage:
-  python route_task.py --task "demo project entry bug" [--cwd <dir>] [--root <workspace-root>] [--json]
+  python route_task.py --task "the demo project has an entry bug" [--cwd <dir>] [--root <workspace-root>] [--json]
 
 Output: JSON {task, resolved, domains, kg_required, risk, fable_5_1_signal, skills, cores,
   delegation, verification, actions}
@@ -18,13 +18,13 @@ _DEFAULT_ROOT = os.environ.get("EOS_WORKSPACE") or os.getcwd()    # the project 
 
 sys.path.insert(0, os.path.join(_ENGINE_ROOT, "tools"))
 try:
-    import _eos_paths as _ep  # noqa: E402
-except Exception:  # pragma: no cover - routing must still work without it
-    _ep = None
-try:
     import eos_discipline
 except ImportError:
     eos_discipline = None
+try:
+    import _eos_paths as _ep  # noqa: E402
+except Exception:  # pragma: no cover - routing must still work without it
+    _ep = None
 
 
 def registry_dir(root: str) -> str:
@@ -36,8 +36,8 @@ def registry_dir(root: str) -> str:
     against an ordinary project -- does the engine's bundled registry take over.
     That reverse order was the original fix for a real empty-route-map bug and it
     still holds; but engine-first also meant an installed engine routed over its
-    own handful of names instead of the workspace library (deployed 0.2.4-alpha
-    shipped a tiny index against a large workspace catalog), which silently emptied
+    own handful of names instead of the workspace library (an earlier build
+    shipped a truncated skill index against a large catalog), which silently emptied
     skills.primary.
     """
     for candidate in (os.path.join(root, ".agents", "registry"),
@@ -62,7 +62,7 @@ RISK_HIGH = [
 ]
 RISK_LOW = ["typo", "tek satır", "one-line", "format", "rename", "yazım", "yazim", "görsel düzelt"]
 
-# Stage 7 cutover: a defensible signal for when fable-5-1 should become the methodology
+# a defensible signal for when fable-5-1 should become the methodology
 # owner for a task — NOT a duplicate of fable-5-1's own internal execution-depth classifier
 # (core/task-complexity-classifier.md decides ATOMIC/DIRECT/PLANNED/GRAPH/... once loaded;
 # this only decides whether the router should route to fable-5-1 at all). Reuses kg_required
@@ -102,7 +102,101 @@ def resolve_project(task, cwd, root):
             p = os.path.abspath(os.path.join(root, prof["path"]))
             if norm(p) == cwd_n or cwd_n.startswith(norm(p) + os.sep):
                 return prof, "cwd"
+        discovered = discover_project(cwd, root)
+        if discovered:
+            return discovered, "discovered"
     return None, "none"
+
+
+TECH_DOMAINS = {
+    "javascript": ["web", "frontend", "node"],
+    "typescript": ["web", "frontend", "node"],
+    "web": ["web", "frontend"],
+    "static_web": ["web", "frontend"],
+    "python": ["python"],
+    "rust": ["rust"],
+    "go": ["go"],
+    "java": ["java"],
+    "dotnet": ["dotnet", "csharp"],
+    "dart": ["mobile", "flutter"],
+    "android": ["mobile", "android"],
+    "cpp": ["cpp"],
+    "embedded": ["embedded", "firmware"],
+    "container": ["devops", "docker"],
+    "mql": ["trading", "mql5"],
+}
+
+MARKERS = {
+    "package.json": "javascript", "tsconfig.json": "typescript",
+    "pyproject.toml": "python", "requirements.txt": "python", "setup.py": "python",
+    "Cargo.toml": "rust", "go.mod": "go", "pom.xml": "java", "build.gradle": "java",
+    "pubspec.yaml": "dart", "AndroidManifest.xml": "android",
+    "CMakeLists.txt": "cpp", "platformio.ini": "embedded",
+    "docker-compose.yml": "container", "Dockerfile": "container",
+    "index.html": "static_web",
+}
+EXT_MARKERS = {".mq5": "mql", ".mq4": "mql", ".mqh": "mql",
+               ".csproj": "dotnet", ".sln": "dotnet", ".ino": "embedded"}
+SKIP_DISCOVERY = {".git", ".venv", ".venv-win", "node_modules", "__pycache__", "dist",
+                  "build", "target", "backups", ".agents", ".opencode", ".claude"}
+
+
+def discover_project(cwd, root):
+    """Discover an unregistered project from markers, never from a guess.
+
+    A marker file is evidence of a technology; a directory name is not. The
+    synthetic profile carries only what was observed, and its confidence says
+    that architecture and tests are still UNKNOWN.
+    """
+    candidate = os.path.abspath(cwd)
+    root_abs = os.path.abspath(root)
+    while True:
+        if os.path.isdir(candidate) and not any(part in SKIP_DISCOVERY
+                                                for part in candidate.split(os.sep)):
+            tech, markers = [], []
+            try:
+                entries = os.listdir(candidate)
+            except OSError:
+                entries = []
+            for name in entries:
+                if name in MARKERS and MARKERS[name] not in tech:
+                    tech.append(MARKERS[name])
+                    markers.append(name)
+                for ext, label in EXT_MARKERS.items():
+                    if name.lower().endswith(ext) and label not in tech:
+                        tech.append(label)
+                        markers.append(name)
+            if tech:
+                rel = os.path.relpath(candidate, root_abs).replace("\\", "/")
+                domains = []
+                for item in tech:
+                    for domain in TECH_DOMAINS.get(item, []):
+                        if domain not in domains:
+                            domains.append(domain)
+                return {
+                    # The same id decision.infer_project, project_map, impact and
+                    # the write guard use for a marker-discovered project. A
+                    # second scheme (`discovered-`) made activation report
+                    # PROJECT_UNRESOLVED for a folder the guard could map.
+                    "id": "auto-" + re.sub(r"[^a-z0-9]+", "-",
+                                           os.path.basename(candidate).lower()).strip("-")[:30],
+                    "display": os.path.basename(candidate) + " (discovered)",
+                    "path": rel,
+                    "domains": domains,
+                    "tech": tech,
+                    "markers": sorted(set(markers)),
+                    "preferred_skills": [],
+                    "conditional_skills": [],
+                    "invariants": ["discovered project: architecture and tests are UNKNOWN until inspected"],
+                    "verify": [],
+                    "confidence": "MEDIUM",
+                }
+        if norm(candidate) == norm(root_abs):
+            return None
+        parent = os.path.dirname(candidate)
+        if parent == candidate:
+            return None
+        candidate = parent
 
 
 def kg_required(task):
@@ -147,14 +241,14 @@ def risk_level(task):
     return "medium", []
 
 
-# Structured risk.policy field (fable-5-1 Stage 5, policy/risk-contract.md). Additive only —
+# Structured risk.policy field (policy/risk-contract.md). Additive only —
 # reuses RISK_HIGH/RISK_LOW above as the sole classification vocabulary, no second keyword
 # set. No "deny" tier: this control plane has no mechanism that can express or enforce one —
 # see policy/risk-contract.md for why that's documented rather than invented.
 _POLICY_GATE = {"high": "approval_required", "medium": "verify_required", "low": "auto"}
 _POLICY_ACTION = {
-    "approval_required": "İnsan onayı almadan irreversible/riskli adıma geçme (AGENTS.md §10).",
-    "verify_required": "Bağımsız verifier/evidence olmadan PASS ilan etme (GRAPH_CORE §1.4/§1.7).",
+    "approval_required": "Do not take an irreversible or risky step without human approval.",
+    "verify_required": "Do not declare PASS without independent verifier evidence.",
     "auto": "Standart doğrulama akışı yeterli.",
 }
 
@@ -213,11 +307,17 @@ def catalog_skills(root):
     if os.path.exists(cat):
         data = load_json(cat)
         return data.get("entries", []) if isinstance(data, dict) else []
-    idx_path = os.path.join(registry_dir(root), "SKILL_INDEX.json")
-    if os.path.exists(idx_path):
-        idx = load_json(idx_path)
-        return [{"name": e.get("name", "")} for e in (idx.get("entries") or [])]
-    return []
+    # The index has one owner: it knows where an installed engine keeps it and
+    # rebuilds it when a skill source changed.
+    try:
+        tools_dir = os.path.join(_ENGINE_ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import skill_index
+        entries = skill_index.load_index().get("entries") or []
+    except Exception:  # noqa: BLE001 - a broken index must not break routing
+        return []
+    return [{"name": e.get("name", "")} for e in entries]
 
 
 def catalog_match(catalog, domains):
@@ -253,7 +353,7 @@ def apply_routing_map(task, skills, routing_map, available, installed):
         members = [m for m in candidates if m in installed]
         if not members:
             continue
-        kw_hit = any(str(w).lower() in t for w in cl.get("triggers", []))
+        kw_hit = any(_keyword_hit(t, str(w).lower()) for w in cl.get("triggers", []))
         ambiguity_hit = len([m for m in members if m in available]) >= 2
         if not (kw_hit or ambiguity_hit):
             continue
@@ -287,13 +387,100 @@ def _eos_skill_ranking(task, project_id, limit=3):
         return [{"name": None, "score": 0, "trust": "UNAVAILABLE", "reasons": [f"skill_index unavailable: {exc}"]}]
 
 
-def _select_agents(task, domains, risk, kg):
-    """Smallest competent specialist set for this task.
+def _hit(text, *patterns):
+    return any(re.search(pattern, text) for pattern in patterns)
 
-    Architect and verifier are always on: a change without design or independent
-    verification is not a delivery. Everything else is evidence-triggered.
+
+# A clause that is only a prohibition ("change nothing", "sadece incele").
+_FORBIDDING = (r"^(please )?(do not|don't) (change|edit|modify|write|touch)\w* anything",
+               r"^(please )?change nothing", r"^no (code )?changes\b", r"^read[- ]only (review|audit|analysis|check)",
+               r"^sadece (oku|incele|a[cç][iı]kla|raporla|bak)\s*$", r"^hi[cç]bir [sş]ey(i)? (de[gğ]i[sş]tirme|silme|yapma)",
+               r"de[gğ]i[sş]iklik yapma$")
+_POLITE = (r"^\s*((can|could|would|will|should|shall) (you|we|i)\b|please\b|how about\b|why don't (you|we)\b|let's\b|"
+           r"are you able to\b|is it possible to\b|l[uü]tfen\b)\s*")
+_ASKING = r"\bm[iıuü]s[iı]n(iz)?\b|(elim|al[iı]m) m[iı]\b"
+_EXPLAINING = (r"^\s*(what|why|how|where|which|who|explain|describe|summari[sz]e|show(?!.*\bonly (to|for|when)\b)|tell|"
+               r"check|does|did|is|are|was|were|has|have|do (you|we|they|i))\b",
+               r"nas[iı]l\b[^.]*$", r"\bneden\b[^,]*\?\s*$", r"\bnedir\b", r"a[cç][iı]kla(r|y[iı]n)?\b", r"\banlat",
+               r"ne yap[iı]yor", r"\bm[iıuü](y?d[iıuü])?\s*\?\s*$")
+_REVIEWING = (r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir", r"\bresearch",
+              r"ara[sş]t[iı]r")
+_CHANGE = (r"\b(fix|add|implement|writ|creat|refactor|updat|build|remov|delet|renam|migrat|optimi[sz]|chang|edit|repair|"
+           r"patch|replac|upgrad|instal|invent|design|drop|truncat|purg|wip|disabl|enabl|rotat|revok|merg|deploy|reset|"
+           r"mak|standardi[sz]|flush|clear|overwrit|destroy|eras|kill|turn|giv|clean|ship|publish|releas|mov|hid|bump|"
+           r"sync|archiv|rewrit|roll(?= ?back)|restart|reboot|relaunch|redeploy|revert)(e|es|ed|ing|s|ping|ting|led|ling)?\b",
+           r"d[uü]zelt(?!m[ei]\b|il)", r"\bekle(?!nti)", r"\byaz(?![iı]l[iı]m)", r"olu[sş]tur", r"kald[iı]r(?!ma(y[iı]n)?\b)",
+           r"\bsil(?=$|\W|in\b|iniz|er\b|elim|ebil|ecek|di\b|sin)", r"g[uü]ncelle(?!me\b)", r"de[gğ]i[sş]tir(?!me)",
+           r"\byap(?!ma\b|[iı]yor|[iı]\b)", r"tamamla", r"\bonar", r"h[iı]zland[iı]r", r"\bkapat", r"temizle",
+           r"\bta[sş][iı]", r"\buygula", r"\byenile", r"s[iı]f[iı]rla", r"bo[sş]alt")
+_NEGATION = r"\b(do not|don't|never|without|avoid)\s+\w+(\s+(or|nor)\s+\w+)*"
+_DESTRUCTIVE = (r"\b(drop|delet|truncat|purg|wip|remov|eras|flush|clear|reset|overwrit|destroy)\w*\b",
+                r"\bsil(?!ent)", r"temizle", r"kald[iı]r(?!ma(y[iı]n)?\b)", r"s[iı]f[iı]rla", r"bo[sş]alt")
+_DATA = (r"\b(table|record|database|data|users?|rows?|bucket|history|backup|account|session|folder|file|log|upload|"
+         r"customer|invoice|order|payment|subscription|message)s?\b",
+         r"\bdb\b", r"kay[iı]t", r"veri(?!fi)", r"tablo", r"kullan[iı]c[iı]", r"yedek", r"hesaplar[iı]", r"dosya",
+         r"klas[oö]r")
+
+
+# A verb that is also a noun is a noun after a determiner: "the release notes", "this sync job".
+_NOUNISH = re.compile(r"\b(the|a|an|this|that|these|those|our|your|my|its|their)\s+(\w+\s+)?"
+                      r"(release|sync|build|deploy|publish|archive|bump|clean|ship|move|merge|reset|change|update|patch|"
+                      r"design|clear|log|rotation|migration)\w*\b")
+
+
+def _clauses(text):
+    parts = [part.strip() for part in re.split(
+        r"(?<=[.;!?])\s+|,\s+|\bbut\b|\bama\b|\bfakat\b|\bancak\b|\bthen\b|\bbefore (?=\w+ing\b)|\bafter (?=\w+ing\b)",
+        text) if part.strip()]
+    clauses = []
+    for part in parts:
+        # "check X and delete Y" is a question and an order. A question keeps its
+        # verbs together: "how do I add and remove users?" asks only.
+        if re.match(r"\s*(please\s+)?(how (do|can|to|does|should)|what happens)\b", part) or (
+                re.match(r"\s*(what|where|which|who|when|why)\b", part) and part.rstrip().endswith("?")):
+            clauses.append(part)
+        else:
+            clauses.extend(piece.strip() for piece in re.split(r"\band\b|\bve\b", part) if piece.strip())
+    return clauses
+
+
+def _intent(text):
+    """(commands, informational): how many clauses order a change, and whether any asks or reviews."""
+    commands, informational = 0, False
+    for clause in _clauses(text):
+        if _hit(clause, *_FORBIDDING):
+            informational = True
+            continue
+        body, polite = clause, False
+        while True:
+            found = re.match(_POLITE, body)
+            if not found or not found.end():
+                break
+            body, polite = body[found.end():], True
+        asking = bool(re.search(_ASKING, body))
+        verbs = _hit(_NOUNISH.sub(" ", re.sub(_NEGATION, " ", body)), *_CHANGE)
+        if _hit(body, *_EXPLAINING) and (not asking or _hit(body, r"a[cç][iı]kla", r"\banlat", r"[oö]zetle")):
+            informational = True
+        elif verbs:
+            commands += 1
+        elif _hit(body, *_REVIEWING):
+            informational = True
+        elif polite or asking:
+            commands += 1  # a request whose verb is unknown is still a request
+    return commands, informational
+
+
+def _select_agents(task, domains, risk, kg, tech=None):
+    """Smallest competent specialist set: intent first, then evidence in the wording.
+
+    A request whose every clause only asks, explains or reviews gets no writer.
+    Any ordering clause makes it a change, and an unclear request is treated as
+    a change: under-staffing is the worse error. This is wording-based advice;
+    the write guard and the gate enforce, whatever is selected here.
     """
-    t = task.lower()
+    # str.lower() turns a Turkish capital dotted I into two code points.
+    t = task.replace("\u0130", "i").lower()
+    domain_set = {d.lower() for d in domains or []}
     specialists, why = [], {}
 
     def add(name, reason):
@@ -301,33 +488,90 @@ def _select_agents(task, domains, risk, kg):
             specialists.append(name)
             why[name] = reason
 
-    add("architect", "design and blast-radius step")
-    if re.search(r"ara[t\u015ft]?[i\u0131]r|arastir|ke[s\u015f]fet|kesfet|bul|nerede|hangi dosya|search|explore", t):
-        add("explore", "research or codebase discovery requested")
-    read_only = bool(re.search(r"analiz|denetle|incele|review|audit|rapor|report|sadece oku", t)) and \
-        not re.search(r"ekle|duzelt|fix|implement|yaz|refactor|de[i\u011f]i[t\u015f]tir", t)
-    if not read_only:
-        add("implementer", "task requires a code or file change")
-    if risk in ("medium", "high") or not read_only:
-        add("reviewer", "independent adversarial review of the change")
-    add("verifier", "PASS requires a mechanical gate artifact")
-    if risk == "high" or re.search(r"g[u\u00fc]venlik|security|secret|credential|permission|auth|token|s[i\u0131]z", t):
-        add("security-auditor", "security-sensitive surface or high risk")
-    # Turkish inflects the noun, so "testi yaz" and "testlerini yaz" never match a
-    # bare \btest\b. Without the stem-prefix alternatives a test-authoring task was
-    # handed no test-engineer at all.
-    if re.search(r"\btests?\b|\btesti|\btestler|tdd|coverage|kapsam|regresyon|regression", t):
-        add("test-engineer", "test authoring or regression proof requested")
-    if re.search(r"performans|performance|benchmark|profil|latency|h[i\u0131]z|bellek", t):
-        add("performance-engineer", "performance work requested")
-    if kg or re.search(r"kan[i\u0131]t|provenance|evidence|veri|data|kaynak|do[g\u011f]rula|verify data", t):
+    commands, informational = _intent(t)
+    read_only = not commands and (informational or t.rstrip().endswith("?"))
+    question = t.rstrip().endswith("?")
+    review = _hit(t, r"\breview\b", r"\baudit", r"\bincele", r"denetle", r"g[oö]zden ge[cç]ir")
+    research = _hit(t, r"\bresearch", r"ara[sş]t[iı]r", r"official (docs|documentation)")
+    wanted = re.sub(_NEGATION, " ", t)
+
+    security = _hit(t, r"\bsecur", r"g[uü]venlik", r"vulnerab", r"\bsecret", r"credential", r"permission",
+                    r"\bauth(?!or(s|ed|ing)?\b)", r"\byetki", r"bypass", r"\badmin", r"\blogin", r"\btls\b", r"certificat", r"\btoken", r"s[iı]z[iı]nt[iı]", r"s[iı]zd[iı]r", r"injection", r"leaked",
+                    r"password", r"[sş]ifre", r"parola", r"\bxss\b", r"\bcsrf\b", r"\bssrf\b", r"encrypt",
+                    r"access control", r"take over")
+    performance = _hit(t, r"performan", r"latency", r"\bslow", r"\bfaster\b", r"profil", r"benchmark",
+                       r"bellek", r"\bmemory (leak|usage)", r"h[iı]zland", r"yava[sş]")
+    numeric = _hit(t, r"formul", r"formül", r"rounding", r"\bpnl\b", r"leverage", r"kald[iı]ra[cç]",
+                   r"\blot(?!\s+of)\b", r"\blot(u|lar)", r"position siz", r"hesapla(?!r)", r"hesab[iı]n[iı] (d[uü]zelt|g[uü]ncelle)", r"calculat", r"\bround(s|ed|ing)?\b", r"\bvat\b",
+                   r"stop[- ]loss", r"pozisyon b[uü]y[uü]kl", r"\bmath(s|ematics|ematical)?\b", r"matematik",
+                   r"\bratio\b")
+    structural = _hit(t, r"refactor", r"architect", r"mimari", r"migrat", r"redesign",
+                      r"across (the |several |multiple )", r"several (modules|files|services)",
+                      r"multiple (modules|files|services)", r"every caller", r"birden fazla",
+                      r"t[uü]m (mod[uü]l|dosya)")
+    hard_bug = _hit(t, r"race condition", r"intermittent", r"root cause", r"k[oö]k neden", r"corrupt", r"deadlock",
+                    r"data loss", r"regress", r"regresyon", r"ara s[iı]ra")
+    bug = _hit(t, r"\bbug", r"\bhata", r"\bfix", r"d[uü]zelt", r"crash", r"fail", r"bozuk", r"k[iı]r[iı]k")
+    destructive = _hit(wanted, *_DESTRUCTIVE) and _hit(t, *_DATA)
+    asked = re.sub(r"so (that )?(the |all )?tests? (pass|passes|succeed)\w*", " ", t)
+    tests = _hit(asked, r"\b(write|add|author|design)\b[^.;]{0,40}\btests?\b", r"\btdd\b", r"coverage",
+                 r"test(i|ler|lerini|leri)? (yaz|ekle)")
+    # Only a request whose single deliverable is tests goes without an implementer.
+    tests_only = tests and not bug and not structural and not destructive and commands <= 1 and bool(re.match(
+        r"\s*(please\s+)?(write|add|author)\s+(\w+\s+){0,2}tests?(\s*$|\s+(for|covering)\b)(?!.*\band\b)", t))
+
+    if research:
+        add("researcher", "external or documented knowledge is required")
+    if read_only:
+        if review:
+            add("reviewer", "the requested outcome is an independent review")
+        if security:
+            add("security-auditor", "security question over the code")
+        if performance and (review or not question):
+            add("performance-engineer", "measured performance question")
+    else:
+        complex_change = structural or hard_bug or destructive
+        if review:
+            add("reviewer", "a review was asked for alongside the change")
+        if structural:
+            add("architect", "the change spans a boundary and needs a design and blast-radius step")
+            add("dependency-analyst", "callers and contracts must be mapped before changing them")
+        if hard_bug and bug:
+            add("bug-hunter", "the root cause needs falsifiable hypotheses before a fix")
+        if not tests_only:
+            add("implementer", "task requires a code or file change")
+        if tests:
+            add("test-engineer", "test authoring or regression proof requested")
+        if security:
+            add("security-auditor", "security-sensitive surface")
+        if performance:
+            add("performance-engineer", "performance work needs measurement before and after")
+        if numeric or (domain_set & {"trading", "finans", "finance"} and (complex_change or risk == "high")):
+            add("logic-reviewer", "numeric contract, units or financial risk in scope")
+        if complex_change or risk == "high":
+            add("reviewer", "independent adversarial review of the change")
+        if complex_change or security or performance or numeric or risk == "high":
+            add("verifier", "PASS requires a mechanical gate artifact")
+    if kg or _hit(t, r"kan[iı]t", r"provenance", r"evidence chain", r"verify data", r"veri k[oö]ken"):
         add("evidence-analyst", "claim or data provenance must be demonstrated")
 
-    skipped = [a for a in ("implementer", "reviewer", "security-auditor", "test-engineer",
-                           "performance-engineer", "evidence-analyst", "explore")
-               if a not in specialists]
-    return {"orchestrator": "chief-architect", "specialists": specialists,
+    # A team larger than six stops being a team; drop the least decision-critical first.
+    for name in ("evidence-analyst", "dependency-analyst", "performance-engineer", "test-engineer",
+                 "bug-hunter", "researcher", "architect", "logic-reviewer"):
+        if len(specialists) <= 6:
+            break
+        if name in specialists:
+            specialists.remove(name)
+            why.pop(name, None)
+
+    all_roles = ("architect", "verifier", "implementer", "reviewer", "security-auditor", "test-engineer",
+                 "performance-engineer", "evidence-analyst", "explore", "researcher",
+                 "dependency-analyst", "logic-reviewer", "bug-hunter")
+    skipped = [a for a in all_roles if a not in specialists]
+    return {"orchestrator": "host-session", "coordination": "host-session",
+            "specialists": specialists,
             "rationale": why, "not_needed": skipped,
+            "tech": tech,
             "conditional": {"test-engineer": "test-engineer" in specialists,
                             "performance-engineer": "performance-engineer" in specialists}}
 
@@ -365,13 +609,13 @@ def main():
     catalog_names = {e.get("name", "") for e in catalog_entries}
     fable_active, fable_reason = fable_5_1_signal(task, kg, risk)
     if fable_active and "fable-5-1" in catalog_names:
-        # Stage 7 canonical path: fable-5-1 owns methodology-depth work, including
+        # fable-5-1 owns methodology-depth work, including
         # KG-required work (it internalizes Knowledge/Evidence Graph natively) — this
-        # replaces the pre-Stage-7 force-add of graph-engineering as a second authority.
+        # replaces the earlier force-add of graph-engineering as a second authority.
         skills["preferred"] = sorted(set(skills["preferred"]) | {"fable-5-1"})
     elif kg:
         # Defensive fallback only: if this checkout doesn't have fable-5-1 in the catalog
-        # (e.g. an older mirror), preserve the pre-Stage-7 behavior rather than silently
+        # (e.g. an older mirror), preserve the earlier behavior rather than silently
         # dropping KG-required routing.
         skills["preferred"] = sorted(set(skills["preferred"]) | {"graph-engineering"})
 
@@ -394,20 +638,17 @@ def main():
     skills["selection_reasons"] = {name: selection_reasons[name] for name in skills["primary"]}
     skills["suppressed"] = map_suppressed
     skills["ranked"] = _eos_skill_ranking(task, prof["id"] if prof else None)
-    agents = _select_agents(task, domains, risk, kg)
+    agents = _select_agents(task, domains, risk, kg,
+                            (prof or {}).get("tech") if prof else [])
 
-    delegation = []
-    if risk == "high":
-        delegation = ["reviewer", "verifier"]
-    elif risk == "medium":
-        delegation = ["verifier"]
-    # arastirma/kesif kelimeleri -> explorer
-    if re.search(r"araştır|arastir|keşfet|kesfet|bul|nerede|hangi dosya|search", task, re.I):
+    # One source of truth: delegation is a view of the selected specialists.
+    delegation = [name for name in agents["specialists"] if name in ("reviewer", "verifier")]
+    if "researcher" in agents["specialists"]:
         delegation = ["explorer"] + delegation
 
     risk_policy = policy_for_risk(risk)
 
-    actions = ["load FABLE_CORE + GRAPH_CORE (core adapterlar)", "AGENTS.md kontratina uy"]
+    actions = ["load FABLE_CORE + GRAPH_CORE (core adapterlar)", "follow the workspace instructions"]
     if prof:
         actions.append("project: " + prof["id"] + " -> " + prof["path"])
         actions.extend(["invariant check: " + i for i in prof.get("invariants", [])])
@@ -424,6 +665,8 @@ def main():
             "path": prof["path"] if prof else None,
             "legacy_path": prof.get("legacy_path") if prof else None,
             "source": src,
+            "tech": (prof or {}).get("tech") or [],
+            "confidence": (prof or {}).get("confidence") or "UNKNOWN",
         },
         "domains": domains,
         "kg_required": kg,

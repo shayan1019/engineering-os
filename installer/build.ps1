@@ -131,7 +131,7 @@ $zip = Join-Path $out "EngineeringOS-$Version-portable.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Push-Location $stage
 try {
-    tar.exe -a -c -f $zip "eos.exe" "engine" "runtime"
+    tar.exe -a -c -f $zip "eos.exe" "engine" "runtime" "nexus"
     if ($LASTEXITCODE -ne 0) { throw "zip failed ($LASTEXITCODE)" }
 } finally { Pop-Location }
 Copy-Item $eosExe (Join-Path $out "eos-$Version.exe") -Force

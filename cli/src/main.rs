@@ -14,6 +14,7 @@
 //! reports what happened, with the engine's exit code intact.
 
 mod hosts;
+mod activation;
 mod install;
 mod paths;
 mod workspace;
@@ -228,6 +229,8 @@ Product
   repair  [--source D] [--version V]
   update  [--source D] [--version V] [--force]
   rollback
+  recover                                    resolve an incomplete version change
+  trust status|approve|revoke                let a person approve workspace gate files
   doctor [--product] [--json]          core readiness, or product readiness
   version
 
@@ -315,13 +318,18 @@ fn doctor_core(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
         warnings += 1;
     }
 
-    let index = engine.root.join("registry").join("SKILL_INDEX.json");
+    // An installed engine is immutable: its index is generated per workspace under EOS_HOME.
+    let packaged = engine.root.join("registry").join("SKILL_INDEX.json");
+    let generated = paths::eos_home().join("state").join("skill-index");
+    let index = if packaged.is_file() { packaged } else { generated };
+    let has_index = index.is_file()
+        || std::fs::read_dir(&index).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     checks.push((
-        if index.is_file() { "PASS" } else { "WARN" }.into(),
+        if has_index { "PASS" } else { "WARN" }.into(),
         "skill index".into(),
-        index.display().to_string(),
+        if has_index { index.display().to_string() } else { "not generated yet; run: eos skills discover".into() },
     ));
-    if !index.is_file() {
+    if !has_index {
         warnings += 1;
     }
 
@@ -1131,6 +1139,23 @@ fn cmd_update(args: &Args) -> i32 {
     }
 }
 
+fn cmd_recover() -> i32 {
+    match install::recover() {
+        Ok(true) => {
+            say!("PASS: an incomplete version change was resolved");
+            0
+        }
+        Ok(false) => {
+            say!("PASS: nothing to recover");
+            0
+        }
+        Err(e) => {
+            warn!("BLOCKED: {e}");
+            1
+        }
+    }
+}
+
 fn cmd_rollback() -> i32 {
     match install::rollback() {
         Ok(version) => {
@@ -1256,6 +1281,7 @@ fn main() -> ExitCode {
         "repair" => cmd_repair(&args),
         "update" => cmd_update(&args),
         "rollback" => cmd_rollback(),
+        "recover" => cmd_recover(),
         // Install runs before the engine is required: a machine with no engine
         // is exactly the machine that has to be able to install one.
         "install" => cmd_install(&args),
@@ -1377,6 +1403,15 @@ fn main() -> ExitCode {
                     }
                 },
                 "route" => run_script(&engine, "route_task.py", true, &forwarded, &ws),
+                "trust" => match forwarded.first().map(String::as_str) {
+                    Some("status" | "approve" | "revoke") => {
+                        run_script(&engine, "workspace_trust.py", false, &forwarded, &ws)
+                    }
+                    _ => {
+                        warn!("usage: eos trust status|approve|revoke [--workspace DIR] [--dev-engine]");
+                        2
+                    }
+                },
                 "snapshot" => match forwarded.first().map(String::as_str) {
                     Some(cmd @ ("create" | "verify" | "restore-test" | "restore")) => {
                         let _ = cmd;

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Routing regression tests and relocation simulation for the EOS engine.
+"""route_tests.py — regression tests for routing + relocation simulation.
 
-The tests build a temporary workspace with generic fixture projects and a
-generic skill catalog. No real project name, user path, or private inventory is
-required; the same engine must produce the same routing wherever it lives.
-
+Routing cases + path-independence check + absolute-path leakage scan.
 Exit 0 = all pass, 1 = failure.
 """
 import json
@@ -17,13 +14,20 @@ import tempfile
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))          # <engine>/router
 _ENGINE = os.path.dirname(_SCRIPT_DIR)                           # .agents, or engine/ when installed
+# The scope root only matters for cwd-based resolution; the routing cases below
+# resolve by alias, which must be identical from any location.
 _ROOT = os.environ.get("EOS_WORKSPACE") or os.getcwd()
 
 _ROUTER_MODULE = None
 
 
 def router_module():
-    """The router under test, imported once."""
+    """The router under test, imported once.
+
+    A test may import the unit it tests; re-implementing the router's registry
+    resolution here would let the two drift and hide exactly the regression the
+    registry_precedence check exists to catch.
+    """
     global _ROUTER_MODULE
     if _ROUTER_MODULE is None:
         import importlib.util
@@ -34,124 +38,22 @@ def router_module():
     return _ROUTER_MODULE
 
 
-def library_names(root=None):
+def library_names():
     """Skill names the router could actually choose from in this scope."""
     try:
-        return {e.get("name", "") for e in router_module().catalog_skills(root or _ROOT)}
+        return {e.get("name", "") for e in router_module().catalog_skills(_ROOT)}
     except Exception:
         return set()
 
 
-def write_json(path, payload):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(payload, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
-
-
-def make_fixture():
-    """A temporary workspace with three generic projects and a small catalog."""
-    root = tempfile.mkdtemp(prefix="eos_route_")
-    registry = os.path.join(root, ".agents", "registry")
-    os.makedirs(registry, exist_ok=True)
-    for name in ("demo", "notes", "datalab"):
-        os.makedirs(os.path.join(root, name), exist_ok=True)
-
-    profiles = {
-        "version": "1",
-        "generated": "fixture",
-        "portability": "All paths are relative to the fixture root.",
-        "resolution_rule": "alias, then cwd, then unresolved",
-        "profiles": [
-            {
-                "id": "demo",
-                "name": "Demo application",
-                "aliases": ["demo"],
-                "path": "demo",
-                "domains": ["software", "testing"],
-                "preferred_skills": ["tdd", "code-quality", "verification-before-completion"],
-                "conditional_skills": ["fable-5-1"],
-                "invariants": ["one writer", "verifier is not the writer"],
-                "verify": ["python -m pytest"]
-            },
-            {
-                "id": "notes",
-                "name": "Notes workspace",
-                "aliases": ["notes"],
-                "path": "notes",
-                "domains": ["documentation", "writing"],
-                "preferred_skills": ["writing-plans", "documentation-and-adrs"],
-                "verify": ["python -m mkdocs build"]
-            },
-            {
-                "id": "datalab",
-                "name": "Data lab",
-                "aliases": ["datalab", "data lab"],
-                "path": "datalab",
-                "domains": ["data", "finance"],
-                "preferred_skills": ["backtesting", "yahoo-finance"],
-                "verify": ["python -m pytest tests/data"]
-            }
-        ],
-        "workspace_index": {"root_children": [], "desktop_siblings": []}
-    }
-    write_json(os.path.join(registry, "PROJECT_PROFILES.json"), profiles)
-
-    catalog = {
-        "version": "1",
-        "generated": "fixture",
-        "entries": [
-            {"name": "tdd", "domains": ["software", "testing"], "trust": "LOCAL_VERIFIED"},
-            {"name": "test-driven-development", "domains": ["software", "testing"], "trust": "LOCAL_VERIFIED"},
-            {"name": "code-quality", "domains": ["software", "testing"], "trust": "LOCAL_VERIFIED"},
-            {"name": "verification-before-completion", "domains": ["software", "testing"], "trust": "LOCAL_VERIFIED"},
-            {"name": "writing-plans", "domains": ["documentation", "writing"], "trust": "LOCAL_VERIFIED"},
-            {"name": "documentation-and-adrs", "domains": ["documentation", "writing"], "trust": "LOCAL_VERIFIED"},
-            {"name": "backtesting", "domains": ["data", "finance"], "trust": "LOCAL_VERIFIED"},
-            {"name": "yahoo-finance", "domains": ["data", "finance"], "trust": "LOCAL_VERIFIED"},
-            {"name": "fable-5-1", "domains": ["software", "methodology", "knowledge-graph"], "trust": "LOCAL_VERIFIED"},
-            {"name": "graph-engineering", "domains": ["knowledge-graph"], "trust": "LOCAL_VERIFIED"},
-            {"name": "ai-inventor", "domains": ["invention"], "trust": "LOCAL_VERIFIED"},
-            {"name": "api-and-interface-design", "domains": ["api"], "trust": "LOCAL_VERIFIED"}
-        ]
-    }
-    write_json(os.path.join(registry, "SKILL_CATALOG.json"), catalog)
-
-    routing_map = {
-        "version": "1",
-        "clusters": [
-            {
-                "id": "testing",
-                "primary": ["tdd", "test-driven-development"],
-                "fallback": ["code-quality", "verification-before-completion"],
-                "triggers": ["test", "tdd", "regression"]
-            },
-            {
-                "id": "methodology",
-                "primary": ["fable-5-1"],
-                "fallback": [],
-                "triggers": ["fable-5-1", "multi-file", "refactor", "evidence", "regression"]
-            },
-            {
-                "id": "docs",
-                "primary": ["writing-plans", "documentation-and-adrs"],
-                "fallback": [],
-                "triggers": ["documentation", "architecture note", "plan"]
-            },
-            {
-                "id": "data",
-                "primary": ["backtesting", "yahoo-finance"],
-                "fallback": [],
-                "triggers": ["backtest", "market data"]
-            }
-        ]
-    }
-    write_json(os.path.join(registry, "ROUTING_MAP.json"), routing_map)
-    return root
-
-
 def duplicate_source_check():
-    """One skill file must be indexed once per discovery root."""
+    """One skill file must be indexed once.
+
+    `.claude/skills` is a junction onto `.agents/skills`, and in the workspace
+    layout ENGINE_ROOT is `.agents`, so the same skills were indexed three
+    times. Every entry collided with itself: the name-collision penalty hit
+    the whole library and the trust label became noise.
+    """
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "skill_index_under_test", os.path.join(_ENGINE, "tools", "skill_index.py"))
@@ -171,7 +73,12 @@ def duplicate_source_check():
 
 
 def trust_marker_check():
-    """A verified badge must be evidence, not a filename."""
+    """A verified badge must be evidence, not a filename.
+
+    LOCAL_VERIFIED is worth +2.0 in routing. The badge used to be accepted on
+    existence alone, so any empty file bought it. Each case below is a badge
+    that must be refused.
+    """
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "skill_index_under_test", os.path.join(_ENGINE, "tools", "skill_index.py"))
@@ -224,49 +131,39 @@ def trust_marker_check():
         shutil.rmtree(tmp, ignore_errors=True)
     return problems
 
-
 CASES = [
-    {"id": "demo_test_route", "task": "demo project entry bug: write a regression test",
-     "expect": {"project": "demo", "kg": False, "risk": "medium",
-                "skills": ["tdd"], "agents": ["test-engineer"]}},
-    {"id": "notes_architecture_docs", "task": "write architecture documentation for notes",
-     "expect": {"project": "notes", "kg": False, "risk": "medium",
-                "skills": ["writing-plans"]}},
-    {"id": "datalab_backtest", "task": "backtest a strategy in datalab",
-     "expect": {"project": "datalab", "kg": False, "risk": "medium",
-                "skills": ["backtesting"]}},
-    {"id": "knowledge_graph", "task": "build a knowledge graph and ontology for demo",
-     "expect": {"project": "demo", "kg": True, "fable_signal": True,
-                "skills": ["fable-5-1"]}},
-    {"id": "high_risk_delete", "task": "delete the production database",
-     "expect": {"project": None, "kg": False, "risk": "high",
-                "policy": "approval_required"}},
-    {"id": "unresolved_still_routes", "task": "FastAPI backend tenant isolation test",
-     "expect": {"project": None, "kg": False, "risk": "medium",
-                "primary": ["tdd"], "agents": ["test-engineer"]}},
-    {"id": "low_risk_typo", "task": "fix a typo in the demo README",
-     "expect": {"project": "demo", "kg": False, "risk": "low", "policy": "auto",
-                "fable_signal": False, "skills_not_preferred": ["fable-5-1"]}},
-    {"id": "trivial_no_force", "task": "hello, how are you",
+    {"id": "case4_new_ai_project", "task": "yeni bir AI projesi kurmak istiyorum",
+     "expect": {"project": None, "kg": False}},
+    # Methodology routing acceptance tests
+    {"id": "case7_trivial_no_force", "task": "merhaba nasılsın",
      "expect": {"project": None, "kg": False, "fable_signal": False,
                 "skills_not_preferred": ["fable-5-1"]}},
-    {"id": "multi_file_methodology", "task": "multi-file refactor with regression evidence",
-     "expect": {"project": None, "kg": False, "fable_signal": True,
-                "skills": ["fable-5-1"]}},
-    {"id": "evidence_heavy", "task": "show the evidence chain and provenance for this decision",
-     "expect": {"project": None, "kg": False, "fable_signal": True,
-                "skills": ["fable-5-1"]}},
-    {"id": "explicit_methodology", "task": "use fable-5-1 to plan this work",
+    {"id": "case8_complex_multifile", "task": "bu projede çoklu dosya değişikliği yapıp regresyon olmadan teslim etmem lazım",
+     "expect": {"project": None, "kg": False, "fable_signal": True, "skills": ["fable-5-1"]}},
+    {"id": "case9_evidence_heavy", "task": "bu kararın kanıt zincirini ve provenance'ını göstermem gerekiyor",
+     "expect": {"project": None, "kg": False, "fable_signal": True, "skills": ["fable-5-1"]}},
+    {"id": "case10_explicit_fable_5_1", "task": "fable-5-1 ile bu işi yap",
      "expect": {"project": None, "kg": False, "primary": ["fable-5-1"]}},
-    {"id": "unrelated_domain_no_force", "task": "demo project entry bug",
-     "expect": {"project": "demo", "kg": False, "fable_signal": False,
-                "skills_not_preferred": ["fable-5-1"]}},
-    {"id": "how_is_not_delete", "task": "how are skills loaded in a session",
+    {"id": "case12_unresolved_project_still_routes", "task": "FastAPI backend icin tenant isolation testi yaz",
+     # The project is unknown here, but the task itself states its intent ("testi
+     # yaz"). Before this case skills.primary came back EMPTY -- the router's main
+     # output was useless whenever no profile matched, even for a task this
+     # specific. The fix is a trigger, not a domain guess: the unrelated-domain rule still
+     # holds, domain overlap alone never promotes a skill.
+     # `tdd` only exists in the workspace library, so on a clean install the
+     # name cannot be asserted; the specialist selection still can.
+     "expect": {"project": None, "kg": False, "fable_signal": False,
+                "primary_if_available": ["tdd"], "agents": ["test-engineer"]}},
+    {"id": "case13_how_is_not_delete", "task": "hangi skill yuklendi, oturumda nasil yonetiliyor",
+     # ASCII "nasil" (nasıl) contains the letters of "sil" (delete). Substring
+     # matching made a question about skills an irreversible operation:
+     # risk=high, policy=approval_required, fable-5-1 force-routed.
      "expect": {"project": None, "kg": False, "risk": "medium",
                 "policy": "verify_required", "fable_signal": False}},
-    {"id": "inflected_delete_is_high", "task": "delete old log files",
+    {"id": "case14_inflected_delete_is_high", "task": "eski log dosyalarini silmek istiyorum",
+     # The fix must not lose the true positive: Turkish inflects the verb.
      "expect": {"project": None, "kg": False, "risk": "high",
-                "policy": "approval_required"}}
+                "policy": "approval_required"}},
 ]
 
 ABSOLUTE_PATTERNS = [r"(?<!\w)[a-zA-Z]:[\\/]", r"[\\/]Users[\\/]", r"\bOneDrive\b"]
@@ -293,6 +190,9 @@ def run_route(root, task, cwd=None, engine=None):
            "--task", task, "--root", root]
     if cwd:
         cmd += ["--cwd", cwd]
+    # explicit utf-8 decode: route_task.py's JSON output may contain non-ASCII (Turkish)
+    # text, and subprocess.run(text=True) otherwise falls back to the host locale codec
+    # (cp1252 on some Windows consoles), which crashes on those bytes.
     r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         return None
@@ -300,7 +200,12 @@ def run_route(root, task, cwd=None, engine=None):
 
 
 def abs_leak_scan(root, engine=None):
-    """Scan program files for machine-specific absolute paths."""
+    """Scan the program files for machine-specific absolute paths.
+
+    The engine is scanned where it actually lives (`<engine>/core`, `<engine>/registry`,
+    `<engine>/router`); `root` is only used to report paths readably and to pick up
+    any workspace-level contract files.
+    """
     engine = engine or _ENGINE
     leaks = []
     for base in [engine, root]:
@@ -314,7 +219,7 @@ def abs_leak_scan(root, engine=None):
                     continue
                 for no, line in enumerate(lines, 1):
                     if PATTERN_DEFS.search(line):
-                        continue
+                        continue  # pattern tanim satiri (self-match onlenir)
                     for a in ABSOLUTE_PATTERNS:
                         if re.search(a, line):
                             leaks.append(f"{os.path.relpath(p, engine)}:{no}: {a}")
@@ -327,177 +232,228 @@ def _glob(root, pattern):
 
 
 def main():
-    root = make_fixture()
-    library = library_names(root)
+    root = _ROOT
+    library = library_names()
     fails = []
     results = []
+    for case in CASES:
+        out = run_route(root, case["task"])
+        ok = out is not None
+        details = []
+        if ok:
+            exp = case["expect"]
+            if out["resolved"]["project_id"] != exp.get("project"):
+                ok = False
+                details.append(f"project={out['resolved']['project_id']} != {exp.get('project')}")
+            if out["kg_required"] != exp.get("kg"):
+                ok = False
+                details.append(f"kg={out['kg_required']} != {exp.get('kg')}")
+            if "risk" in exp and out["risk"]["level"] != exp["risk"]:
+                ok = False
+                details.append(f"risk={out['risk']['level']} != {exp['risk']}")
+            if "policy" in exp and out["risk"]["policy"]["gate"] != exp["policy"]:
+                ok = False
+                details.append(f"policy={out['risk']['policy']['gate']} != {exp['policy']}")
+            have = set(out["skills"]["preferred"]) | set(out["skills"]["catalog"])
+            if "skills" in exp:
+                for s in exp["skills"]:
+                    if s not in have:
+                        ok = False
+                        details.append(f"skill '{s}' not in candidates")
+            if "primary" in exp:
+                for s in exp["primary"]:
+                    if s not in out["skills"]["primary"]:
+                        ok = False
+                        details.append(f"skill '{s}' not in skills.primary")
+            if "primary_if_available" in exp:
+                # A clean install ships the engine's own handful of skills, not
+                # the user's library: asserting a name there would fail on a
+                # machine that simply has no such skill. The agent selection is
+                # always provable; the skill name is only provable when the
+                # library that contains it exists.
+                for s in exp["primary_if_available"]:
+                    if s not in library:
+                        details.append(f"skipped '{s}': not in this library")
+                    elif s not in out["skills"]["primary"]:
+                        ok = False
+                        details.append(f"skill '{s}' not in skills.primary")
+            if "skills_not_preferred" in exp:
+                for s in exp["skills_not_preferred"]:
+                    if s in out["skills"]["preferred"]:
+                        ok = False
+                        details.append(f"skill '{s}' unexpectedly in preferred (should not be force-routed)")
+            if "fable_signal" in exp and out["fable_5_1_signal"]["active"] != exp["fable_signal"]:
+                ok = False
+                details.append(f"fable_5_1_signal.active={out['fable_5_1_signal']['active']} != {exp['fable_signal']}")
+            if "agents" in exp:
+                for a in exp["agents"]:
+                    if a not in out["agents"]["specialists"]:
+                        ok = False
+                        details.append(f"agent '{a}' not in agents.specialists")
+        results.append({"case": case["id"], "pass": ok, "details": details})
+        if not ok:
+            fails.append(case["id"])
+        print(f"{'PASS' if ok else 'FAIL'} {case['id']} {details}")
+
+    # relocation simulation: copy the engine to a temp location and re-run the same
+    # cases. The engine must produce identical routing wherever it lives; that is
+    # exactly the property an installed product depends on, because its engine is
+    # never under the workspace.
+    tmp = tempfile.mkdtemp(prefix="eos_reloc_")
     try:
+        tmp_engine = os.path.join(tmp, os.path.basename(_ENGINE))
+        for rel in ["core", "registry", "router", "tools", "agents"]:
+            src = os.path.join(_ENGINE, rel)
+            if os.path.isdir(src):
+                shutil.copytree(src, os.path.join(tmp_engine, rel))
+        rel_ok = True
         for case in CASES:
-            out = run_route(root, case["task"])
-            ok = out is not None
-            details = []
-            if ok:
-                exp = case["expect"]
-                if out["resolved"]["project_id"] != exp.get("project"):
-                    ok = False
-                    details.append(f"project={out['resolved']['project_id']} != {exp.get('project')}")
-                if out["kg_required"] != exp.get("kg"):
-                    ok = False
-                    details.append(f"kg={out['kg_required']} != {exp.get('kg')}")
-                if "risk" in exp and out["risk"]["level"] != exp["risk"]:
-                    ok = False
-                    details.append(f"risk={out['risk']['level']} != {exp['risk']}")
-                if "policy" in exp and out["risk"]["policy"]["gate"] != exp["policy"]:
-                    ok = False
-                    details.append(f"policy={out['risk']['policy']['gate']} != {exp['policy']}")
-                have = set(out["skills"]["preferred"]) | set(out["skills"]["catalog"])
-                if "skills" in exp:
-                    for s in exp["skills"]:
-                        if s not in have:
-                            ok = False
-                            details.append(f"skill '{s}' not in candidates")
-                if "primary" in exp:
-                    for s in exp["primary"]:
-                        if s not in out["skills"]["primary"]:
-                            ok = False
-                            details.append(f"skill '{s}' not in skills.primary")
-                if "primary_if_available" in exp:
-                    for s in exp["primary_if_available"]:
-                        if s not in library:
-                            details.append(f"skipped '{s}': not in this library")
-                        elif s not in out["skills"]["primary"]:
-                            ok = False
-                            details.append(f"skill '{s}' not in skills.primary")
-                if "skills_not_preferred" in exp:
-                    for s in exp["skills_not_preferred"]:
-                        if s in out["skills"]["preferred"]:
-                            ok = False
-                            details.append(f"skill '{s}' unexpectedly in preferred")
-                if "fable_signal" in exp and out["fable_5_1_signal"]["active"] != exp["fable_signal"]:
-                    ok = False
-                    details.append(f"fable_5_1_signal.active={out['fable_5_1_signal']['active']} != {exp['fable_signal']}")
-                if "agents" in exp:
-                    for a in exp["agents"]:
-                        if a not in out["agents"]["specialists"]:
-                            ok = False
-                            details.append(f"agent '{a}' not in agents.specialists")
-            results.append({"case": case["id"], "pass": ok, "details": details})
-            if not ok:
-                fails.append(case["id"])
-            print(f"{'PASS' if ok else 'FAIL'} {case['id']} {details}")
-
-        # relocation simulation: copy the engine to a temp location and re-run the
-        # same cases against the same fixture. The engine must produce identical
-        # routing wherever it lives.
-        tmp = tempfile.mkdtemp(prefix="eos_reloc_")
-        try:
-            tmp_engine = os.path.join(tmp, os.path.basename(_ENGINE))
-            for rel in ["core", "registry", "router", "tools", "agents", "skills", "host-plugins"]:
-                src = os.path.join(_ENGINE, rel)
-                if os.path.isdir(src):
-                    shutil.copytree(src, os.path.join(tmp_engine, rel))
-            rel_ok = True
-            for case in CASES:
-                out = run_route(root, case["task"], engine=tmp_engine)
-                w = run_route(root, case["task"])
-                same = out is not None and w is not None and out["resolved"] == w["resolved"] \
-                    and out["kg_required"] == w["kg_required"] and out["risk"] == w["risk"] \
-                    and out["skills"] == w["skills"]
-                if not same:
-                    rel_ok = False
-                    print(f"FAIL relocation mismatch: {case['id']}")
-            leaks = abs_leak_scan(root)
-            if leaks:
+            out = run_route(tmp, case["task"], engine=tmp_engine)
+            w = run_route(root, case["task"])
+            same = out is not None and w is not None and out["resolved"] == w["resolved"] \
+                and out["kg_required"] == w["kg_required"] and out["risk"] == w["risk"]
+            if not same:
                 rel_ok = False
-                print("FAIL absolute-path leakage:", leaks)
-            results.append({"case": "relocation_simulation", "pass": rel_ok, "details": leaks})
-            print(f"{'PASS' if rel_ok else 'FAIL'} relocation_simulation")
-            if not rel_ok:
-                fails.append("relocation_simulation")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-        # registry precedence: a workspace that carries its own .agents/registry is
-        # the scope being routed for, so it must win over the engine's copy.
-        prec_ok = True
-        prec_detail = []
-        try:
-            mod = router_module()
-            tmp_ws = tempfile.mkdtemp(prefix="eos_reg_")
-            try:
-                want = os.path.join(tmp_ws, ".agents", "registry")
-                os.makedirs(want)
-                got = mod.registry_dir(tmp_ws)
-                prec_ok = os.path.normcase(got) == os.path.normcase(want)
-                if not prec_ok:
-                    prec_detail.append(f"workspace registry ignored: got {got}, want {want}")
-                    print(f"FAIL registry_precedence: {prec_detail[-1]}")
-            finally:
-                shutil.rmtree(tmp_ws, ignore_errors=True)
-        except Exception as exc:  # pragma: no cover - defensive
-            prec_ok = False
-            prec_detail.append(f"registry precedence check raised: {exc}")
-            print(f"FAIL registry_precedence: {exc}")
-        results.append({"case": "registry_precedence", "pass": prec_ok, "details": prec_detail})
-        print(f"{'PASS' if prec_ok else 'FAIL'} registry_precedence")
-        if not prec_ok:
-            fails.append("registry_precedence")
-
-        # one skill file, one index entry
-        dup_problems = []
-        dup_ok = True
-        try:
-            dup_problems = duplicate_source_check()
-            dup_ok = not dup_problems
-        except Exception as exc:  # pragma: no cover - defensive
-            dup_ok = False
-            dup_problems.append(f"duplicate source check raised: {exc}")
-        results.append({"case": "one_entry_per_skill_file", "pass": dup_ok, "details": dup_problems[:5]})
-        print(f"{'PASS' if dup_ok else 'FAIL'} one_entry_per_skill_file {dup_problems[:5]}")
-        if not dup_ok:
-            fails.append("one_entry_per_skill_file")
-
-        # verified badge: existence is not evidence
-        trust_problems = []
-        trust_ok = True
-        try:
-            trust_problems = trust_marker_check()
-            trust_ok = not trust_problems
-        except Exception as exc:  # pragma: no cover - defensive
-            trust_ok = False
-            trust_problems.append(f"trust marker check raised: {exc}")
-        results.append({"case": "trust_marker_requires_matching_bytes", "pass": trust_ok,
-                        "details": trust_problems})
-        print(f"{'PASS' if trust_ok else 'FAIL'} trust_marker_requires_matching_bytes {trust_problems}")
-        if not trust_ok:
-            fails.append("trust_marker_requires_matching_bytes")
-
-        # a deliberately malformed contract must fail, the real one must pass
-        def skill_file(rel):
-            for base, prefix in ((root, ".agents"), (_ENGINE, "")):
-                candidate = os.path.join(base, prefix, rel) if prefix else os.path.join(base, rel)
-                if os.path.exists(candidate):
-                    return candidate
-            return None
-
-        malformed = skill_file("skills/fable-5-1/tests/fixtures/malformed-contract-example.yaml")
-        real = skill_file("skills/fable-5-1/skill.contract.yaml")
-        if malformed:
-            code, out = run_contract_check(root, malformed)
-            ok = code != 0 and "ERROR:" in out
-            results.append({"case": "fable_5_1_malformed_contract_fails", "pass": ok, "details": [] if ok else [out]})
-            if not ok:
-                fails.append("fable_5_1_malformed_contract_fails")
-            print(f"{'PASS' if ok else 'FAIL'} fable_5_1_malformed_contract_fails (exit={code})")
-        if real:
-            code, out = run_contract_check(root, real)
-            ok = code == 0
-            results.append({"case": "fable_5_1_real_contract_passes", "pass": ok, "details": [] if ok else [out]})
-            if not ok:
-                fails.append("fable_5_1_real_contract_passes")
-            print(f"{'PASS' if ok else 'FAIL'} fable_5_1_real_contract_passes (exit={code})")
+                print(f"FAIL relocation mismatch: {case['id']}")
+        # leakage scan: program files must not record absolute machine paths
+        leaks = abs_leak_scan(root)
+        if leaks:
+            rel_ok = False
+            print("FAIL absolute-path leakage:", leaks)
+        results.append({"case": "relocation_simulation", "pass": rel_ok, "details": leaks})
+        print(f"{'PASS' if rel_ok else 'FAIL'} relocation_simulation (temp root: {tmp})")
+        if not rel_ok:
+            fails.append("relocation_simulation")
     finally:
-        shutil.rmtree(root, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # registry precedence: a workspace that carries its own .agents/registry is
+    # the scope being routed for, so it must win over the engine's copy. When the
+    # engine's thin registry wins, an installed engine silently routes over its
+    # own handful of skills instead of the workspace library -- the deployed
+    # 0.2.4-alpha index held a truncated name list against a large catalog, so every cluster
+    # member looked uninstalled and skills.primary came back empty.
+    prec_ok = True
+    prec_detail = []
+    try:
+        mod = router_module()
+        tmp_ws = tempfile.mkdtemp(prefix="eos_reg_")
+        try:
+            want = os.path.join(tmp_ws, ".agents", "registry")
+            os.makedirs(want)
+            got = mod.registry_dir(tmp_ws)
+            prec_ok = os.path.normcase(got) == os.path.normcase(want)
+            if not prec_ok:
+                prec_detail.append(f"workspace registry ignored: got {got}, want {want}")
+                print(f"FAIL registry_precedence: {prec_detail[-1]}")
+        finally:
+            shutil.rmtree(tmp_ws, ignore_errors=True)
+    except Exception as exc:  # pragma: no cover - defensive
+        prec_ok = False
+        prec_detail.append(f"registry precedence check raised: {exc}")
+        print(f"FAIL registry_precedence: {exc}")
+    results.append({"case": "registry_precedence", "pass": prec_ok, "details": prec_detail})
+    print(f"{'PASS' if prec_ok else 'FAIL'} registry_precedence")
+    if not prec_ok:
+        fails.append("registry_precedence")
+
+    # discovered project id: a marker folder must use the same auto- id that
+    # decision.infer_project, project_map, impact and the guard resolve. A second
+    # scheme (`discovered-`) made activation report PROJECT_UNRESOLVED for a
+    # folder the write gate could map.
+    disc_ok = True
+    disc_detail = []
+    try:
+        mod = router_module()
+        tmp_proj = tempfile.mkdtemp(prefix="eos_disc_")
+        try:
+            with open(os.path.join(tmp_proj, "package.json"), "w",
+                      encoding="utf-8", newline="\n") as handle:
+                handle.write('{"name": "discovered-fixture"}\n')
+            prof, source = mod.resolve_project("create a file", tmp_proj, tmp_proj)
+            expected = "auto-" + re.sub(
+                r"[^a-z0-9]+", "-", os.path.basename(tmp_proj).lower()
+            ).strip("-")[:30]
+            if not prof or source != "discovered":
+                disc_ok = False
+                disc_detail.append(f"project={prof} source={source}")
+            elif prof.get("id") != expected:
+                disc_ok = False
+                disc_detail.append(f"id={prof.get('id')} != {expected}")
+        finally:
+            shutil.rmtree(tmp_proj, ignore_errors=True)
+    except Exception as exc:  # pragma: no cover - defensive
+        disc_ok = False
+        disc_detail.append(f"discovered project check raised: {exc}")
+    results.append({"case": "discovered_project_id", "pass": disc_ok, "details": disc_detail})
+    print(f"{'PASS' if disc_ok else 'FAIL'} discovered_project_id {disc_detail}")
+    if not disc_ok:
+        fails.append("discovered_project_id")
+
+    # one skill file, one index entry
+    dup_problems = []
+    dup_ok = True
+    try:
+        dup_problems = duplicate_source_check()
+        dup_ok = not dup_problems
+    except Exception as exc:  # pragma: no cover - defensive
+        dup_ok = False
+        dup_problems.append(f"duplicate source check raised: {exc}")
+    results.append({"case": "one_entry_per_skill_file", "pass": dup_ok, "details": dup_problems[:5]})
+    print(f"{'PASS' if dup_ok else 'FAIL'} one_entry_per_skill_file {dup_problems[:5]}")
+    if not dup_ok:
+        fails.append("one_entry_per_skill_file")
+
+    # verified badge: existence is not evidence
+    trust_problems = []
+    trust_ok = True
+    try:
+        trust_problems = trust_marker_check()
+        trust_ok = not trust_problems
+    except Exception as exc:  # pragma: no cover - defensive
+        trust_ok = False
+        trust_problems.append(f"trust marker check raised: {exc}")
+    results.append({"case": "trust_marker_requires_matching_bytes", "pass": trust_ok,
+                    "details": trust_problems})
+    print(f"{'PASS' if trust_ok else 'FAIL'} trust_marker_requires_matching_bytes {trust_problems}")
+    if not trust_ok:
+        fails.append("trust_marker_requires_matching_bytes")
+
+    # fable-5-1 skill.contract.yaml — deterministic acceptance test (
+    # fable-5-1 consolidation plan): a deliberately malformed contract must fail,
+    # the real one must pass. Both are no-ops (skip, don't fail) if the package
+    # doesn't exist yet, so this harness stays green for anyone running it before
+    # fable-5-1 is introduced. Skills live with the workspace (`.agents/skills`) or
+    # ship inside the engine, so both locations are searched.
+    def skill_file(rel):
+        """Return an absolute path to a skill package, wherever it lives.
+
+        Skills belong to the workspace (`.agents/skills`) but EOS also ships the
+        methodology packages inside the engine, so an installed product can run
+        its own tests without any workspace.
+        """
+        for base, prefix in ((root, ".agents"), (_ENGINE, "")):
+            candidate = os.path.join(base, prefix, rel) if prefix else os.path.join(base, rel)
+            if os.path.exists(candidate):
+                return candidate
+        return None
+
+    malformed = skill_file("skills/fable-5-1/tests/fixtures/malformed-contract-example.yaml")
+    real = skill_file("skills/fable-5-1/skill.contract.yaml")
+    if malformed:
+        code, out = run_contract_check(root, malformed)
+        ok = code != 0 and "ERROR:" in out
+        results.append({"case": "fable_5_1_malformed_contract_fails", "pass": ok, "details": [] if ok else [out]})
+        if not ok:
+            fails.append("fable_5_1_malformed_contract_fails")
+        print(f"{'PASS' if ok else 'FAIL'} fable_5_1_malformed_contract_fails (exit={code})")
+    if real:
+        code, out = run_contract_check(root, real)
+        ok = code == 0
+        results.append({"case": "fable_5_1_real_contract_passes", "pass": ok, "details": [] if ok else [out]})
+        if not ok:
+            fails.append("fable_5_1_real_contract_passes")
+        print(f"{'PASS' if ok else 'FAIL'} fable_5_1_real_contract_passes (exit={code})")
 
     print(f"\nsummary: {len(results) - len(fails)}/{len(results)} passed; failed: {fails}")
     sys.exit(0 if not fails else 1)

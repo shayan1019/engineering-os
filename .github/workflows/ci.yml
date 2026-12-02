@@ -22,14 +22,33 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Routing regression (14 scenarios + registry scope, index dedupe, badge tamper)
+      - name: Routing regression (scenarios + registry scope, index dedupe, badge tamper)
         run: python engine/router/route_tests.py
       - name: Skill index rebuild
         run: python engine/tools/skill_index.py discover
       - name: Skill doctor
         run: python engine/tools/skill_index.py doctor
+      - name: Scope, EDR and work-state regression selftests
+        run: |
+          python engine/tools/decision.py selftest
+          python engine/tools/auto_decision.py selftest
+          python engine/tools/write_gate.py selftest
+          python engine/tools/work_state.py selftest
+          python engine/tools/project_map.py selftest
+          python engine/tools/post_write.py selftest
+          python engine/tools/preflight.py selftest
+          python engine/tools/skill_usage.py selftest
+          python engine/tools/recovery.py selftest
+          python engine/tools/workspace_trust.py selftest
+          python engine/tools/completion.py selftest
+          python engine/tools/test_gate_binding.py
+          python engine/tools/test_host_guard.py
+          python engine/tools/scope_install.py selftest
+          python engine/router/routing_eval.py
       - name: Activation plugin test (automatic EOS activation)
         run: node engine/host-plugins/opencode/eos-activation.test.mjs
+      - name: Guard and engine-resolution plugin tests
+        run: node --test engine/host-plugins/opencode/eos-guard.test.mjs engine/host-plugins/opencode/engine-resolution.test.mjs engine/host-plugins/opencode/resolver.test.mjs engine/host-plugins/opencode/slow-gate.test.mjs engine/host-plugins/opencode/shell-policy.test.mjs
       - name: Shared activation policy and NEXUS transport
         run: |
           python -m unittest discover -s engine/tools -p test_eos_nexus_activation.py -v
@@ -45,6 +64,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release --manifest-path cli/Cargo.toml
+      - name: Version transaction tests
+        run: cargo test --manifest-path cli/Cargo.toml -- --test-threads=1
       - name: CLI smoke test
         run: |
           ./cli/target/release/eos version

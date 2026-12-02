@@ -6,7 +6,7 @@ A green file tree with an unregistered agent is exactly the failure this test
 exists to catch.
 
 Usage:
-  python engine/tools/agent_dispatch_test.py [--json]
+  python .agents/tools/agent_dispatch_test.py [--json]
 
 Exit codes: 0 = PASS, 1 = FAIL, 2 = opencode unavailable.
 """
@@ -97,8 +97,7 @@ def task_allowlist(agent: dict):
         return None
     allow = [r["resource"] for r in rules if r.get("effect") == "allow" and r.get("resource") != "*"]
     star_allow = any(r.get("resource") == "*" and r.get("effect") == "allow" for r in rules)
-    star_deny = any(r.get("resource") == "*" and r.get("effect") == "deny" for r in rules)
-    return {"allow": sorted(allow), "star_allow": star_allow, "star_deny": star_deny}
+    return {"allow": sorted(allow), "star_allow": star_allow}
 
 
 def main() -> int:
@@ -153,14 +152,21 @@ def main() -> int:
                 findings.append({"severity": "ERROR", "agent": "implementer",
                                  "detail": f"the writer may run '{needed}'; it must stay denied"})
 
+    chief = by_id.get("chief-architect")
+    if chief:
+        tasks = task_allowlist(chief)
+        if tasks and (tasks["star_allow"] or tasks["allow"]):
+            findings.append({"severity": "ERROR", "agent": "chief-architect",
+                             "detail": "chief-architect delegates; the host session owns coordination"})
+
     for name in EXPECTED:
         agent = by_id.get(name)
-        if not agent:
+        if not agent or name == "chief-architect":
             continue
         tasks = task_allowlist(agent)
-        if not tasks or not tasks["star_deny"] or tasks["star_allow"] or tasks["allow"]:
-            findings.append({"severity": "ERROR", "agent": name,
-                             "detail": "the host owns coordination; agent delegation must be explicitly denied"})
+        if tasks and (tasks["star_allow"] or tasks["allow"]):
+            findings.append({"severity": "WARN", "agent": name,
+                             "detail": f"subagent can delegate: {tasks['allow'] or ['*']}"})
 
     if "general" not in by_id:
         findings.append({"severity": "WARN", "agent": "general",

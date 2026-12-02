@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import sys
 
@@ -18,6 +21,10 @@ EVENTS = {
     "codex": ("SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "PreToolUse", "PostToolUse",
               "SubagentStart", "SubagentStop"),
 }
+
+
+GUARDED_TOOLS = {"claude": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+                 "codex": "Bash|apply_patch|Edit|Write|shell|exec_command|local_shell"}
 
 
 def quote(value, shell):
@@ -39,6 +46,17 @@ def config(host, shell):
     }
     hooks["SessionStart"][0]["hooks"].insert(0, {"type": "command", "timeout": 5,
                                               "command": command("eos_host_hooks.py", "context", host)})
+    hooks["UserPromptSubmit"][0]["hooks"].insert(0, {"type": "command", "timeout": 8,
+                                                  "command": command("eos_host_hooks.py", "prompt", host)})
+    # The write guard: synchronous, and only for tools that can change files.
+    guard = {"type": "command", "timeout": 120, "command": command("host_guard.py", host)}
+    if shell == "powershell":
+        # `& program` leaves exit code 2 in $LASTEXITCODE; the host sees 1 unless it is passed on.
+        guard["command"] += "; if ($null -eq $LASTEXITCODE) { exit 2 } else { exit $LASTEXITCODE }"
+    if host == "claude":
+        # Without this Claude Code runs the call when the hook fails or times out.
+        guard["onFailure"] = "block"
+    hooks["PreToolUse"].insert(0, {"matcher": GUARDED_TOOLS[host], "hooks": [guard]})
     return {"hooks": hooks}
 
 
@@ -64,7 +82,8 @@ def context(host):
     if session and discipline["status"] == "AVAILABLE":
         nexus_event.emit(root, f"{host}-{session}", host, "context.resolved",
                          mechanism="activation-discipline", version=f"revision-{discipline['revision']}")
-        nexus_event.emit(root, f"{host}-{session}", host, "discipline.injected",
+        # Writing to stdout proves the context was offered to the host, not that it was accepted.
+        nexus_event.emit(root, f"{host}-{session}", host, "discipline.context_emitted",
                          mechanism="native-session-context", version=f"revision-{discipline['revision']}",
                          content_sha256=discipline["content_sha256"], model=nexus_event.identifier(event.get("model")))
     elif session:
@@ -72,14 +91,87 @@ def context(host):
                          mechanism="native-session-context")
 
 
+def route(task, root):
+    """Run the engine router in this process, so the prompt never reaches a command line."""
+    router = Path(ep.ENGINE_ROOT) / "router" / "route_task.py"
+    output = io.StringIO()
+    argv, path = sys.argv, list(sys.path)
+    sys.argv = [str(router), "--task", task, "--root", str(root), "--cwd", str(root)]
+    try:
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                runpy.run_path(str(router), run_name="__main__")
+            except SystemExit as stop:
+                if stop.code not in (0, None):
+                    return None
+        result = json.loads(output.getvalue())
+        return result if isinstance(result, dict) else None
+    except Exception:  # noqa: BLE001 - routing advice must never break the host prompt
+        return None
+    finally:
+        sys.argv, sys.path[:] = argv, path
+
+
+def prompt(host):
+    raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
+    if len(raw) > nexus_event.MAX_HOOK_BYTES:
+        return
+    try:
+        event = json.loads(raw)
+        if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
+            return
+        root = nexus_event.hook_workspace(event)
+        task = event.get("prompt")
+        if root is None or not isinstance(task, str) or not task.strip():
+            return
+    except (AttributeError, OSError, ValueError, TypeError):
+        return
+    try:
+        import host_guard  # noqa: PLC0415
+        host_guard.remember_task(str(event.get("session_id") or ""), task)
+    except OSError:
+        pass  # without it the guard asks instead of opening a record itself
+    routed = route(task.strip()[:8000], root)
+    if routed is None:
+        return
+    project = nexus_event.identifier((routed.get("resolved") or {}).get("project_id"))
+    risk = nexus_event.identifier((routed.get("risk") or {}).get("level")) or "unknown"
+    skills = routed.get("skills") or {}
+    reasons = skills.get("selection_reasons") or {}
+    names = [name for name in (skills.get("primary") or [])[:6] if nexus_event.identifier(name)]
+    specialists = [name for name in ((routed.get("agents") or {}).get("specialists") or [])[:6]
+                   if nexus_event.identifier(name)]
+    lines = ["<eos-route>", f"project: {project or 'unresolved'} | risk: {risk}"]
+    if names:
+        lines.append("skills selected (load only what the task needs): " + ", ".join(names))
+    if specialists:
+        lines.append("specialists selected (delegate when the benefit warrants it): " + ", ".join(specialists))
+    lines.append("</eos-route>")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                            "additionalContext": "\n".join(lines)}}), flush=True)
+    session = nexus_event.opaque(event.get("session_id"))
+    if not session:
+        return
+    stream = f"{host}-{session}"
+    nexus_event.emit(root, stream, host, "query.routed")
+    if project:
+        nexus_event.emit(root, stream, host, "context.resolved")
+    for name in names:
+        nexus_event.emit(root, stream, host, "skill.selected", skill=name, reason=reasons.get(name))
+    for name in specialists:
+        nexus_event.emit(root, stream, host, "agent.selected", agent=name)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("config", "context"))
+    parser.add_argument("action", choices=("config", "context", "prompt"))
     parser.add_argument("host", choices=EVENTS)
     parser.add_argument("--shell", choices=("bash", "powershell"), default="bash")
     args = parser.parse_args()
     if args.action == "config":
         print(json.dumps(config(args.host, args.shell)))
+    elif args.action == "prompt":
+        prompt(args.host)
     else:
         context(args.host)
 

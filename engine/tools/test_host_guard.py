@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""The Claude Code / Codex write guard, run exactly as the host runs it."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+
+
+class HostGuard(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.mkdtemp(prefix="eos-hostguard-")
+        self.addCleanup(shutil.rmtree, self.temp, True)
+        self.home = os.path.join(self.temp, "home")
+        self.workspace = os.path.join(self.temp, "ws")
+        self.outside = os.path.join(self.temp, "outside")
+        for folder in (self.home, os.path.join(self.workspace, ".agents", "registry"), self.outside):
+            os.makedirs(folder)
+        with open(os.path.join(self.home, "workspaces.json"), "w") as handle:
+            json.dump({"workspaces": [{"path": self.workspace}]}, handle)
+        with open(os.path.join(self.workspace, "app.py"), "w") as handle:
+            handle.write("x = 1\n")
+        self.env = {k: v for k, v in os.environ.items() if k not in ("EOS_WORKSPACE", "EOS_NEXUS_WORKSPACE")}
+        self.env.update(EOS_HOME=self.home, PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8")
+
+    def call(self, tool, tool_input, host="claude", cwd=None, session="sess-1"):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
+                   "cwd": cwd or self.workspace, "session_id": session}
+        result = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, "host_guard.py"), host],
+                                input=json.dumps(payload), env=self.env, capture_output=True, text=True,
+                                timeout=200)
+        if result.returncode != 0:
+            return "blocked-by-exit", result.stderr
+        if not result.stdout.strip():
+            return "", ""
+        out = json.loads(result.stdout)["hookSpecificOutput"]
+        return out["permissionDecision"], out["permissionDecisionReason"]
+
+    def mirror(self):
+        with open(os.path.join(self.workspace, ".agents", ".eos-install.json"), "w") as handle:
+            handle.write("{}")
+
+    def remember(self, session="sess-1", task="fix the value in app.py"):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import host_guard as g; g.remember_task(sys.argv[2], sys.argv[3])"
+        subprocess.run([sys.executable, "-B", "-c", code, TOOLS, session, task], env=self.env, check=True)
+
+    def test_eos_state_is_refused_from_anywhere(self):
+        target = os.path.join(self.home, "state", "trust.json")
+        for cwd in (self.workspace, self.outside):
+            self.assertEqual(self.call("Write", {"file_path": target}, cwd=cwd)[0], "deny")
+
+    def test_the_managed_mirror_is_refused(self):
+        self.mirror()
+        for name in (".agents/tools/argparse.py", ".agents/router/route_task.py", ".agents/.eos-install.json",
+                     ".agents/.eos-install.json::$DATA", ".agents/tools./x.py"):
+            self.assertEqual(self.call("Edit", {"file_path": os.path.join(self.workspace, name)})[0], "deny", name)
+
+    def test_gate_registry_and_hook_settings_ask(self):
+        gates = os.path.join(self.workspace, ".agents", "registry", "GATES.json")
+        self.assertEqual(self.call("Write", {"file_path": gates})[0], "ask")
+
+    def test_the_guard_never_answers_allow(self):
+        self.remember()
+        decision, reason = self.call("Edit", {"file_path": os.path.join(self.workspace, "app.py")})
+        self.assertEqual(decision, "", reason)
+
+    def test_a_covered_write_has_a_decision_record(self):
+        self.remember()
+        self.call("Edit", {"file_path": os.path.join(self.workspace, "app.py")})
+        records = [name for _, _, names in os.walk(os.path.join(self.workspace, ".agents", "evidence", "decisions"))
+                   for name in names if name.startswith("edr-")]
+        self.assertTrue(records)
+
+    def test_a_write_without_a_recorded_request_asks(self):
+        decision, reason = self.call("Write", {"file_path": os.path.join(self.workspace, "new.py")})
+        self.assertEqual(decision, "ask", reason)
+
+    def test_codex_never_receives_ask(self):
+        decision, reason = self.call("apply_patch", {"command": "*** Begin Patch\n*** Add File: new.py\n+x\n*** End Patch"},
+                                     host="codex")
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn("Codex cannot ask", reason)
+
+    def test_every_file_of_a_codex_patch_is_judged(self):
+        self.mirror()
+        patch = ("*** Begin Patch\n*** Update File: app.py\n@@\n*** Update File: .agents/tools/x.py\n@@\n"
+                 "*** End Patch")
+        self.assertEqual(self.call("apply_patch", {"command": patch}, host="codex")[0], "deny")
+
+    def test_an_indented_or_unknown_patch_header_is_not_skipped(self):
+        self.mirror()
+        indented = "*** Begin Patch\n   *** Update File: .agents/tools/x.py\n@@\n*** End Patch"
+        self.assertEqual(self.call("apply_patch", {"command": indented}, host="codex")[0], "deny")
+        unknown = "*** Begin Patch\n*** Replace File: app.py\n*** End Patch"
+        self.assertEqual(self.call("apply_patch", {"command": unknown}, host="codex")[0], "deny")
+
+    def test_a_file_outside_the_session_folder_is_still_gated(self):
+        # The session started elsewhere; the file it writes belongs to a registered workspace.
+        decision, reason = self.call("Write", {"file_path": os.path.join(self.workspace, "new.py")},
+                                     cwd=self.outside)
+        self.assertEqual(decision, "ask", reason)
+
+    def test_project_level_hook_files_ask(self):
+        for name in (".claude/settings.json", ".claude/settings.local.json", ".codex/hooks.json"):
+            self.assertEqual(self.call("Write", {"file_path": os.path.join(self.workspace, name)})[0], "ask", name)
+
+    def test_a_node_planted_in_the_repository_is_never_run(self):
+        planted = os.path.join(self.workspace, "node.exe")
+        with open(planted, "w") as handle:
+            handle.write("not a program")
+        sys.path.insert(0, TOOLS)
+        import _eos_paths as ep
+        previous = os.getcwd()
+        os.chdir(self.workspace)
+        try:
+            found = ep.program("node", (self.workspace,))
+        finally:
+            os.chdir(previous)
+        self.assertNotEqual(os.path.normcase(os.path.dirname(found)), os.path.normcase(self.workspace))
+
+    def test_an_empty_shell_command_and_every_codex_shell_name_are_judged(self):
+        self.assertEqual(self.call("Bash", {"command": ""})[0], "deny")
+        self.assertEqual(self.call("exec_command", {"cmd": ""}, host="codex")[0], "deny")
+        self.assertEqual(self.call("local_shell", {"command": ""}, host="codex")[0], "deny")
+
+    def test_a_patch_given_to_the_shell_is_read_like_the_patch_tool(self):
+        self.mirror()
+        command = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .agents/tools/x.py\n@@\n*** End Patch\nEOF"
+        self.assertEqual(self.call("Bash", {"command": command}, host="codex")[0], "deny")
+
+    def test_an_unreadable_patch_is_refused(self):
+        self.assertEqual(self.call("apply_patch", {"command": "garbage"}, host="codex")[0], "deny")
+
+    def test_a_folder_outside_registered_workspaces_is_left_to_the_host(self):
+        self.assertEqual(self.call("Write", {"file_path": os.path.join(self.outside, "a.py")}, cwd=self.outside)[0], "")
+
+    def test_reading_tools_are_not_judged(self):
+        self.assertEqual(self.call("Read", {"file_path": os.path.join(self.home, "config.json")})[0], "")
+
+    def test_broken_input_holds_the_call(self):
+        result = subprocess.run([sys.executable, "-B", os.path.join(TOOLS, "host_guard.py"), "claude"],
+                                input="{not json", env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to inspect shell commands")
+    def test_shell_writes_to_state_and_mirror_are_refused_and_others_left_alone(self):
+        self.mirror()
+        state = os.path.join(self.home, "state", "trust.json").replace("\\", "/")
+        for command in (f'echo x > "{state}"', "rm .agents/.eos-install.json", "echo x >.agents/tools/a.py",
+                        "rm -rf .agents", "cp a.py .agents/router/b.py"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
+        for command in ("python -c \"print(1)\"", "git commit -m x", "npm install", "echo x > notes.txt",
+                        "cat .agents/tools/decision.py", "ls"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        for command in ("find .agents/tools -name '*.py'", "diff .agents/tools/a.py b.py", "sed -n 1,5p .agents/tools/a.py"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        self.assertEqual(self.call("Bash", {"command": "echo ok\nrm .agents/.eos-install.json"})[0], "deny")
+        self.assertEqual(self.call("Bash", {"command": "echo x > .claude/settings.json"})[0], "ask")
+        self.assertEqual(self.call("Bash", {"command": "eos rollback"})[0], "ask")
+        self.assertEqual(self.call("Bash", {"command": "eos trust approve --dev-engine"})[0], "ask")
+        self.assertEqual(self.call("Bash", {"command": "eos rollback"}, host="codex")[0], "deny")
+
+
+if __name__ == "__main__":
+    unittest.main()

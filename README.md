@@ -20,7 +20,7 @@ actually ran.
 
 ![Animated EOS NEXUS Mission Control concept](docs/assets/eos-nexus-mission-control.svg)
 
-*Animated design reference.* [Windows desktop candidate](docs/EOS_NEXUS_WINDOWS.md) · [Design specification](docs/EOS_NEXUS_IMPLEMENTATION.md)
+*Animated design reference.* [Windows desktop candidate](docs/EOS_NEXUS_WINDOWS.md)
 
 ## Why EOS
 
@@ -39,7 +39,7 @@ An AI agent working on a real codebase usually lacks five things:
 | Track | Status |
 | --- | --- |
 | Latest verified published release at documentation review | [v1.0.8 — Windows x64](https://github.com/shayan1019/engineering-os/releases/tag/v1.0.8) |
-| Source development | [1.0.9 version marker](https://github.com/shayan1019/engineering-os/commit/d0f980c26772521d8792d98a2a89fd00573605d9); not a claim of a published installer |
+| Source candidate | 1.0.10-rc.1 (this tree); unreleased, no tag or installer published |
 | Distribution | The v1.0.8 Windows assets are unsigned; verify the published hashes before running |
 | Production readiness | Not asserted; consult the release-specific evidence and limitations |
 
@@ -195,16 +195,16 @@ alpha.
 
 ## Supported hosts (historical adapter inventory)
 
-The following labels are inherited from the earlier documentation, not newly verified for every current release. Run host detection and release-specific acceptance tests before relying on them.
+These rows list which adapters exist in the source tree. They are not a claim that any host has been verified end to end for the current release. Run host detection and the acceptance tests for your release before relying on a host.
 
 | Host | Status | Adapter |
 | --- | --- | --- |
-| OpenCode | LIVE_VERIFIED | `engine/host-plugins/opencode/` |
-| Claude Code | LIVE_VERIFIED | `engine/tools/claude_host.py` |
-| Codex | DETECTED | `engine/tools/codex_host.py` |
-| Gemini CLI | DETECTED | `engine/tools/gemini_host.py` |
-| Cursor | DETECTED | engine/tools/cursor_host.py |
-| BLACKBOX AI | DETECTED | engine/tools/blackbox_host.py |
+| OpenCode | adapter present | `engine/host-plugins/opencode/` |
+| Claude Code | adapter present | `engine/tools/claude_host.py` |
+| Codex | adapter present | `engine/tools/codex_host.py` |
+| Gemini CLI | adapter present | `engine/tools/gemini_host.py` |
+| Cursor | adapter present | `engine/tools/cursor_host.py` |
+| BLACKBOX AI | adapter present | `engine/tools/blackbox_host.py` |
 
 Run `python engine/tools/host_detect.py` to check which hosts are available.
 

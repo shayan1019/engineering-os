@@ -50,12 +50,14 @@ const CACHE_LIMIT = 32
 // directory as a plugin, so a shared helper module cannot live there.
 //
 // Order, and nothing else:
-//   1. <workspace>/.agents     the project's own control plane, explicit
+//   1. <workspace>/.agents     a development control plane a person approved
+//                             (EOS_HOME/state/trust.json, `eos trust approve --dev-engine`)
 //   2. EOS_ENGINE              explicit operator override
 //   3. EOS_HOME/config.json    active_version, verified against its manifest
-// Anything invalid returns `problem` and an empty engine. There is no fallback
-// to another installed version: running an engine nobody activated is worse
-// than refusing to run.
+// A managed mirror (.eos-install.json) is never run: the verified active
+// engine runs, and `notice` reports a stale mirror. Anything invalid returns
+// `problem` and an empty engine. There is no fallback to another installed
+// version: running an engine nobody activated is worse than refusing to run.
 const VERSION_NAME = /^[0-9A-Za-z][0-9A-Za-z._+-]*$/
 const samePath = (a, b) => {
   const left = realpathSync.native(a)
@@ -81,7 +83,8 @@ function systemPython() {
   const candidates = configured ? [configured] : []
   if (process.platform === "win32") {
     try {
-      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8" })
+      const located = spawnSync("where.exe", ["python"], { windowsHide: true, encoding: "utf8",
+        cwd: process.env.SystemRoot || "C:\\Windows" })
       candidates.push(...String(located.stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean))
     } catch {}
   }
@@ -127,7 +130,7 @@ function activeEngine(home, verifyTools = true) {
   }
   if (!verifyTools) return { engine: join(dir, "engine"), entries }
   for (const item of entries) {
-    if (!/^engine\/tools\/[^/]+\.py$/.test(item.rel)) continue
+    if (!/^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel)) continue
     if (digest(readFileSync(join(dir, item.rel))) !== item.sha256) {
       throw new Error(`installed engine file was changed: ${item.rel}`)
     }
@@ -140,10 +143,45 @@ function activeEngine(home, verifyTools = true) {
   return { engine: join(dir, "engine"), python: python || systemPython(), source: "active_version", version: active, entries }
 }
 
+// A repository cannot approve itself: the record lives outside every workspace.
+function devEngineApproved(workspace, home) {
+  try {
+    const real = realpathSync.native(workspace).replace(/\\/g, "/").replace(/\/+$/, "")
+    const key = process.platform === "win32" ? real.toLowerCase() : real
+    const record = readJson(join(home, "state", "trust.json"))
+    return record.schema === 1 && record.workspaces?.[key]?.dev_engine === true
+  } catch { return false }
+}
+
+// A mirror is never executed: Python would import any file planted beside the
+// verified ones. Its engine files are only compared, to report staleness.
+function managedCopy(local, home) {
+  if (!existsSync(join(local, ".eos-install.json"))) return null
+  const active = activeEngine(home)
+  const differs = active.entries
+    .filter((item) => /^engine\/(tools|router)\/[^/]+\.py$/.test(item.rel))
+    .find((item) => {
+      try { return digest(readFileSync(join(local, item.rel.slice(7)))) !== item.sha256 } catch { return true }
+    })
+  if (!differs) return active
+  return { ...active, notice: `workspace engine copy is stale (${differs.rel.slice(7)} differs from ` +
+    `${active.version}); the active engine is used. Run: eos install --local "${local}" --force` }
+}
+
 function locateEngine(workspace) {
+  let notice = ""
   try {
     const local = workspace ? join(workspace, ".agents") : ""
+    const home = process.env.EOS_HOME || join(process.env.USERPROFILE || process.env.HOME || "", ".eos")
     if (local && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
+      const managed = managedCopy(local, home)
+      if (managed) return managed
+      if (!devEngineApproved(workspace, home)) {
+        notice = "this workspace's .agents code is not an approved development engine and was not " +
+          `run; a person approves it with: eos trust approve --dev-engine --workspace "${workspace}"`
+      }
+    }
+    if (local && !notice && ["decision.py", "eos_activate.py"].some((name) => existsSync(join(local, "tools", name)))) {
       const bundled = [
         join(workspace, "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
         join(workspace, "engineering-os", "runtime", "python", process.platform === "win32" ? "python.exe" : "bin/python3"),
@@ -157,12 +195,11 @@ function locateEngine(workspace) {
       }
       const bundled = runtimePython(dirname(resolve(override)))
       const python = process.env.EOS_PYTHON || (existsSync(bundled) ? bundled : systemPython())
-      return { engine: override, python, source: "EOS_ENGINE", version: "" }
+      return { engine: override, python, source: "EOS_ENGINE", version: "", ...(notice && { notice }) }
     }
-    return activeEngine(process.env.EOS_HOME ||
-      join(process.env.USERPROFILE || process.env.HOME || "", ".eos"))
+    return { ...activeEngine(home), ...(notice && { notice }) }
   } catch (error) {
-    return { engine: "", python: "", source: "", version: "", problem: error.message }
+    return { engine: "", python: "", source: "", version: "", problem: [notice, error.message].filter(Boolean).join("; ") }
   }
 }
 // ENGINE-RESOLVER END
@@ -278,6 +315,11 @@ async function activateBlock(task, cwd, session) {
       nexusActivated(cwd, session, { resolved, routed: resolved })
     }
     debugStatus("context rendered")
+    const live = locateEngine(cwd)
+    if (live.version) {
+      nexusEvent(cwd, session, "engine.reported", { version: live.version, mechanism: live.source })
+    }
+    if (live.notice) block += `\n<eos-engine>${live.notice}</eos-engine>`
     return withDiscipline(block)
   } catch (error) {
     debug(error)
@@ -523,6 +565,10 @@ function nexusActivated(cwd, session, metadata) {
   for (const entry of (Array.isArray(metadata.skills) ? metadata.skills : []).slice(0, 8)) {
     const skill = safeIdentifier(typeof entry === "string" ? entry : entry?.name)
     if (skill) nexusEvent(cwd, session, "skill.selected", { skill, reason: entry?.reason })
+  }
+  for (const entry of (Array.isArray(metadata.agents) ? metadata.agents : []).slice(0, 6)) {
+    const agent = safeIdentifier(entry)
+    if (agent) nexusEvent(cwd, session, "agent.selected", { agent })
   }
 }
 

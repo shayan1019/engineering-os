@@ -275,7 +275,7 @@ def discover_sources(root):
 
     A source that resolves to the same physical directory as an earlier source
     is an adapter, not an independent copy -- `.claude/skills` is a junction
-    onto `.agents/skills`. Scanning it again reported the whole library as
+    onto `.agents/skills`. Scanning it again reported all skills as
     duplicates and buried the findings that mattered.
     """
     declared = [

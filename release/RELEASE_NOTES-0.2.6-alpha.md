@@ -1,5 +1,8 @@
 # Engineering OS 0.2.6-alpha
 
+> **Historical record for 0.2.6-alpha.** It is not evidence for any later version, and statements about
+> scope (for example the absence of a desktop UI) describe that release only.
+
 First public release. Apache-2.0.
 
 ## What it is

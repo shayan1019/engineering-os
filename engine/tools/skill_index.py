@@ -29,7 +29,22 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep  # noqa: E402
 
 ROOT = ep.ENGINE_ROOT
-INDEX_PATH = os.path.join(ep.REGISTRY, "SKILL_INDEX.json")
+
+
+def _index_path():
+    """An installed engine is immutable and serves many workspaces: its index is
+    generated user state, one per version and workspace. A source or workspace
+    engine keeps the index beside its registry."""
+    manifest = os.path.join(os.path.dirname(ep.ENGINE_ROOT), "install-manifest.json")
+    if not os.path.isfile(manifest):
+        return os.path.join(ep.REGISTRY, "SKILL_INDEX.json")
+    version = os.path.basename(os.path.dirname(ep.ENGINE_ROOT))
+    workspace = os.path.normcase(os.path.abspath(ep.resolve_workspace()))
+    key = hashlib.sha256(workspace.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(ep.STATE_DIR, "skill-index", f"{version}-{key}.json")
+
+
+INDEX_PATH = _index_path()
 CATALOG_PATH = os.path.join(ep.REGISTRY, "SKILL_CATALOG.json")
 PROFILES_PATH = os.path.join(ep.REGISTRY, "PROJECT_PROFILES.json")
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -100,10 +115,10 @@ def _dedupe_sources(candidates):
 
     `.claude/skills` is a junction onto `.agents/skills`, and in the workspace
     layout ENGINE_ROOT *is* `.agents`, so the same library was indexed
-    three times (633 entries). Every skill then collided with itself, which
+    three times. Every skill then collided with itself, which
     applied the name-collision penalty to the whole library and made the trust
     label meaningless. `project-agents` is listed first because it is the
-    canonical source (AGENTS.md section 2); an adapter mirror must not win a
+    canonical source (workspace instructions); an adapter mirror must not win a
     tie by discovery order.
     """
     out, seen = [], set()
@@ -129,7 +144,7 @@ SOURCES = _dedupe_sources([
 if os.path.isdir(os.path.join(ep.ENGINE_ROOT, "skills")):
     SOURCES = _dedupe_sources(SOURCES + [("engine", os.path.join(ep.ENGINE_ROOT, "skills"), "engine")])
 
-# Canonical source is .agents/skills (single authority per AGENTS.md section 2).
+# Canonical source is .agents/skills (single authority per the workspace instructions).
 # .claude/skills is a generated mirror; .opencode/skills is a project-local override.
 # Runtime load order is verified separately; this ordering is for EOS reporting.
 PRECEDENCE = {"project-agents": 0, "project-opencode": 1, "project-claude": 2,
@@ -314,7 +329,7 @@ def classify_collisions(entries):
         for loser in group[1:]:
             if same_bytes and mirrors:
                 kind = "INTENTIONAL_OVERRIDE"
-                reason = "identical bytes across adapter mirror roots (documented in AGENTS.md section 2)"
+                reason = "identical bytes across adapter mirror roots (documented in the workspace instructions)"
             elif same_bytes:
                 kind = "ACCIDENTAL_COLLISION"
                 reason = "identical bytes in unrelated sources; one copy is redundant"
@@ -353,18 +368,53 @@ def build_index():
         "collision_kinds": kinds,
         "entries": entries,
         "collisions": collisions,
+        "stamp": source_stamp(),
     }
     os.makedirs(os.path.dirname(INDEX_PATH), exist_ok=True)
-    with open(INDEX_PATH, "w", encoding="utf-8", newline="\n") as fh:
+    tmp = ep.temp_name(INDEX_PATH)
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
         json.dump(index, fh, indent=1)
+    ep.replace(tmp, INDEX_PATH)
     return index
+
+
+def source_stamp():
+    """Changes whenever a skill file, its trust badge or the curated catalog
+    is added, removed or edited."""
+    digest = hashlib.sha256()
+    try:
+        info = os.stat(CATALOG_PATH)
+        digest.update(f"catalog:{info.st_mtime_ns}:{info.st_size}\n".encode("utf-8"))
+    except OSError:
+        pass
+    for source_id, base, _scope in SOURCES:
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for name in names:
+            try:
+                info = os.stat(os.path.join(base, name, "SKILL.md"))
+            except OSError:
+                continue
+            digest.update(f"{source_id}/{name}:{info.st_mtime_ns}:{info.st_size}\n".encode("utf-8"))
+            try:
+                badge = os.stat(os.path.join(base, name, ".eos-verified"))
+                digest.update(f"badge:{badge.st_mtime_ns}:{badge.st_size}\n".encode("utf-8"))
+            except OSError:
+                pass
+    return digest.hexdigest()
 
 
 def load_index(rebuild=False):
     if rebuild or not os.path.isfile(INDEX_PATH):
         return build_index()
-    with open(INDEX_PATH, encoding="utf-8") as fh:
-        return json.load(fh)
+    try:
+        with open(INDEX_PATH, encoding="utf-8") as fh:
+            index = json.load(fh)
+    except (OSError, ValueError):
+        return build_index()
+    return index if index.get("stamp") == source_stamp() else build_index()
 
 
 def tokens(text: str):
@@ -651,7 +701,7 @@ def provenance_skill(name: str, as_json: bool = False) -> int:
     skill_hash = sha256_file(skill_md) if skill_md else None
 
     # Determine license
-    shipped_skills = {"fable-5-1", "fable5-thinking", "graph-engineering", "ai-inventor"}
+    shipped_skills = set()
     license_info = "UNKNOWN"
     if name in shipped_skills:
         license_info = "Apache-2.0 (EOS shipped)"
