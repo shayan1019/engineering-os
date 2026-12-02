@@ -138,7 +138,7 @@ namespace Eos.Nexus
 
         private void Build()
         {
-            int cardHeight = InventoryCard.RequiredHeight() + UiScale.Px(8);
+            int cardHeight = (InventoryCard.RequiredHeight() + UiScale.Px(8)) * 2;
             int headerHeight = UiScale.Px(132), lowerRow = UiScale.Px(174), footerHeight = UiScale.Px(64);
             int lowerHeight = lowerRow * 2;
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 5, ColumnCount = 1,
@@ -157,14 +157,15 @@ namespace Eos.Nexus
             Controls.Add(scroller);
             root.Controls.Add(BuildHeader(), 0, 0);
 
-            var strip = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 8, RowCount = 1, Margin = new Padding(0) };
+            var strip = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2, Margin = new Padding(0) };
+            for (int column = 0; column < 4; column++) strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            for (int row = 0; row < 2; row++) strip.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
             for (int index = 0; index < 8; index++)
             {
-                strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 12.5f));
-                var card = new InventoryCard { Dock = DockStyle.Fill };
+                var card = new InventoryCard { Dock = DockStyle.Fill, Margin = new Padding(UiScale.Px(3), UiScale.Px(3), UiScale.Px(3), UiScale.Px(3)) };
                 card.Activated += OpenCard;
                 cardControls.Add(card);
-                strip.Controls.Add(card, index, 0);
+                strip.Controls.Add(card, index % 4, index / 4);
             }
             root.Controls.Add(strip, 0, 1);
 

@@ -33,6 +33,7 @@ namespace Eos.Nexus
             Palette.Mono = new Font("Consolas", 9.0f * FontRatio);
             Palette.Title = new Font("Segoe UI Semibold", 13.0f * FontRatio);
             Palette.Core = new Font("Segoe UI Semibold", 36.0f * FontRatio);
+            Palette.Big = new Font("Segoe UI Semibold", 24.0f * FontRatio);
         }
 
         internal static int Px(int value) { return (int)Math.Round(value * Factor); }
@@ -524,8 +525,7 @@ namespace Eos.Nexus
 
         internal static int RequiredHeight()
         {
-            int line = Palette.Small.Height + UiScale.Px(2);
-            return UiScale.Px(14) + Palette.Label.Height + Palette.Small.Height + line * 5;
+            return UiScale.Px(18) + Palette.Small.Height + Palette.Big.Height + UiScale.Px(4) + Palette.Small.Height * 2;
         }
 
         internal void Show(CardData next)
@@ -577,33 +577,40 @@ namespace Eos.Nexus
             var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
             int clipped = 0;
             var names = new StringBuilder();
-            int pad = UiScale.Px(7);
-            int y = UiScale.Px(5);
-            var titleBox = new Rectangle(pad, y, Width - pad * 2, Palette.Label.Height);
-            TextRenderer.DrawText(g, data.Title, Palette.Label, titleBox, data.Accent, flags);
-            y += Palette.Label.Height;
-            var scopeBox = new Rectangle(pad, y, Width - pad * 2, Palette.Small.Height);
-            TextRenderer.DrawText(g, data.Scope ?? "", Palette.Small, scopeBox, Palette.Muted, flags);
-            y += Palette.Small.Height + UiScale.Px(2);
-            int line = Palette.Small.Height + UiScale.Px(2);
-            int tag = TextRenderer.MeasureText(g, "CAT", Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width + UiScale.Px(4);
-            int room = Math.Max(0, Width - pad * 2 - tag);
-            if (TextRenderer.MeasureText(g, data.Title, Palette.Label, Size.Empty, TextFormatFlags.NoPadding).Width > Width - pad * 2) clipped++;
-            foreach (var row in data.Lines)
+            int pad = UiScale.Px(12);
+            int y = UiScale.Px(9);
+            // Reference design: small caption, one large coloured number, a short summary. The full
+            // evidence rows stay in Data.Lines (inspector, accessible name, measurements).
+            var caption = ((data.Title ?? "") + (string.IsNullOrEmpty(data.Scope) ? "" : "  ·  " + data.Scope)).ToUpperInvariant();
+            int captionWidth = Width - pad * 2;
+            if (TextRenderer.MeasureText(g, data.Title ?? "", Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width > captionWidth) clipped++;
+            TextRenderer.DrawText(g, caption, Palette.Small, new Rectangle(pad, y, captionWidth, Palette.Small.Height), Palette.Muted, flags);
+            y += Palette.Small.Height;
+            string headline = data.Lines.Count > 0 ? data.Lines[0].Value : "";
+            bool headlineUnknown = headline == Inventory.Unknown;
+            if (headlineUnknown) headline = "—";   // honest "no evidence", not a number-sized word
+            var headlineTone = headlineUnknown ? Palette.Muted : data.Accent;
+            var bigFlags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.Left;
+            var bigFont = TextRenderer.MeasureText(g, headline, Palette.Big, Size.Empty, TextFormatFlags.NoPadding).Width > captionWidth
+                ? Palette.Label : Palette.Big;
+            TextRenderer.DrawText(g, headline, bigFont, new Rectangle(pad, y, captionWidth, Palette.Big.Height), headlineTone, bigFlags | TextFormatFlags.VerticalCenter);
+            y += Palette.Big.Height + UiScale.Px(4);
+            var parts = new List<string>();
+            int unknown = headlineUnknown ? 1 : 0;
+            for (int i = 1; i < data.Lines.Count; i++)
             {
-                if (y + line > Height) { clipped++; continue; }
-                TextRenderer.DrawText(g, row.Tag, Palette.Small, new Rectangle(pad, y, tag, line), Palette.Muted, flags);
-                int labelNeed = TextRenderer.MeasureText(g, row.Label, Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
-                int valueNeed = TextRenderer.MeasureText(g, row.Value, Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
-                int gap = UiScale.Px(6);
-                int valueWidth = Math.Min(valueNeed, Math.Max(0, room - gap - Math.Min(labelNeed, room * 9 / 20)));
-                int labelWidth = Math.Min(labelNeed, Math.Max(0, room - valueWidth - gap));
-                if (labelNeed > labelWidth || valueNeed > valueWidth) { clipped++; names.Append(row.Label).Append(';'); }
-                TextRenderer.DrawText(g, row.Label, Palette.Small, new Rectangle(pad + tag, y, labelWidth, line), Palette.Muted, flags);
-                TextRenderer.DrawText(g, row.Value, Palette.Small, new Rectangle(Width - pad - valueWidth, y, valueWidth, line),
-                    row.Tone, flags | TextFormatFlags.Right);
-                y += line;
+                var row = data.Lines[i];
+                if (row.Value == Inventory.Unknown) { unknown++; continue; }
+                bool numeric = row.Value.Length > 0 && (char.IsDigit(row.Value[0]) || row.Value[0] == '≥');
+                parts.Add(numeric ? row.Value + " " + row.Label : row.Label + " " + row.Value);
             }
+            if (unknown > 0) parts.Add(unknown + " " + (unknown == 1 ? "value" : "values") + " unknown (no session evidence)");
+            string summary = string.Join("  ·  ", parts);
+            var summaryBox = new Rectangle(pad, y, captionWidth, Palette.Small.Height * 2);
+            var wrap = TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
+            var need = TextRenderer.MeasureText(g, summary, Palette.Small, new Size(captionWidth, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+            if (need.Height > summaryBox.Height) { clipped++; names.Append(data.Title).Append(';'); }
+            TextRenderer.DrawText(g, summary, Palette.Small, summaryBox, Palette.Muted, wrap);
             ClippedLines = clipped;
             ClippedText = names.ToString();
         }

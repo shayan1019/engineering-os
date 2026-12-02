@@ -26,6 +26,7 @@ namespace Eos.Nexus
         internal static Font Mono = new Font("Consolas", 9.0f);
         internal static Font Title = new Font("Segoe UI Semibold", 13.0f);
         internal static Font Core = new Font("Segoe UI Semibold", 36.0f);
+        internal static Font Big = new Font("Segoe UI Semibold", 24.0f);
 
         internal static Color With(Color color, int alpha) { return Color.FromArgb(alpha, color); }
         internal static Color Status(string status)
