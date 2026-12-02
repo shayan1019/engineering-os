@@ -2,7 +2,7 @@
   "version": 1,
   "generated_at": "2026-12-02T19:38:37+00:00",
   "file_count": 47,
-  "total_bytes": 504462,
+  "total_bytes": 505579,
   "policy": {
     "published": [
       "engine source",
@@ -145,8 +145,8 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "3676649E1995B929F76CD2236B12569F9E227D55FDE398B27B7BFB4ABC6D5646",
-      "bytes": 35791
+      "sha256": "CBC00A5B762073CEE5B6F990C4297E2E11873030B7D6058B0FEF87A356CE2ED4",
+      "bytes": 36708
     },
     {
       "source": ".agents/router/route_tests.py",
@@ -217,8 +217,8 @@
     {
       "source": ".agents/tools/eos_activate.py",
       "path": "engine/tools/eos_activate.py",
-      "sha256": "7AADFC94B0A4C839349192510E267B4DCE097F26609D1B71544B3AC137FE1AFA",
-      "bytes": 18795
+      "sha256": "07FD751057823A0FB1012BFEB9039805002163EF26827215CE3D0D2310D94548",
+      "bytes": 18995
     },
     {
       "source": ".agents/tools/graph_freshness.py",
