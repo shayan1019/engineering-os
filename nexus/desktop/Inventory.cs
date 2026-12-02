@@ -783,8 +783,8 @@ namespace Eos.Nexus
 
         private readonly bool compact;
         private readonly Func<string, string, string> t;
-        private readonly ComboBox scope = new ComboBox();
-        private readonly ComboBox filter = new ComboBox();
+        private readonly ComboBox scope = new NexusCombo();
+        private readonly ComboBox filter = new NexusCombo();
         private readonly TextBox search = new TextBox();
         private readonly Label header = new Label();
         private readonly Label empty = new Label();
