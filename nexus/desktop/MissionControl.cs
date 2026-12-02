@@ -1026,10 +1026,16 @@ namespace Eos.Nexus
             }
             else sb.AppendLine().AppendLine(L("No host receipt in this scope. A selection or install alone is not injection.",
                 "Bu kapsamda host makbuzu yok. Seçim veya kurulum tek başına enjeksiyon değildir."));
-            sb.AppendLine().AppendLine(L("Methodology inspirations (labels only)", "Metodoloji ilhamları (yalnızca etiket)"))
-                .AppendLine("Claude Fable 5.2").AppendLine("GPT-6.2 Astra")
-                .AppendLine(L("These are not providers and no vendor instructions are present or running.",
-                    "Bunlar sağlayıcı değildir; üretici talimatları bulunmaz ve çalışmaz."));
+            foreach (var entry in Wire.Array(installed, "components"))
+            {
+                var component = Wire.Map(entry);
+                sb.AppendLine().AppendLine(Wire.String(component, "name"))
+                    .AppendLine(Wire.String(component, "source"))
+                    .AppendLine(Wire.String(component, "version"))
+                    .AppendLine(Wire.String(component, "content_sha256"));
+                if (hostHash.Length > 0 && hostHash == installedHash)
+                    sb.AppendLine(L("Host receipt", "Host makbuzu") + "  " + hostState);
+            }
             SetText(discipline, sb.ToString());
             SetText(disciplineLower, sb.ToString());
         }
@@ -1616,7 +1622,7 @@ namespace Eos.Nexus
                     double observerCpu = Math.Max(0, observer.Key - firstObserverCpu);
                     var probe = new Dictionary<string, object>();
                     string typed = skillsFull.Search.Text;
-                    skillsFull.Search.Text = "code";
+                    skillsFull.Search.Text = "code-quality";
                     probe["searchRows"] = skillsFull.VisibleCount;
                     skillsFull.Search.Text = typed;
                     var data = new Dictionary<string, object> { { "elapsedSeconds", elapsed },

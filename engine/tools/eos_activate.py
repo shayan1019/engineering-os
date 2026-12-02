@@ -173,6 +173,7 @@ def nexus_metadata(ctx):
 
 def build(task: str, project: str, host: str, max_skills: int, session: str = "") -> dict:
     workspace = ep.resolve_workspace()
+    discipline = eos_discipline.describe(ep.ENGINE_ROOT)
     routed = route(task)
     resolved = routed.get("resolved") or {}
     resolved_project = project or resolved.get("project_id") or ""
@@ -242,7 +243,7 @@ def build(task: str, project: str, host: str, max_skills: int, session: str = ""
         "preflight": preflight_ctx,
         "session": session,
         "route_available": bool(routed),
-        "discipline": eos_discipline.describe(ep.ENGINE_ROOT),
+        "discipline": discipline,
         "host": host,
         "engine": ep.ENGINE_ROOT,
     }

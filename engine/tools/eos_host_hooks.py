@@ -78,17 +78,22 @@ def context(host):
     routes = "Use `eos route` for task-level project, skill and specialist selection when needed."
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                             "additionalContext": policy + "\n" + routes}}), flush=True)
+    record_context(host, root, event, discipline, "native-session-context")
+
+
+def record_context(host, root, event, discipline, mechanism):
     session = nexus_event.opaque(event.get("session_id"))
     if session and discipline["status"] == "AVAILABLE":
-        nexus_event.emit(root, f"{host}-{session}", host, "context.resolved",
-                         mechanism="activation-discipline", version=f"revision-{discipline['revision']}")
+        if mechanism == "native-session-context":
+            nexus_event.emit(root, f"{host}-{session}", host, "context.resolved",
+                             mechanism="activation-discipline", version=f"revision-{discipline['revision']}")
         # Writing to stdout proves the context was offered to the host, not that it was accepted.
         nexus_event.emit(root, f"{host}-{session}", host, "discipline.context_emitted",
-                         mechanism="native-session-context", version=f"revision-{discipline['revision']}",
+                         mechanism=mechanism, version=f"revision-{discipline['revision']}",
                          content_sha256=discipline["content_sha256"], model=nexus_event.identifier(event.get("model")))
     elif session:
         nexus_event.emit(root, f"{host}-{session}", host, "discipline.unavailable",
-                         mechanism="native-session-context")
+                         mechanism=mechanism)
 
 
 def route(task, root, cwd=None):
@@ -134,6 +139,8 @@ def prompt(host):
         task = task.encode("utf-8", "replace").decode("utf-8")
     except (AttributeError, OSError, ValueError, TypeError):
         return
+    discipline = eos_discipline.describe(ep.ENGINE_ROOT)
+    core_context = eos_discipline.render(discipline)
     try:
         import host_guard  # noqa: PLC0415
         host_guard.remember_task(str(event.get("session_id") or ""), task)
@@ -141,6 +148,9 @@ def prompt(host):
         pass  # without it the guard asks instead of opening a record itself
     routed = route(task.strip()[:8000], root, event.get("cwd"))
     if routed is None:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                "additionalContext": core_context}}), flush=True)
+        record_context(host, root, event, discipline, "native-prompt-context")
         return
     project = nexus_event.identifier((routed.get("resolved") or {}).get("project_id"))
     risk = nexus_event.identifier((routed.get("risk") or {}).get("level")) or "unknown"
@@ -179,7 +189,8 @@ def prompt(host):
             lines.append("next: " + _line(work_state.derived_next(objective), 240))
     lines.append("</eos-route>")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
-                                            "additionalContext": "\n".join(lines)}}), flush=True)
+                                            "additionalContext": core_context + "\n" + "\n".join(lines)}}), flush=True)
+    record_context(host, root, event, discipline, "native-prompt-context")
     session = nexus_event.opaque(event.get("session_id"))
     if not session:
         return

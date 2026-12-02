@@ -315,8 +315,19 @@ def read_registry(engine: Path) -> dict:
             if matching != [hashlib.sha256(raw).hexdigest().upper()]:
                 revision = None
         if revision and 0 < len(body.strip()) <= 1500:
-            result["DISCIPLINE"] = {"state": "available", "version": f"revision-{revision[1]}",
-                                    "content_sha256": hashlib.sha256(body.strip().encode("utf-8")).hexdigest()}
+            version = f"revision-{revision[1]}"
+            sections = re.fullmatch(r"EOS Unified Engineering Discipline\n\n## Fable 5\.2\n\n(.+?)\n\n## GPT-6\.2 Astra\n\n(.+)", body.strip(), re.S)
+            if int(revision[1]) < 3 or (sections and all(section.strip() for section in sections.groups())):
+                result["DISCIPLINE"] = {"state": "available", "version": version,
+                                        "content_sha256": hashlib.sha256(body.strip().encode("utf-8")).hexdigest()}
+                if sections:
+                    rel = policy_path.relative_to(engine).as_posix()
+                    result["DISCIPLINE"]["components"] = [
+                        {"name": name, "source": f"{rel}#{anchor}", "version": version,
+                         "content_sha256": hashlib.sha256(section.strip().encode("utf-8")).hexdigest()}
+                        for (name, anchor), section in zip(
+                            (("Fable 5.2", "fable-52"), ("GPT-6.2 Astra", "gpt-62-astra")), sections.groups())
+                    ]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         pass
     installed_skills = []
@@ -902,12 +913,13 @@ def typed_event(value: dict, issues: Counter) -> dict | None:
                 or not re.fullmatch(r"revision-[1-9][0-9]{0,3}", result.get("version", ""))
                 or (host, result.get("mechanism")) not in {
                     ("opencode", "opencode-system-context"), ("claude", "native-session-context"),
-                    ("codex", "native-session-context")}):
+                    ("codex", "native-session-context"), ("claude", "native-prompt-context"),
+                    ("codex", "native-prompt-context")}):
             issues["invalid_host_event"] += 1
             return None
         result["content_sha256"] = content
         # A stdout hook proves emission only, including journals written by older builds.
-        if result.get("mechanism") == "native-session-context":
+        if result.get("mechanism") in ("native-session-context", "native-prompt-context"):
             result["status"] = "CONTEXT_EMITTED"
     reason = value.get("reason")
     if kind == "skill.selected" and reason in ("routing-map", "explicit-request", "project-preference",

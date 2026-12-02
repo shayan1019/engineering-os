@@ -30,6 +30,10 @@ def describe(engine):
         text = text.strip()
         if not revision or not text or len(text) > 1500:
             raise ValueError("discipline length is outside the supported bound")
+        if int(revision[1]) >= 3:
+            sections = re.fullmatch(r"EOS Unified Engineering Discipline\n\n## Fable 5\.2\n\n(.+?)\n\n## GPT-6\.2 Astra\n\n(.+)", text, re.S)
+            if not sections or not all(section.strip() for section in sections.groups()):
+                raise ValueError("both core disciplines are required")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return {"status": "UNAVAILABLE", "source": SOURCE.as_posix()}
     return {"status": "AVAILABLE", "revision": int(revision[1]), "source": SOURCE.as_posix(),
