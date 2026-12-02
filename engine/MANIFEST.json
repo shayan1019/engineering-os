@@ -1,8 +1,8 @@
 {
   "version": 1,
-  "generated_at": "2026-12-02T19:31:37+00:00",
+  "generated_at": "2026-12-02T19:38:37+00:00",
   "file_count": 47,
-  "total_bytes": 503871,
+  "total_bytes": 504462,
   "policy": {
     "published": [
       "engine source",
@@ -145,14 +145,14 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "98F24E8DF4F82873EEC0F08D9CC1C4CA0F6B026CD196A186322ADEBE5506ACF4",
-      "bytes": 35783
+      "sha256": "3676649E1995B929F76CD2236B12569F9E227D55FDE398B27B7BFB4ABC6D5646",
+      "bytes": 35791
     },
     {
       "source": ".agents/router/route_tests.py",
       "path": "engine/router/route_tests.py",
-      "sha256": "137D1095D1A9783472AA6D7C30FFB7DEC9210C45C560C21AAA13BE1A274A75B8",
-      "bytes": 23439
+      "sha256": "92CB9B71A45622C1EB4FA9D831338EE6502461CA57243A2AF3BECF8C87C11AA5",
+      "bytes": 24022
     },
     {
       "source": ".agents/router/validate_skills.py",

@@ -401,6 +401,15 @@ def main():
             elif prof.get("id") != expected:
                 disc_ok = False
                 disc_detail.append(f"id={prof.get('id')} != {expected}")
+            result = subprocess.run(
+                [sys.executable, "-B", os.path.join(os.path.dirname(__file__), "route_task.py"),
+                 "--root", tmp_proj, "--task", "Review the project."],
+                cwd=tmp_proj, capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+            )
+            detected = json.loads(result.stdout)["resolved"]
+            if detected["source"] != "discovered" or detected["tech"] != ["javascript"]:
+                disc_ok = False
+                disc_detail.append(f"route without --cwd failed: {detected}")
         finally:
             shutil.rmtree(tmp_proj, ignore_errors=True)
     except Exception as exc:  # pragma: no cover - defensive
