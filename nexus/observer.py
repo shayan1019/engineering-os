@@ -29,6 +29,13 @@ MAX_PROJECTS = 16
 MAX_REGISTRY = 1_000_000
 MAX_REGISTRY_ITEMS = 96
 MAX_GRAPH_BUILD_STATE = 16384
+MAX_DETAIL_SESSIONS = 24
+MAX_SKILL_ITEMS = 1024
+MAX_SKILL_ROWS = 64
+MAX_AGENT_ROWS = 24
+MAX_NAMES = 128
+MAX_LEDGER_FILES = 32
+MAX_LEDGER_BYTES = 262144
 TAIL_BYTES = 65536
 POLL_BYTES = 262144
 LIVE_SECONDS = 60
@@ -43,7 +50,7 @@ EVENT_STATES = {
     "agent.failed": "FAILED", "agent.denied": "DENIED",
     "skill.discovered": "DISCOVERED", "skill.selected": "SELECTED",
     "skill.loaded": "LOADED", "skill.used": "IN_USE", "skill.completed": "COMPLETED",
-    "skill.rejected": "REJECTED", "skill.unavailable": "UNAVAILABLE",
+    "skill.rejected": "REJECTED", "skill.unavailable": "UNAVAILABLE", "skill.failed": "FAILED",
     "tool.started": "ACTIVE", "tool.completed": "COMPLETED", "tool.failed": "FAILED",
     "tool.denied": "DENIED",
     "model.reported": "OBSERVED", "mcp.reported": "OBSERVED",
@@ -51,11 +58,17 @@ EVENT_STATES = {
     "discipline.context_emitted": "CONTEXT_EMITTED",
     "discipline.injected": "INJECTED", "discipline.unavailable": "UNAVAILABLE",
     "engine.reported": "OBSERVED", "graph.reported": "OBSERVED", "orchestrator.reported": "OBSERVED",
-    "security.denied": "DENY", "security.allowed": "ALLOW",
-    "gate.verified": "OBSERVED", "evidence.recorded": "OBSERVED",
+    "security.denied": "DENY", "security.allowed": "ALLOW", "security.asked": "ASK",
+    "gate.verified": "OBSERVED", "gate.started": "RUNNING", "evidence.recorded": "OBSERVED",
     "promotion.recorded": "OBSERVED", "rollback.recorded": "OBSERVED",
     "telemetry.loss": "LOSS",
 }
+# A producer reason is a short token, never prose: words joined by - or _.
+REASON = re.compile(r"[a-z]{2,16}(?:[-_][a-z0-9]{1,16}){0,3}", re.ASCII)
+REASON_KINDS = {"skill.rejected", "skill.failed", "skill.unavailable", "agent.failed", "agent.denied",
+                "tool.failed", "tool.denied", "security.denied", "security.asked"}
+# Documented merge: the unified discipline replaced two earlier methodology skills.
+LEGACY_ALIASES = {"fable5-thinking": "fable-5-1", "graph-engineering": "fable-5-1"}
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,99}", re.ASCII)
 LOCAL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", re.ASCII)
 # Known credential forms are excluded even when a producer places them in an ID.
@@ -193,6 +206,7 @@ def list_candidates(directory: Path, suffix: str, issues: Counter, *, directorie
 
 
 def registry_items(name: str, document: dict) -> list[str]:
+    limit = MAX_SKILL_ITEMS if name == "SKILL_INDEX" else MAX_REGISTRY_ITEMS
     fields = {
         "AGENT_REGISTRY": ("roles",),
         "COMPATIBILITY": ("runtime_matrix",),
@@ -206,15 +220,32 @@ def registry_items(name: str, document: dict) -> list[str]:
     for key in fields.get(name, ()):
         entries = document.get(key)
         if isinstance(entries, dict):
-            entries = list(islice(entries.keys(), MAX_REGISTRY_ITEMS))
+            entries = list(islice(entries.keys(), limit))
         if isinstance(entries, list):
-            for entry in entries[:MAX_REGISTRY_ITEMS]:
+            for entry in entries[:limit]:
                 if isinstance(entry, dict):
                     entry = entry.get("id") or entry.get("name") or entry.get("runtime")
                 item = identifier(entry, LOCAL_NAME)
                 if item:
                     items.add(item)
     return sorted(items)
+
+
+def skill_catalog(document: dict) -> list[list[str]]:
+    """Compact provenance rows: name, source, scope, revision. Revision is a digest prefix."""
+    rows = []
+    entries = document.get("entries")
+    for entry in (entries if isinstance(entries, list) else [])[:MAX_SKILL_ITEMS]:
+        if not isinstance(entry, dict):
+            continue
+        name = identifier(entry.get("name"), LOCAL_NAME)
+        if not name:
+            continue
+        digest = entry.get("sha256")
+        rows.append([name, identifier(entry.get("source"), LOCAL_NAME) or "unknown",
+                     identifier(entry.get("scope"), LOCAL_NAME) or "unknown",
+                     digest[:12].lower() if isinstance(digest, str) and re.fullmatch(r"[0-9A-Fa-f]{64}", digest) else ""])
+    return rows
 
 
 def read_registry(engine: Path) -> dict:
@@ -238,6 +269,8 @@ def read_registry(engine: Path) -> dict:
             }
             result[name] = {"state": "discovered", "sha256": hashlib.sha256(raw).hexdigest(),
                             "counts": counts, "items": registry_items(name, value)}
+            if name == "SKILL_INDEX":
+                result[name]["catalog"] = skill_catalog(value)
             if name == "ORCHESTRATORS" and isinstance(value.get("providers"), list):
                 result[name]["adapterOnly"] = sorted({item for row in value["providers"][:MAX_REGISTRY_ITEMS]
                     if isinstance(row, dict) and (item := identifier(row.get("id"), LOCAL_NAME))
@@ -253,7 +286,8 @@ def read_registry(engine: Path) -> dict:
                 value = json.loads(raw.decode("utf-8-sig"))
                 result["SKILL_INDEX"] = {"state": "discovered", "sha256": hashlib.sha256(raw).hexdigest(),
                                          "counts": {"entries": len(value["entries"])},
-                                         "items": registry_items("SKILL_INDEX", value)}
+                                         "items": registry_items("SKILL_INDEX", value),
+                                         "catalog": skill_catalog(value)}
                 break
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 continue
@@ -289,8 +323,31 @@ def read_registry(engine: Path) -> dict:
     if installed_skills:
         index = result["SKILL_INDEX"]
         items = sorted(set(index.get("items", [])) | set(installed_skills))
-        result["SKILL_INDEX"] = {**index, "state": "discovered", "items": items[:MAX_REGISTRY_ITEMS],
+        result["SKILL_INDEX"] = {**index, "state": "discovered", "items": items[:MAX_SKILL_ITEMS],
                                  "counts": {**index.get("counts", {}), "packaged": len(installed_skills)}}
+    definitions = []
+    for _, agent, _ in list_candidates(engine / "agents", ".md", Counter()):
+        item = identifier(agent.stem, LOCAL_NAME)
+        if item:
+            definitions.append(item)
+    if definitions:
+        roster = result["AGENT_REGISTRY"]
+        merged = sorted(set(roster.get("items", [])) | set(definitions))
+        result["AGENT_REGISTRY"] = {**roster, "state": "discovered", "items": merged[:MAX_REGISTRY_ITEMS],
+                                    "counts": {**roster.get("counts", {}), "definitions": len(definitions)}}
+    return result
+
+
+def engine_identity(engine: Path) -> dict:
+    """Which engine build this observer serves, from its install layout only."""
+    installed = engine.parent.parent.name == "versions"
+    result = {"layout": "installed" if installed else "source",
+              "version": identifier(engine.parent.name, LOCAL_NAME) if installed else "source-checkout"}
+    try:
+        raw = bounded_bytes(engine.parent / "install-manifest.json", MAX_REGISTRY)
+        result["manifestSha256"] = hashlib.sha256(raw).hexdigest()[:16]
+    except (OSError, ValueError):
+        pass
     return result
 
 
@@ -302,6 +359,7 @@ class Cursor:
     discarding: bool = False
     boundary: bytes = b""
     mtime: int = -1
+    baseline: int = 0
 
     def restart(self, info: os.stat_result, issues: Counter) -> None:
         self.offset = max(0, info.st_size - TAIL_BYTES)
@@ -495,6 +553,269 @@ def graphify_observation(project: Project, now: datetime) -> dict | None:
             "mechanism": "graphify-build", "ts": timestamp(stamp.isoformat()), "evidence": f"project:{receipt}"}
 
 
+def read_small_json(path: Path) -> dict | None:
+    try:
+        value = json.loads(bounded_bytes(path, MAX_LEDGER_BYTES).decode("utf-8-sig"))
+    except (OSError, ValueError, RecursionError, UnicodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def word(value: object) -> str | None:
+    item = identifier(value, LOCAL_NAME)
+    return item.lower() if item else None
+
+
+def child_dirs(folder: Path, limit: int) -> list[Path]:
+    return [path for _, path, _ in list_candidates(folder, "", Counter(), directories=True)[:limit]]
+
+
+def child_files(folder: Path, prefix: str, limit: int) -> list[tuple[Path, os.stat_result]]:
+    found = [(path, info) for _, path, info in list_candidates(folder, ".json", Counter())
+             if path.name.startswith(prefix)]
+    return found[:limit]
+
+
+def summarize_records(folder: Path, kind: str, prefix: str, cache: dict) -> dict | None:
+    """Verdict counts of recorded gate or promotion artifacts. NEXUS does not re-verify them."""
+    projects = child_dirs(folder, 16)
+    if not projects:
+        return None
+    verdicts: Counter = Counter()
+    latest: dict | None = None
+    total = 0
+    for project in projects:
+        for path, info in child_files(project, prefix, MAX_LEDGER_FILES):
+            key = (info.st_mtime_ns, info.st_size)
+            summary = cache.get(path)
+            if not summary or summary[0] != key:
+                value = read_small_json(path)
+                row = None
+                if value and value.get("kind") == kind:
+                    row = {"verdict": word(value.get("verdict")) or ("recorded" if kind == "promotion" else "unknown"),
+                           "ts": timestamp(value.get("created_at")),
+                           "suite": word(value.get("suite")) or word(value.get("label"))}
+                summary = cache[path] = (key, row)
+            row = summary[1]
+            if row is None:
+                continue
+            total += 1
+            verdicts[row["verdict"].upper()] += 1
+            if latest is None or (row["ts"] or "") > (latest["ts"] or ""):
+                latest = row
+    if len(cache) > 512:
+        cache.clear()
+    return {"total": total, "verdicts": dict(verdicts), "latest": latest, "recordedOnly": True}
+
+
+def project_ledger(project: Project, cache: dict) -> dict:
+    """Bounded structural summary of a workspace's own records. No free text leaves this function."""
+    root = project.root
+    agents = root / ".agents"
+    ledger: dict = {"hub": "UNKNOWN", "strict": "UNREGISTERED", "objectives": None, "review": None,
+                    "gates": None, "promotions": None,
+                    "recovery": {"baselines": None, "latest": None, "attempts": None}}
+    profiles_path = agents / "registry" / "PROJECT_PROFILES.json"
+    try:
+        checked_stat(profiles_path, directory=False)
+        present = True
+    except OSError:
+        present = False
+    if present:
+        document = read_small_json(profiles_path)
+        profiles = document.get("profiles") if document else None
+        if not isinstance(profiles, list):
+            ledger["hub"] = ledger["strict"] = "UNKNOWN"
+        else:
+            ledger["hub"] = "YES"
+            for profile in profiles[:MAX_REGISTRY_ITEMS]:
+                if not isinstance(profile, dict) or not isinstance(profile.get("path"), str):
+                    continue
+                try:
+                    same = local_path(root / profile["path"]) == root
+                except (OSError, ValueError):
+                    continue
+                if same:
+                    risk = str(profile.get("risk") or "").lower()
+                    ledger["hub"] = "NO"
+                    ledger["strict"] = ("STRICT" if risk == "strict" or (risk != "normal" and profile.get("invariants"))
+                                        else "NORMAL")
+                    break
+    else:
+        ledger["hub"] = "NO"
+
+    work = child_dirs(agents / "evidence" / "work", 16)
+    if work:
+        counts: Counter = Counter()
+        current = None
+        for folder in work:
+            objective = read_small_json(folder / "objective.json")
+            if not objective or objective.get("kind") != "objective":
+                continue
+            state = read_small_json(folder / "state.json") or {}
+            status = word(objective.get("status")) or "unknown"
+            flow = word(state.get("status"))
+            items = objective.get("items") if isinstance(objective.get("items"), list) else []
+            done = sum(1 for item in items[:96] if isinstance(item, dict) and item.get("done") is True)
+            counts["total"] += 1
+            if status == "open":
+                counts["open"] += 1
+                if done > 0 or flow == "in_progress":
+                    counts["inProgress"] += 1
+                if current is None:
+                    current = {"items": min(len(items), 96), "done": done, "workState": flow or "unknown"}
+            elif status in ("done", "closed", "completed"):
+                counts["completed"] += 1
+            elif status == "abandoned":
+                counts["abandoned"] += 1
+            if flow == "blocked":
+                counts["blocked"] += 1
+        ledger["objectives"] = {key: counts.get(key, 0) for key in
+                                ("total", "open", "inProgress", "blocked", "completed", "abandoned")}
+        ledger["objectives"]["current"] = current
+        ledger["objectives"]["integrity"] = "UNVERIFIED"
+
+    decisions = child_dirs(agents / "evidence" / "decisions", 8)
+    if decisions:
+        states: Counter = Counter()
+        for folder in decisions:
+            for path, _ in child_files(folder, "edr-", MAX_LEDGER_FILES):
+                record = read_small_json(path)
+                state = word(record.get("state")) if record else None
+                if state:
+                    states[state] += 1
+        ledger["review"] = {"states": dict(states), "total": sum(states.values())}
+
+    ledger["gates"] = summarize_records(agents / "evidence" / "gates", "quality_gate", "gate-", cache)
+    ledger["promotions"] = summarize_records(agents / "evidence" / "promotions", "promotion", "promo-", cache)
+    backups = agents / "backups"
+    baselines = sorted(path.name for path in child_dirs(backups, 32)
+                       if path.name.startswith("baseline_") and word(path.name))
+    attempts = list_candidates(agents / "evidence" / "recovery", ".json", Counter())
+    ledger["recovery"] = {"baselines": len(baselines) if backups.is_dir() else None,
+                          "latest": baselines[-1] if baselines else None,
+                          "attempts": len(attempts) if (agents / "evidence" / "recovery").is_dir() else None}
+    return ledger
+
+
+def new_stats() -> dict:
+    return {"skills": {}, "agents": {}, "tools": {"completed": 0, "failed": 0, "denied": 0, "names": set()},
+            "servers": {}, "gates": {}, "security": Counter(), "model": None, "provider": None,
+            "events": 0, "discipline": None, "promotions": 0, "rollbacks": 0}
+
+
+def bounded_put(table: dict, key: str, value: dict, limit: int) -> None:
+    table[key] = value
+    while len(table) > limit:
+        oldest = min(table, key=lambda name: table[name].get("ts") or "")
+        del table[oldest]
+
+
+def update_stats(stats: dict, event: dict) -> None:
+    """Fold one authenticated host event into a session's bounded lifecycle accumulator."""
+    kind, family, status, stamp = event["kind"], event["family"], event["status"], event.get("ts") or ""
+    stats["events"] += 1
+    if family == "skill":
+        name = event["skill"]
+        previous = stats["skills"].get(name)
+        if previous is not None and stamp < (previous.get("ts") or ""):
+            return
+        row = {"id": name, "state": status, "ts": stamp, "host": event["host"], "evidence": event["evidence"]}
+        for key in ("task", "mechanism", "version"):
+            if key in event:
+                row[key] = event[key]
+        carried = previous or {}
+        if kind == "skill.selected":
+            row["selected"] = {"ts": stamp, "reason": event.get("reason"), "task": event.get("task"),
+                               "evidence": event["evidence"]}
+        elif "selected" in carried:
+            row["selected"] = carried["selected"]
+        if kind in ("skill.loaded", "skill.used", "skill.completed"):
+            row["loaded"] = {"ts": stamp, "mechanism": event.get("mechanism"), "evidence": event["evidence"]}
+        elif "loaded" in carried:
+            row["loaded"] = carried["loaded"]
+        if status in ("REJECTED", "FAILED", "UNAVAILABLE"):
+            row["failure"] = event.get("reason") or "not-reported"
+        bounded_put(stats["skills"], name, row, MAX_NAMES)
+    elif family == "agent":
+        name = event["agent"]
+        previous = stats["agents"].get(name)
+        if previous is not None and stamp < (previous.get("ts") or ""):
+            return
+        state = {"agent.selected": "SELECTED", "agent.started": "STARTED", "agent.completed": "COMPLETED",
+                 "agent.failed": "FAILED", "agent.denied": "DENIED"}.get(kind, status)
+        row = {"id": name, "state": state, "ts": stamp, "evidence": event["evidence"]}
+        if event.get("parent"):
+            row["parent"] = event["parent"]
+        if state in ("FAILED", "DENIED"):
+            row["failure"] = event.get("reason") or "not-reported"
+        bounded_put(stats["agents"], name, row, MAX_NAMES)
+    elif family == "tool":
+        tools = stats["tools"]
+        if kind == "tool.completed":
+            tools["completed"] += 1
+        elif kind == "tool.failed":
+            tools["failed"] += 1
+        elif kind == "tool.denied":
+            tools["denied"] += 1
+        if event.get("tool") and len(tools["names"]) < MAX_NAMES:
+            tools["names"].add(event["tool"])
+    elif family == "mcp":
+        server = event.get("server")
+        if server and (server in stats["servers"] or len(stats["servers"]) < MAX_NAMES):
+            stats["servers"][server] = event.get("connection_status", "reported")
+        if event.get("tool") and len(stats["tools"]["names"]) < MAX_NAMES:
+            stats["tools"]["names"].add(event["tool"])
+    elif family == "gate":
+        key = event.get("correlation") or event.get("artifact_sha256") or event["id"]
+        if len(stats["gates"]) >= MAX_NAMES and key not in stats["gates"]:
+            stats["gates"].pop(next(iter(stats["gates"])))
+        stats["gates"][key] = status if status in ("PASS", "FAIL", "BLOCKED", "RUNNING") else "UNVERIFIED"
+    elif family == "security":
+        stats["security"][status] += 1
+    elif family == "model":
+        stats["model"] = event.get("model") or stats["model"]
+        stats["provider"] = event.get("provider") or stats["provider"]
+    elif family == "discipline":
+        stats["discipline"] = {"state": status, "version": event.get("version"),
+                               "content_sha256": event.get("content_sha256"), "ts": stamp,
+                               "mechanism": event.get("mechanism"), "evidence": event["evidence"]}
+    elif kind == "promotion.recorded":
+        stats["promotions"] += 1
+    elif kind == "rollback.recorded":
+        stats["rollbacks"] += 1
+    owner = event.get("agent")
+    if owner and family not in ("agent", "session"):
+        row = stats["agents"].get(owner)
+        if row and row["state"] == "STARTED":
+            row["state"] = "RUNNING"
+
+
+PINNED = {"SELECTED": 0, "IN_USE": 1, "LOADED": 2}
+
+
+def export_stats(stats: dict) -> dict:
+    skills = sorted(stats["skills"].values(), key=lambda row: (PINNED.get(row["state"], 9), row["id"]))
+    agents = sorted(stats["agents"].values(), key=lambda row: row["id"])
+    tools = stats["tools"]
+    return {
+        "events": stats["events"],
+        "skills": skills[:MAX_SKILL_ROWS], "skillCounts": dict(Counter(row["state"] for row in skills)),
+        "skillTotal": len(skills),
+        "skillTally": {"selected": sum(1 for row in skills if "selected" in row),
+                       "loaded": sum(1 for row in skills if "loaded" in row),
+                       "used": sum(1 for row in skills if row["state"] in ("IN_USE", "COMPLETED")),
+                       "completed": sum(1 for row in skills if row["state"] == "COMPLETED")},
+        "agents": agents[:MAX_AGENT_ROWS], "agentCounts": dict(Counter(row["state"] for row in agents)),
+        "tools": {"completed": tools["completed"], "failed": tools["failed"], "denied": tools["denied"],
+                  "names": len(tools["names"])},
+        "servers": dict(Counter(stats["servers"].values())), "serverCount": len(stats["servers"]),
+        "gates": dict(Counter(stats["gates"].values())), "security": dict(stats["security"]),
+        "model": stats["model"], "provider": stats["provider"], "discipline": stats["discipline"],
+        "promotions": stats["promotions"], "rollbacks": stats["rollbacks"],
+    }
+
+
 def typed_event(value: dict, issues: Counter) -> dict | None:
     kind = value.get("kind")
     stamp = timestamp(value.get("ts"))
@@ -537,6 +858,10 @@ def typed_event(value: dict, issues: Counter) -> dict | None:
     if kind == "skill.selected" and reason in ("routing-map", "explicit-request", "project-preference",
                                                "shared-methodology", "skill-index-ranking"):
         result["reason"] = reason
+    elif kind in REASON_KINDS:
+        token = value.get("reason")
+        if isinstance(token, str) and REASON.fullmatch(token) and not CREDENTIAL.search(token):
+            result["reason"] = token
     severity = value.get("severity")
     if isinstance(severity, str) and severity.upper() in {"INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"}:
         result["severity"] = severity.upper()
@@ -599,6 +924,12 @@ class Observer:
     live_receipts: dict = field(default_factory=dict)
     refreshed: float = -math.inf
     sequence: int = 0
+    stats: dict = field(default_factory=dict)
+    ledgers: dict = field(default_factory=dict)
+    ledger_cache: dict = field(default_factory=dict)
+    home_gates: dict | None = None
+    identity: dict = field(default_factory=dict)
+    totals: Counter = field(default_factory=Counter)
 
     def scan(self, now: datetime | None = None) -> dict:
         now = now or utc_now()
@@ -611,10 +942,15 @@ class Observer:
             self.registry = read_registry(self.engine)
             self.graphify = {project.id: observation for project in self.projects
                              if (observation := graphify_observation(project, now)) is not None}
+            self.ledgers = {project.id: project_ledger(project, self.ledger_cache) for project in self.projects}
+            self.home_gates = summarize_records(self.eos_home / "evidence" / "gates", "quality_gate", "gate-",
+                                                self.ledger_cache)
+            self.identity = engine_identity(self.engine)
             self.refreshed = monotonic_now
         if not self.projects:
             transient["no_projects"] += 1
         paths = set()
+        pending_files = 0
         for project in self.projects:
             dirs = [("host", self.eos_home / "evidence" / "nexus" / project.id)]
             dirs.extend((family, project.root / ".agents" / "evidence" / family) for family in FAMILIES)
@@ -626,6 +962,7 @@ class Observer:
                     if not allowance:
                         if path not in self.files or info.st_size != self.files[path].offset:
                             transient["poll_budget"] += 1
+                            pending_files += 1
                         continue
                     cursor = self.files.get(path)
                     inode = (info.st_dev, info.st_ino)
@@ -634,12 +971,15 @@ class Observer:
                             self.issues["log_reset"] += 1
                         cursor = self.files[path] = Cursor(inode)
                         cursor.restart(info, self.issues)
+                        cursor.baseline = info.st_size
                     try:
                         lines, read = cursor.lines(path, info, min(TAIL_BYTES, allowance), self.issues)
                     except OSError:
                         transient["read_error"] += 1
                         continue
                     allowance -= read
+                    if cursor.offset < info.st_size or cursor.pending:
+                        pending_files += 1
                     for offset, raw in lines:
                         self.ingest(project.id, path, source, cursor, offset, raw, future_limit)
         self.files = {path: self.files[path] for path in paths if path in self.files}
@@ -653,14 +993,24 @@ class Observer:
         remaining = [row for key, row in history.items() if key not in pinned]
         displayed = sorted(list(pinned.values()) + remaining[-(MAX_EVENTS - len(pinned)):])
         historical = {row["project"] for row in sessions}
+        for row in sorted(sessions, key=lambda item: item["lastSeen"] or "", reverse=True)[:MAX_DETAIL_SESSIONS]:
+            if row["id"] in self.stats:
+                row["stats"] = export_stats(self.stats[row["id"]])
         projects = [{"id": project.id, "label": project.label,
                      "mode": "live" if project.id in modes else ("stale" if project.id in historical else "disconnected"),
-                     "graphify": self.graphify.get(project.id)}
+                     "graphify": self.graphify.get(project.id), "ledger": self.ledgers.get(project.id)}
                     for project in self.projects]
         combined = self.issues + self.metadata_issues + transient
+        rejected = {key: combined[key] for key in ("malformed_event", "oversized_event", "invalid_host_event",
+                                                   "unsupported_host_event", "future_event") if combined[key]}
+        dropped = {key: combined[key] for key in ("producer_loss", "history_window_full", "older_history_truncated",
+                                                  "poll_budget", "session_limit") if combined[key]}
+        stream = {"processed": self.totals["processed"], "live": self.totals["live"],
+                  "historical": self.totals["historical"], "pendingFiles": pending_files,
+                  "rejected": rejected, "dropped": dropped}
         return {"schema": 1, "type": "snapshot", "mode": ("live" if modes else ("stale" if historical else "disconnected")),
                 "timestamp": timestamp(now.isoformat()), "registries": self.registry, "projects": projects,
-                "sessions": sessions,
+                "sessions": sessions, "engine": self.identity, "stream": stream, "homeGates": self.home_gates,
                 "events": [event for _, _, event in displayed],
                 "issues": sorted(combined), "issueCounts": dict(combined), "limit": MAX_EVENTS}
 
@@ -700,6 +1050,10 @@ class Observer:
         self.sequence += 1
         event.update(id=event_id, project=project, session=session, sequence=self.sequence,
                      evidence=f"{source}:{event_id}")
+        if source == "host":
+            self.totals["processed"] += 1
+            self.totals["historical" if offset < cursor.baseline else "live"] += 1
+            update_stats(self.stats.setdefault(session, new_stats()), event)
         entry = (event.get("ts", ""), self.sequence, event)
         if source == "host" and event["family"] != "session":
             recent = self.live_receipts.setdefault(session, OrderedDict())
@@ -729,6 +1083,7 @@ class Observer:
         while len(self.sessions) > MAX_SESSIONS:
             removed, _ = self.sessions.popitem(last=False)
             self.live_receipts.pop(removed, None)
+            self.stats.pop(removed, None)
             self.issues["session_limit"] += 1
 
     @staticmethod
