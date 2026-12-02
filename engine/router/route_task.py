@@ -361,7 +361,9 @@ def apply_routing_map(task, skills, routing_map, available, installed):
         t_l2 = task.lower()
         explicit = [m for m in members if len(m) >= 4 and re.search(rf"\b{re.escape(m)}\b", t_l2)]
         pick = sorted(explicit)[0] if explicit else members[0]  # explicit > primary->fallback sirasi
-        if pick not in primary_out:
+        # Ambiguity alone (two members merely sit in the project's preferred pool) dedupes the
+        # cluster but never injects a skill: nothing in the task asked for it.
+        if pick not in primary_out and (kw_hit or explicit):
             primary_out.append(pick)
         for m in members:
             if m != pick and m in available:
@@ -630,14 +632,39 @@ def main():
         if len(n) >= 4 and re.search(rf"\b{re.escape(n)}\b", t_l) and n not in primary:
             primary.append(n)
             selection_reasons[n] = "explicit-request"
+    # A project preference is a bias, not relevance: it enters the route only when the skill
+    # ranker also finds the skill competent for THIS task. Otherwise "read the panel file"
+    # in a trading project loaded backtest, mt5-trading and mql-developer for no reason.
+    ranked_all = _eos_skill_ranking(task, prof["id"] if prof else None, 8)
+    # The ranker also adds a flat bonus for "project preferred skill"; that bonus is the bias
+    # itself, so only a task-specific reason counts as relevance.
+    intent = t_l
+    for label in [*(prof or {}).get("aliases", []), (prof or {}).get("id", ""), (prof or {}).get("display", "")]:
+        if label and len(label) >= 3:
+            intent = intent.replace(str(label).lower(), " ")  # the project's own name is not the task
+    task_words = set(re.findall(r"[^\W\d_]{3,}|\w*\d\w*", intent))
+    generic = {"developer", "uzmani", "management", "skill", "data", "market", "and", "the", "tools"}
+
+    def named_in_task(skill):
+        # "mt5-trading" is relevant to "MT5 EA lot hesabini duzelt": a stem of its own name appears.
+        stems = [part[:5] for part in re.split(r"[-_]", skill) if len(part) >= 3 and part not in generic]
+        return any(word.startswith(stem) for stem in stems for word in task_words)
+
+    relevant = {row["name"] for row in ranked_all
+                if row.get("name") and any(not str(reason).startswith(("project preferred", "trust:"))
+                                           for reason in row.get("reasons") or [])}
     for p in skills["preferred"]:
-        if p not in set(map_suppressed) and p not in primary:
-            primary.append(p)
-            selection_reasons[p] = "shared-methodology" if p == "fable-5-1" and fable_active else "project-preference"
+        if p in set(map_suppressed) or p in primary:
+            continue
+        shared = p == "fable-5-1" and fable_active
+        if not shared and p not in relevant and not named_in_task(p):
+            continue
+        primary.append(p)
+        selection_reasons[p] = "shared-methodology" if shared else "project-preference"
     skills["primary"] = primary[:8]
     skills["selection_reasons"] = {name: selection_reasons[name] for name in skills["primary"]}
     skills["suppressed"] = map_suppressed
-    skills["ranked"] = _eos_skill_ranking(task, prof["id"] if prof else None)
+    skills["ranked"] = ranked_all[:3]
     agents = _select_agents(task, domains, risk, kg,
                             (prof or {}).get("tech") if prof else [])
 
