@@ -246,6 +246,9 @@ def collect_entries():
             for d in curated.get("domains", []):
                 if d not in domains:
                     domains.append(d)
+            # `disable-model-invocation: true` marks a slash-command-only skill: hosts refuse to load
+            # it on the model's request ("Unable to load skill"), so it is never a routing target.
+            command_only = str(fm.get("disable-model-invocation", "")).strip().lower() == "true"
             entry = {
                 "name": name,
                 "dir_name": dir_name,
@@ -260,8 +263,8 @@ def collect_entries():
                 "domains": domains,
                 "catalog_compat": curated.get("compat", ""),
                 "requires": split_list(meta.get("requires") or fm.get("requires")),
-                "autoinvoke": str(meta.get("opencode/autoinvoke", "true")).lower() != "false",
-                "slash": str(meta.get("opencode/slash", "false")).lower() == "true",
+                "autoinvoke": str(meta.get("opencode/autoinvoke", "true")).lower() != "false" and not command_only,
+                "slash": str(meta.get("opencode/slash", "false")).lower() == "true" or command_only,
                 "trust": trust_of(source_id, skill_dir),
                 "mtime": int(os.path.getmtime(skill_md)),
             }
@@ -382,6 +385,7 @@ def source_stamp():
     """Changes whenever a skill file, its trust badge or the curated catalog
     is added, removed or edited."""
     digest = hashlib.sha256()
+    digest.update(b"entry-schema:2 command-only\n")  # bump when entry fields change meaning
     try:
         info = os.stat(CATALOG_PATH)
         digest.update(f"catalog:{info.st_mtime_ns}:{info.st_size}\n".encode("utf-8"))

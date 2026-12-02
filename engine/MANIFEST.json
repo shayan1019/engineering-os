@@ -2,7 +2,7 @@
   "version": 1,
   "generated_at": "2026-12-02T19:38:37+00:00",
   "file_count": 47,
-  "total_bytes": 505579,
+  "total_bytes": 506070,
   "policy": {
     "published": [
       "engine source",
@@ -145,8 +145,8 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "CBC00A5B762073CEE5B6F990C4297E2E11873030B7D6058B0FEF87A356CE2ED4",
-      "bytes": 36708
+      "sha256": "C50C8A6E31A27F3EB21C426BC8BC9A1F6CD4AE8D024E4E555E66B335337FBD54",
+      "bytes": 36771
     },
     {
       "source": ".agents/router/route_tests.py",
@@ -295,8 +295,8 @@
     {
       "source": ".agents/tools/skill_index.py",
       "path": "engine/tools/skill_index.py",
-      "sha256": "0E404676E793706B3930B7E7086D8713007867C49AA0DF9091554E60B8511CB2",
-      "bytes": 34291
+      "sha256": "57DE0409C99D2769AD8635B70A23E2625CB0732D799D311FCB23DD847A3C38D8",
+      "bytes": 34719
     },
     {
       "source": ".agents/tools/snapshot.py",

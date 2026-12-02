@@ -325,13 +325,13 @@ def catalog_skills(root):
 
 
 def indexed_skill_names():
-    """Names the host-facing skill index can load; empty when the index is unavailable."""
+    """Names a host can load on the model's request (command-only skills excluded); empty when the index is unavailable."""
     try:
         tools_dir = os.path.join(_ENGINE_ROOT, "tools")
         if tools_dir not in sys.path:
             sys.path.insert(0, tools_dir)
         import skill_index
-        return {e.get("name", "") for e in (skill_index.load_index().get("entries") or []) if e.get("name")}
+        return {e.get("name", "") for e in (skill_index.load_index().get("entries") or []) if e.get("name") and e.get("autoinvoke", True)}
     except Exception:  # noqa: BLE001 - a broken index must not break routing
         return set()
 
