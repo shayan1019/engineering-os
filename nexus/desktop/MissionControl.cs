@@ -135,6 +135,9 @@ namespace Eos.Nexus
             KeyPreview = true;
             Build();
             DarkTheme.Apply(this);
+            Cue(search, L("filter events", "olay filtrele"));
+            Cue(skillsCompact.Search, L("filter skills", "beceri filtrele"));
+            Cue(skillsFull.Search, L("filter skills", "beceri filtrele"));
             ActiveControl = hostTabs;
 
             Shown += (sender, args) =>
@@ -210,6 +213,15 @@ namespace Eos.Nexus
                 return;
             }
             base.WndProc(ref message);
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string text);
+
+        private static void Cue(TextBox box, string text)
+        {
+            Action apply = () => SendMessage(box.Handle, 0x1501, (IntPtr)1, text);
+            if (box.IsHandleCreated) apply(); else box.HandleCreated += (sender, args) => apply();
         }
 
         private string L(string english, string turkish) { return tr ? turkish : english; }
@@ -401,9 +413,9 @@ namespace Eos.Nexus
             bool stacked = inner < UiScale.Px(1000);
             int stripH = stacked ? UiScale.Px(96) : UiScale.Px(54);
             int detailH = detailsOpen ? UiScale.Px(wide ? 400 : 340) : 0;
-            int panelRowH = autoFit ? UiScale.Px(250) : panelOverride > 0 ? panelOverride : UiScale.Px(320);
+            int panelRowH = autoFit ? UiScale.Px(250) : panelOverride > 0 ? panelOverride : UiScale.Px(270);
             int panelRows = wide ? 1 : 2;
-            int ledgerRowH = autoFit ? UiScale.Px(180) : ledgerOverride > 0 ? ledgerOverride : UiScale.Px(250);
+            int ledgerRowH = autoFit ? UiScale.Px(180) : ledgerOverride > 0 ? ledgerOverride : UiScale.Px(210);
             int ledgerRows = inner >= UiScale.Px(1100) ? 1 : 3;
             int perfH = UiScale.Px(84);
             int perfRows = inner >= UiScale.Px(1000) ? 1 : 2;
@@ -1057,7 +1069,7 @@ namespace Eos.Nexus
             activationLatency = ActivationLatency();
             string endpoint = info == null ? L("Select a session to inspect events", "Olayları incelemek için oturum seçin")
                 : L("Read-only local observation", "Salt okunur yerel gözlem");
-            footer.Text = endpoint + "  ·  " + last.Sessions.Count.ToString(CultureInfo.InvariantCulture)
+            footer.Text = (demo ? L("DESIGN SIMULATION · ALL NUMBERS AND STATES ARE EXAMPLES · NOT CONNECTED TO LIVE EOS", "TASARIM SİMÜLASYONU · TÜM SAYILAR ÖRNEKTİR · CANLI EOS'A BAĞLI DEĞİL") + "  ·  " : "") + endpoint + "  ·  " + last.Sessions.Count.ToString(CultureInfo.InvariantCulture)
                 + L(" sessions", " oturum") + (last.Issues.Count > 0
                     ? "  ·  " + L("Source issues", "Kaynak sorunları") + " " + String.Join(", ", last.Issues
                         .Select(x => x + " " + DisplayValue(Wire.Get(last.IssueCounts, x)))) : "");
@@ -1152,7 +1164,7 @@ namespace Eos.Nexus
             bool animate = !paused && preferences.Animations && !preferences.ReducedMotion
                 && (mode == "LIVE" || mode == "DEMO" || (mode == "REPLAY" && playing));
             topology.Render(graph, animate, preferences.LowResource, flow,
-                L("Drag to pan  ·  Wheel to zoom  ·  F11 fullscreen", "Sürükle: kaydır  ·  Tekerlek: yakınlaştır  ·  F11: tam ekran"));
+                L("Drag to pan  ·  Ctrl + wheel to zoom  ·  F11 fullscreen", "Sürükle: kaydır  ·  Ctrl + tekerlek: yakınlaştır  ·  F11: tam ekran"));
         }
 
         private Dictionary<string, string> AgentStates()

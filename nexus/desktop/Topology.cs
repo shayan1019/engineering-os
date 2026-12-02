@@ -645,7 +645,11 @@ namespace Eos.Nexus
         protected override void OnMouseWheel(MouseEventArgs args)
         {
             base.OnMouseWheel(args);
-            Zoom(args.Delta > 0 ? 1.14f : 1 / 1.14f);
+            if ((ModifierKeys & Keys.Control) != 0) { Zoom(args.Delta > 0 ? 1.14f : 1 / 1.14f); return; }
+            // Plain wheel scrolls the page; the topology only zooms with Ctrl held.
+            var host = Parent == null ? null : Parent.Parent as ScrollableControl;
+            if (host != null)
+                host.AutoScrollPosition = new Point(-host.AutoScrollPosition.X, -host.AutoScrollPosition.Y - args.Delta);
         }
 
         protected override bool IsInputKey(Keys keyData)
