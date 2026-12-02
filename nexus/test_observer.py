@@ -486,11 +486,75 @@ class MissionControlContractTest(StreamFixture):
         self.assertEqual(snap['sessions'][0]['stats']['gates'], {'PASS': 1, 'UNVERIFIED': 1})
         self.assertEqual(sorted(row['status'] for row in snap['events']), ['PASS', 'REPORTED_PASS'])
 
-    def test_later_gate_start_cannot_overwrite_pass(self):
+    def test_gate_start_after_fail_or_with_older_timestamp_cannot_replace_result(self):
         later = (self.now + timedelta(seconds=1)).isoformat()
+        older = (self.now - timedelta(seconds=5)).isoformat()
         self.append(self.log, self.row('gate.verified', verdict='FAIL', correlation='g') +
-                    self.row('gate.started', correlation='g', ts=later))
-        self.assertEqual(self.observer.scan(self.now + timedelta(seconds=2))['sessions'][0]['stats']['gates'], {'FAIL': 1})
+                    self.row('gate.started', correlation='g', ts=later) +
+                    self.row('gate.verified', verdict='BLOCKED', correlation='h') +
+                    self.row('gate.started', correlation='h', ts=older))
+        gates = self.observer.scan(self.now + timedelta(seconds=2))['sessions'][0]['stats']['gates']
+        self.assertEqual(gates, {'FAIL': 1, 'BLOCKED': 1})
+
+    def test_unverified_pass_keeps_its_timestamp_against_older_start(self):
+        older = (self.now - timedelta(seconds=5)).isoformat()
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256='a' * 64, correlation='p') +
+                    self.row('gate.started', correlation='p', ts=older))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'UNVERIFIED': 1})
+
+    def gate_artifact(self, name, verdict, kind='quality_gate', folder='proj'):
+        directory = self.project / '.agents' / 'evidence' / 'gates' / folder
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        path.write_text(json.dumps({'kind': kind, 'verdict': verdict, 'suite': 'unit', 'name': name}), encoding='utf8')
+        import hashlib
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_on_disk_fail_artifact_does_not_verify_a_reported_pass(self):
+        failed = self.gate_artifact('gate-unit-1.json', 'FAIL')
+        blocked = self.gate_artifact('gate-unit-2.json', 'BLOCKED')
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=failed, correlation='a') +
+                    self.row('gate.verified', verdict='PASS', artifact_sha256=blocked, correlation='b'))
+        snap = self.observer.scan(self.now)
+        self.assertEqual(snap['sessions'][0]['stats']['gates'], {'UNVERIFIED': 2})
+        self.assertEqual({row['status'] for row in snap['events']}, {'REPORTED_PASS'})
+
+    def test_real_producer_uppercase_digest_matches_case_insensitively(self):
+        """The producer (nexus_event.observe_gate) reports quality_gate.sha256_file: uppercase SHA-256 of the raw bytes."""
+        tools = Path(__file__).resolve().parents[1] / 'engine' / 'tools'
+        if not (tools / 'quality_gate.py').is_file():
+            self.skipTest('engine tools are not present')
+        sys.path.insert(0, str(tools))
+        try:
+            import quality_gate
+            digest = quality_gate.sha256_file(str(self.project / '.agents' / 'evidence' / 'gates' / 'proj' / 'gate-unit-1.json')
+                                              if self.gate_artifact('gate-unit-1.json', 'PASS') else '')
+        finally:
+            sys.path.remove(str(tools))
+        self.assertEqual(digest, digest.upper())
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=digest, correlation='real'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'PASS': 1})
+
+    def test_artifact_beyond_the_per_folder_window_is_unverified(self):
+        from observer import MAX_LEDGER_FILES
+        oldest = self.gate_artifact('gate-old-0.json', 'PASS')
+        old = self.project / '.agents' / 'evidence' / 'gates' / 'proj' / 'gate-old-0.json'
+        os.utime(old, (1_000_000_000, 1_000_000_000))
+        for n in range(MAX_LEDGER_FILES):
+            self.gate_artifact(f'gate-new-{n}.json', 'PASS' if n % 2 else 'FAIL')
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=oldest, correlation='old'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'UNVERIFIED': 1})
+
+    def test_gate_from_another_workspace_or_home_does_not_verify(self):
+        digest = self.gate_artifact('gate-unit-1.json', 'PASS', folder='proj')
+        elsewhere = self.home / 'evidence' / 'gates' / 'proj'
+        elsewhere.mkdir(parents=True)
+        (elsewhere / 'gate-x.json').write_text(json.dumps({'kind': 'quality_gate', 'verdict': 'PASS', 'n': 1}), encoding='utf8')
+        import hashlib
+        home_digest = hashlib.sha256((elsewhere / 'gate-x.json').read_bytes()).hexdigest()
+        self.append(self.log, self.row('gate.verified', verdict='PASS', artifact_sha256=home_digest, correlation='h') +
+                    self.row('gate.verified', verdict='PASS', artifact_sha256=digest, correlation='w'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['stats']['gates'], {'PASS': 1, 'UNVERIFIED': 1})
 
     def test_started_agent_is_not_running_from_context_events(self):
         self.append(self.log, self.row('agent.started', agent='a') + self.row('skill.selected', skill='s', agent='a')
@@ -504,11 +568,13 @@ class MissionControlContractTest(StreamFixture):
 
     def test_snapshot_is_capped_below_the_ui_limit(self):
         from observer import MAX_SNAPSHOT, fit_snapshot
-        events = [{'id': f'{n}', 'pad': 'x' * 400} for n in range(5000)]
+        events = [{'id': f'{n}', 'pad': 'x' * 400} for n in range(1000)]
         sessions = [{'id': 's', 'lastSeen': '2026-01-01T00:00:00Z', 'stats': {'pad': 'y' * 2_000_000}}]
         result = fit_snapshot({'events': events, 'sessions': sessions, 'issues': [], 'issueCounts': {}})
         self.assertLessEqual(len(json.dumps(result)), MAX_SNAPSHOT)
         self.assertIn('snapshot_truncated', result['issues'])
+        self.assertEqual(len(result['events']), 1000)  # oversized stats were the cause, so events are kept
+        self.assertNotIn('stats', result['sessions'][0])
         small = {'events': [], 'sessions': [], 'issues': [], 'issueCounts': {}}
         self.assertIs(fit_snapshot(small), small)
 

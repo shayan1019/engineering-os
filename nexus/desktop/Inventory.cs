@@ -377,7 +377,9 @@ namespace Eos.Nexus
             if (!scope.Single && scope.Partial)
                 foreach (var card in cards)
                     foreach (var line in card.Lines)
-                        if (line.Tag == "ALL" && line.Value != Unknown) line.Value += "+";
+                        // Only plain numeric counts are lower bounds; strings and pair values are left as reported.
+                        if (line.Tag == "ALL" && line.Value.Length > 0 && line.Value.All(c => Char.IsDigit(c) || c == ','))
+                            line.Value += "+";
             return cards;
         }
 

@@ -569,7 +569,7 @@ def read_small_json(path: Path) -> dict | None:
     """Bounded read, cached by (mtime, size) so unchanged ledgers are not re-parsed every refresh."""
     try:
         info = checked_stat(path, directory=False)
-        key = (info.st_mtime_ns, info.st_size)
+        key = (info.st_mtime_ns, info.st_ctime_ns, info.st_size)
         cached = _JSON_CACHE.get(path)
         if cached and cached[0] == key:
             return cached[1]
@@ -583,11 +583,14 @@ def read_small_json(path: Path) -> dict | None:
     return value
 
 
-def file_digest(path: Path) -> str | None:
+def read_artifact(path: Path) -> tuple[str | None, dict | None]:
+    """Digest and parsed JSON from one read of the same bytes (no second read to race against)."""
     try:
-        return hashlib.sha256(bounded_bytes(path, MAX_LEDGER_BYTES)).hexdigest()
-    except (OSError, ValueError):
-        return None
+        raw = bounded_bytes(path, MAX_LEDGER_BYTES)
+        value = json.loads(raw.decode("utf-8-sig"))
+    except (OSError, ValueError, RecursionError, UnicodeError):
+        return None, None
+    return hashlib.sha256(raw).hexdigest(), value if isinstance(value, dict) else None
 
 
 def word(value: object) -> str | None:
@@ -605,7 +608,7 @@ def child_files(folder: Path, prefix: str, limit: int) -> list[tuple[Path, os.st
     return found[:limit]
 
 
-def summarize_records(folder: Path, kind: str, prefix: str, cache: dict, digests: set | None = None) -> dict | None:
+def summarize_records(folder: Path, kind: str, prefix: str, cache: dict, digests: dict | None = None) -> dict | None:
     """Verdict counts of recorded gate or promotion artifacts. NEXUS does not re-verify them."""
     projects = child_dirs(folder, 16)
     if not projects:
@@ -615,13 +618,13 @@ def summarize_records(folder: Path, kind: str, prefix: str, cache: dict, digests
     total = 0
     for project in projects:
         for path, info in child_files(project, prefix, MAX_LEDGER_FILES):
-            key = (info.st_mtime_ns, info.st_size)
+            key = (info.st_mtime_ns, info.st_ctime_ns, info.st_size)
             summary = cache.get(path)
             if not summary or summary[0] != key:
-                value = read_small_json(path)
+                sha, value = read_artifact(path)
                 row = None
                 if value and value.get("kind") == kind:
-                    row = {"sha": file_digest(path) if digests is not None else None, "verdict": word(value.get("verdict")) or ("recorded" if kind == "promotion" else "unknown"),
+                    row = {"sha": sha, "verdict": word(value.get("verdict")) or ("recorded" if kind == "promotion" else "unknown"),
                            "ts": timestamp(value.get("created_at")),
                            "suite": word(value.get("suite")) or word(value.get("label"))}
                 summary = cache[path] = (key, row)
@@ -630,7 +633,7 @@ def summarize_records(folder: Path, kind: str, prefix: str, cache: dict, digests
                 continue
             total += 1
             if digests is not None and row.get("sha"):
-                digests.add(row["sha"])
+                digests[row["sha"]] = row["verdict"].upper()
             verdicts[row["verdict"].upper()] += 1
             if latest is None or (row["ts"] or "") > (latest["ts"] or ""):
                 latest = row
@@ -639,7 +642,7 @@ def summarize_records(folder: Path, kind: str, prefix: str, cache: dict, digests
     return {"total": total, "verdicts": dict(verdicts), "latest": latest, "recordedOnly": True}
 
 
-def project_ledger(project: Project, cache: dict, digests: set | None = None) -> dict:
+def project_ledger(project: Project, cache: dict, digests: dict | None = None) -> dict:
     """Bounded structural summary of a workspace's own records. No free text leaves this function."""
     root = project.root
     agents = root / ".agents"
@@ -830,15 +833,23 @@ def update_stats(stats: dict, event: dict) -> None:
 PINNED = {"SELECTED": 0, "IN_USE": 1, "LOADED": 2}
 
 
-def gate_state(row: dict, known: set) -> str:
-    """PASS only when the reported artifact digest matches an on-disk gate artifact for the project."""
+def gate_matches(digest: object, known: dict) -> bool:
+    """True when the digest names an on-disk gate artifact of this workspace whose own verdict is PASS.
+
+    Only the newest MAX_LEDGER_FILES artifacts per gate project folder are indexed, so a PASS whose
+    artifact is older than that window is reported UNVERIFIED rather than PASS.
+    """
+    return isinstance(digest, str) and known.get(digest.lower()) == "PASS"
+
+
+def gate_state(row: dict, known: dict) -> str:
     if row["status"] == "PASS":
-        return "PASS" if row.get("digest") in known else "UNVERIFIED"
+        return "PASS" if gate_matches(row.get("digest"), known) else "UNVERIFIED"
     return row["status"]
 
 
-def export_stats(stats: dict, known: set | None = None) -> dict:
-    known = known or set()
+def export_stats(stats: dict, known: dict | None = None) -> dict:
+    known = known or {}
     skills = sorted(stats["skills"].values(), key=lambda row: (PINNED.get(row["state"], 9), row["id"]))
     agents = sorted(stats["agents"].values(), key=lambda row: row["id"])
     tools = stats["tools"]
@@ -973,7 +984,6 @@ class Observer:
     ledger_cache: dict = field(default_factory=dict)
     home_gates: dict | None = None
     gate_digests: dict = field(default_factory=dict)
-    home_digests: set = field(default_factory=set)
     identity: dict = field(default_factory=dict)
     totals: Counter = field(default_factory=Counter)
 
@@ -988,12 +998,11 @@ class Observer:
             self.registry = read_registry(self.engine)
             self.graphify = {project.id: observation for project in self.projects
                              if (observation := graphify_observation(project, now)) is not None}
-            self.gate_digests = {project.id: set() for project in self.projects}
+            self.gate_digests = {project.id: {} for project in self.projects}
             self.ledgers = {project.id: project_ledger(project, self.ledger_cache, self.gate_digests[project.id])
                             for project in self.projects}
-            self.home_digests = set()
             self.home_gates = summarize_records(self.eos_home / "evidence" / "gates", "quality_gate", "gate-",
-                                                self.ledger_cache, self.home_digests)
+                                                self.ledger_cache)
             self.identity = engine_identity(self.engine)
             self.refreshed = monotonic_now
         if not self.projects:
@@ -1045,7 +1054,7 @@ class Observer:
         for row in sorted(sessions, key=lambda item: item["lastSeen"] or "", reverse=True)[:MAX_DETAIL_SESSIONS]:
             if row["id"] in self.stats:
                 row["stats"] = export_stats(self.stats[row["id"]],
-                                            self.gate_digests.get(row["project"], set()) | self.home_digests)
+                                            self.gate_digests.get(row["project"], {}))
         projects = [{"id": project.id, "label": project.label,
                      "mode": "live" if project.id in modes else ("stale" if project.id in historical else "disconnected"),
                      "graphify": self.graphify.get(project.id), "ledger": self.ledgers.get(project.id)}
@@ -1139,8 +1148,7 @@ class Observer:
     def present(self, event: dict) -> dict:
         """A PASS receipt is shown as verified only when its digest matches an on-disk gate artifact."""
         if event.get("kind") == "gate.verified" and event.get("status") == "PASS":
-            known = self.gate_digests.get(event["project"], set()) | self.home_digests
-            if event.get("artifact_sha256") not in known:
+            if not gate_matches(event.get("artifact_sha256"), self.gate_digests.get(event["project"], {})):
                 return {**event, "status": UNVERIFIED_PASS, "verdict": UNVERIFIED_PASS}
         return event
 
@@ -1164,20 +1172,27 @@ def write_message(stream: BinaryIO, payload: dict) -> None:
 
 
 def fit_snapshot(result: dict) -> dict:
-    """Keep the serialized snapshot well under the desktop's line limit: shed events, then per-session rows."""
-    def size(value: dict) -> int:
+    """Soft cap: keep the serialized snapshot well under the desktop's line limit.
+
+    The largest contributor is shed first (a session's stats rows or the oldest half of the events),
+    so oversized stats cannot push out unrelated events. The cap is approximate, not a hard guarantee.
+    """
+    def size(value: object) -> int:
         return len(json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":")))
     if size(result) <= MAX_SNAPSHOT:
         return result
     result = {**result, "events": list(result["events"]), "sessions": [dict(row) for row in result["sessions"]],
               "issues": sorted(set(result.get("issues", [])) | {"snapshot_truncated"})}
     result["issueCounts"] = {**result.get("issueCounts", {}), "snapshot_truncated": 1}
-    while result["events"] and size(result) > MAX_SNAPSHOT:
-        del result["events"][: max(1, len(result["events"]) // 2)]
-    for row in sorted(result["sessions"], key=lambda item: item.get("lastSeen") or ""):
-        if size(result) <= MAX_SNAPSHOT:
+    while size(result) > MAX_SNAPSHOT:
+        stats = [(size(row["stats"]), row) for row in result["sessions"] if "stats" in row]
+        biggest = max(stats, key=lambda item: item[0], default=None)
+        if biggest and (not result["events"] or biggest[0] >= size(result["events"])):
+            biggest[1].pop("stats")
+        elif result["events"]:
+            del result["events"][: max(1, len(result["events"]) // 2)]
+        else:
             break
-        row.pop("stats", None)
     return result
 
 
