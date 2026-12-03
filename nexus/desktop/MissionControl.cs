@@ -38,8 +38,9 @@ namespace Eos.Nexus
         private readonly HostTabs hostTabs = new HostTabs();
         private readonly ChipRow chips = new ChipRow();
         private readonly Badge modeBadge = new Badge();
-        private readonly Panel scroller = new Panel();
-        private readonly Panel page = new Panel();
+        private readonly HitPanel scroller = new HitPanel();
+        private readonly HitPanel page = new HitPanel();
+        private readonly HitPanel bottomGrip = new HitPanel();
         private readonly TitleBar titleBar = new TitleBar();
         private readonly Label titleLabel = new Label();
         private readonly Label subtitleLabel = new Label();
@@ -100,6 +101,15 @@ namespace Eos.Nexus
         private bool tr { get { return preferences.Language == "tr"; } }
 
         private const int WmNcCalcSize = 0x83, WmNcHitTest = 0x84, WmGetMinMaxInfo = 0x24;
+        private FormWindowState stateBeforeFull = FormWindowState.Normal;
+        private Rectangle normalBounds;
+        private FormWindowState lastState = FormWindowState.Normal;
+        private DateTime settleUntil = DateTime.MinValue;
+        private bool sizing;
+        private int relayoutDepth;
+        private int settleTicks, settleStable;
+        private readonly Timer settleTimer = new Timer { Interval = 120 };
+        private readonly Timer saveTimer = new Timer { Interval = 700 };
         private const double DesignRatio = 594.0 / 1156.0;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -123,15 +133,26 @@ namespace Eos.Nexus
             Font = Palette.Body;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
             var area = Screen.PrimaryScreen.WorkingArea;
+            // Default: comfortably inside the usable area (never the whole screen) so the window can be moved and resized.
             Size = options.WindowSize.IsEmpty
-                ? new Size(Math.Min(UiScale.Px(1680), area.Width), Math.Min(UiScale.Px(1020), area.Height))
+                ? new Size(Math.Min(UiScale.Px(1680), area.Width * 9 / 10), Math.Min(UiScale.Px(1020), area.Height * 9 / 10))
                 : new Size(Math.Min(options.WindowSize.Width, area.Width), Math.Min(options.WindowSize.Height, area.Height));
             // Acceptance runs may ask for a window larger than this screen (for example 2560x1440): the page is then laid
             // out for that virtual viewport and captured whole.
             if (options.SmokeSeconds > 0 && (options.WindowSize.Width > area.Width || options.WindowSize.Height > area.Height))
                 virtualView = options.WindowSize;
-            MinimumSize = new Size(Math.Min(UiScale.Px(960), area.Width), Math.Min(UiScale.Px(600), area.Height));
+            MinimumSize = new Size(Math.Min(UiScale.Px(720), area.Width), Math.Min(UiScale.Px(480), area.Height));
             StartPosition = FormStartPosition.CenterScreen;
+            RestoreWindow();
+            bottomGrip.PassThrough = point => true;
+            scroller.PassThrough = point => FrameHit(point) != 1;
+            page.PassThrough = point => FrameHit(point) != 1;
+            titleBar.PassThrough = point => FrameHit(point) != 1;
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (sender, args) => { if (IsHandleCreated) BeginInvoke(new Action(KeepOnScreen)); };
+            ResizeEnd += (sender, args) => RememberWindow();
+            Move += (sender, args) => { TrackNormalBounds(); saveTimer.Stop(); saveTimer.Start(); };
+            saveTimer.Tick += (sender, args) => { saveTimer.Stop(); if (!Settling && !sizing) RememberWindow(); };
+            settleTimer.Tick += (sender, args) => SettleRestore();
             KeyPreview = true;
             Build();
             DarkTheme.Apply(this);
@@ -151,6 +172,21 @@ namespace Eos.Nexus
             };
             Resize += (sender, args) =>
             {
+                // Leaving the maximized state, Windows hands back the frame-inflated rectangle (a custom frame on a
+                // WS_THICKFRAME window grows 14 px per cycle). Put back the rectangle the user actually had.
+                var state = WindowState;
+                if (state == FormWindowState.Normal && lastState == FormWindowState.Maximized && !full)
+                {
+                    settleUntil = DateTime.UtcNow.AddSeconds(3);
+                    settleTicks = 0;
+                    settleStable = 0;
+                    settleTimer.Start();
+                }
+                lastState = state;
+                TrackNormalBounds();
+                saveTimer.Stop();
+                saveTimer.Start();
+                bottomGrip.Visible = WindowState == FormWindowState.Normal && !full;
                 titleBar.SetState(WindowState == FormWindowState.Maximized, full);
                 if (WindowState == FormWindowState.Minimized)
                 {
@@ -179,23 +215,12 @@ namespace Eos.Nexus
 
         protected override void WndProc(ref Message message)
         {
+            if (message.Msg == 0x231) sizing = true;
+            if (message.Msg == 0x232) sizing = false;
             if (message.Msg == WmNcCalcSize && message.WParam != IntPtr.Zero) { message.Result = IntPtr.Zero; return; }
             if (message.Msg == WmNcHitTest)
             {
-                long packed = message.LParam.ToInt64();
-                var point = PointToClient(new Point((short)(packed & 0xFFFF), (short)((packed >> 16) & 0xFFFF)));
-                int edge = UiScale.Px(6);
-                if (WindowState == FormWindowState.Normal && !full)
-                {
-                    bool left = point.X < edge, right = point.X >= ClientSize.Width - edge;
-                    bool top = point.Y < edge, bottom = point.Y >= ClientSize.Height - edge;
-                    int code = top && left ? 13 : top && right ? 14 : bottom && left ? 16 : bottom && right ? 17
-                        : left ? 10 : right ? 11 : top ? 12 : bottom ? 15 : 0;
-                    if (code != 0) { message.Result = (IntPtr)code; return; }
-                }
-                bool caption = titleBar.Visible && titleBar.Bounds.Contains(point)
-                    && !titleBar.OverButton(new Point(point.X - titleBar.Left, point.Y - titleBar.Top));
-                message.Result = (IntPtr)(caption ? 2 : 1);
+                message.Result = (IntPtr)FrameHit(FramePassThrough.Screen(message.LParam));
                 return;
             }
             if (message.Msg == WmGetMinMaxInfo)
@@ -213,6 +238,123 @@ namespace Eos.Nexus
                 return;
             }
             base.WndProc(ref message);
+        }
+
+        // What lies under a screen point in terms of window frame: resize edge/corner, caption (drag, double-click,
+        // snap) or plain client (1). Child controls call this through PassThrough so the whole frame stays live.
+        private int FrameHit(Point screenPoint)
+        {
+            if (!IsHandleCreated) return 1;
+            var point = PointToClient(screenPoint);
+            if (WindowState == FormWindowState.Normal && !full)
+            {
+                int edge = UiScale.Px(7), corner = UiScale.Px(18);
+                int w = ClientSize.Width, h = ClientSize.Height;
+                bool top = point.Y < edge, bottom = point.Y >= h - edge, left = point.X < edge, right = point.X >= w - edge;
+                bool nearX = point.X < corner || point.X >= w - corner, nearY = point.Y < corner || point.Y >= h - corner;
+                if ((top || bottom) && nearX) { left = point.X < corner; right = !left; }
+                if ((left || right) && nearY) { top = point.Y < corner; bottom = !top; }
+                if (top && left) return 13;
+                if (top && right) return 14;
+                if (bottom && left) return 16;
+                if (bottom && right) return 17;
+                if (left) return 10;
+                if (right) return 11;
+                if (top) return 12;
+                if (bottom) return 15;
+            }
+            bool caption = titleBar.Visible && titleBar.Bounds.Contains(point)
+                && !titleBar.OverButton(new Point(point.X - titleBar.Left, point.Y - titleBar.Top));
+            return caption ? 2 : 1;
+        }
+
+        // Screenshot/perf acceptance runs must neither read nor write the owner's remembered window rectangle.
+        private bool Capturing { get { return options.Screenshot != null || options.ScreenshotBottom != null || options.PerfOutput != null; } }
+
+        // WinForms re-applies a frame-inflated size for a moment after a restore; wait it out, then set the real one.
+        private void SettleRestore()
+        {
+            settleTicks++;
+            if (WindowState != FormWindowState.Normal || full || normalBounds.IsEmpty) { settleTimer.Stop(); settleUntil = DateTime.MinValue; return; }
+            if (!sizing && Bounds.Size != normalBounds.Size) { settleStable = 0; Bounds = Fit(normalBounds); }
+            else settleStable++;
+            if (settleStable >= 3 || settleTicks > 25) { settleTimer.Stop(); settleUntil = DateTime.MinValue; RememberWindow(); }
+        }
+
+        private bool Settling { get { return DateTime.UtcNow < settleUntil; } }
+
+        private void TrackNormalBounds()
+        {
+            if (Settling && !sizing && !normalBounds.IsEmpty && Bounds.Size != normalBounds.Size) return;
+            if (WindowState == FormWindowState.Normal && !full && Visible) normalBounds = Bounds;
+        }
+
+        // Last user-chosen window rectangle, kept in physical pixels with the DPI it was saved at.
+        private void RememberWindow()
+        {
+            if (Capturing || demo || full) return;
+            var rect = WindowState == FormWindowState.Normal ? Bounds : normalBounds.IsEmpty ? RestoreBounds : normalBounds;
+            if (rect.Width < 200 || rect.Height < 150) return;
+            if (preferences.WindowX == rect.X && preferences.WindowY == rect.Y && preferences.WindowWidth == rect.Width
+                && preferences.WindowHeight == rect.Height && preferences.WindowMaximized == (WindowState == FormWindowState.Maximized)) return;
+            preferences.WindowX = rect.X;
+            preferences.WindowY = rect.Y;
+            preferences.WindowWidth = rect.Width;
+            preferences.WindowHeight = rect.Height;
+            preferences.WindowScale = UiScale.Factor;
+            preferences.WindowMaximized = WindowState == FormWindowState.Maximized;
+            try { preferences.Save(); }
+            catch (Exception error) { if (!(error is IOException || error is UnauthorizedAccessException)) throw; }
+        }
+
+        // Put a rectangle fully inside the working area of the screen it mostly overlaps, keeping the title bar reachable.
+        private Rectangle Fit(Rectangle wanted)
+        {
+            var screen = Screen.FromRectangle(wanted);
+            var area = screen.WorkingArea;
+            int width = Math.Max(MinimumSize.Width, Math.Min(wanted.Width, area.Width));
+            int height = Math.Max(MinimumSize.Height, Math.Min(wanted.Height, area.Height));
+            int x = Math.Max(area.Left, Math.Min(wanted.X, area.Right - width));
+            int y = Math.Max(area.Top, Math.Min(wanted.Y, area.Bottom - height));
+            return new Rectangle(x, y, width, height);
+        }
+
+        private bool Reachable(Rectangle rect)
+        {
+            // At least a usable slice of the title bar must be visible on some monitor.
+            var grab = new Rectangle(rect.X + UiScale.Px(60), rect.Y, Math.Max(1, rect.Width - UiScale.Px(240)), UiScale.Px(38));
+            return Screen.AllScreens.Any(x => { var v = Rectangle.Intersect(x.WorkingArea, grab); return v.Width >= UiScale.Px(80) && v.Height >= UiScale.Px(20); });
+        }
+
+        private void RestoreWindow()
+        {
+            if (!options.WindowSize.IsEmpty || Capturing || demo || preferences.WindowWidth < 200) return;
+            double ratio = preferences.WindowScale > 0 ? UiScale.Factor / preferences.WindowScale : 1;
+            var saved = new Rectangle(preferences.WindowX, preferences.WindowY, (int)Math.Round(preferences.WindowWidth * ratio),
+                (int)Math.Round(preferences.WindowHeight * ratio));
+            if (!Reachable(saved)) return;
+            // Keep the remembered position (even partly off a monitor edge); only the size is brought within the screen.
+            var area = Screen.FromRectangle(saved).WorkingArea;
+            var fitted = new Rectangle(saved.Location, new Size(Math.Max(MinimumSize.Width, Math.Min(saved.Width, area.Width)),
+                Math.Max(MinimumSize.Height, Math.Min(saved.Height, area.Height))));
+            StartPosition = FormStartPosition.Manual;
+            Bounds = fitted;
+            normalBounds = fitted;
+            if (preferences.WindowMaximized) WindowState = FormWindowState.Maximized;
+        }
+
+        // A monitor was unplugged or the resolution changed: bring a stranded window back into view.
+        private void KeepOnScreen()
+        {
+            if (WindowState != FormWindowState.Normal || full || !Visible) return;
+            if (!Reachable(Bounds) || !Screen.AllScreens.Any(x => x.WorkingArea.IntersectsWith(Bounds)))
+            {
+                var area = Screen.PrimaryScreen.WorkingArea;
+                var size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+                Bounds = new Rectangle(area.Left + (area.Width - size.Width) / 2, area.Top + (area.Height - size.Height) / 2, size.Width, size.Height);
+            }
+            else Bounds = Fit(Bounds);
+            RememberWindow();
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -244,6 +386,13 @@ namespace Eos.Nexus
                 else FullScreen();
             };
             Controls.Add(titleBar);
+            // A thin strip that always belongs to the window frame: page content can scroll right up to the bottom edge,
+            // and without this the bottom resize border would sit under a card or the scrollbar.
+            bottomGrip.Dock = DockStyle.Bottom;
+            bottomGrip.Height = UiScale.Px(6);
+            bottomGrip.BackColor = Palette.Obsidian;
+            bottomGrip.TabStop = false;
+            Controls.Add(bottomGrip);
 
             BuildHeader();
             page.Controls.Add(titleLabel);
@@ -330,7 +479,7 @@ namespace Eos.Nexus
             arranging = true;
             try
             {
-                int minWidth = UiScale.Px(900);
+                int minWidth = UiScale.Px(680);
                 int width = Math.Max(minWidth, viewW);
                 int total = ArrangePage(width, viewH);
                 if (!virtualView.IsEmpty) { page.SetBounds(0, 0, width, total); return; }
@@ -339,11 +488,21 @@ namespace Eos.Nexus
                     width = Math.Max(minWidth, viewW - SystemInformation.VerticalScrollBarWidth);
                     total = ArrangePage(width, viewH);
                 }
-                scroller.AutoScrollMinSize = new Size(width <= viewW ? 0 : width, total);
                 var offset = scroller.AutoScrollPosition;
+                // Size the page first, then tell the scroller: otherwise it judges the new minimum against the old
+                // (wider) page and keeps a stray horizontal scrollbar at the smallest window sizes.
                 page.SetBounds(offset.X, offset.Y, width, total);
+                var minimum = new Size(width <= viewW ? 0 : width, total);
+                if (minimum.Width == 0 && scroller.HorizontalScroll.Visible) scroller.AutoScrollMinSize = Size.Empty;
+                scroller.AutoScrollMinSize = minimum;
             }
             finally { arranging = false; }
+            // A scrollbar appearing or disappearing while arranging changes the width; settle on the final one.
+            if (virtualView.IsEmpty && scroller.ClientSize.Width != viewW && relayoutDepth < 3)
+            {
+                relayoutDepth++;
+                try { LayoutPage(); } finally { relayoutDepth--; }
+            }
         }
 
         private static void Place(Control control, int x, int y, int width, int height)
@@ -996,6 +1155,8 @@ namespace Eos.Nexus
             session.SelectedIndex = Math.Max(0, choices.FindIndex(x => x.Key == selection));
             session.EndUpdate();
             hostTabs.Selected = hostSelection;
+            var shown = allSessions.FirstOrDefault(x => x.Key == selection) ?? choices.Select(x => x.Info).FirstOrDefault(x => x != null);
+            hostTabs.Current = shown == null ? "" : HostTabs.Group(shown.Host);
             hostTabs.SetCounts(allSessions.GroupBy(x => HostTabs.Group(x.Host)).ToDictionary(g => g.Key, g => g.Count()));
             updating = false;
         }
@@ -1769,10 +1930,13 @@ namespace Eos.Nexus
 
         private void FullScreen()
         {
+            if (!full) { stateBeforeFull = WindowState == FormWindowState.Maximized ? FormWindowState.Maximized : FormWindowState.Normal; if (stateBeforeFull == FormWindowState.Normal) normalBounds = Bounds; }
             full = !full;
             titleBar.Visible = !full;
+            bottomGrip.Visible = false;
             if (WindowState == FormWindowState.Maximized) WindowState = FormWindowState.Normal;
-            WindowState = full ? FormWindowState.Maximized : FormWindowState.Normal;
+            WindowState = full ? FormWindowState.Maximized : stateBeforeFull;
+            if (!full && stateBeforeFull == FormWindowState.Normal && !normalBounds.IsEmpty) Bounds = Fit(normalBounds);
             titleBar.SetState(WindowState == FormWindowState.Maximized, full);
             LayoutPage();
         }
@@ -1787,6 +1951,7 @@ namespace Eos.Nexus
 
         private void ToTray()
         {
+            RememberWindow();
             Hide();
             if (playing) PlayPause();
             pulse.Stop();
@@ -1821,6 +1986,7 @@ namespace Eos.Nexus
                 ToTray();
                 return;
             }
+            RememberWindow();
             exiting = true;
             pulse.Stop();
             topology.SuspendMotion();

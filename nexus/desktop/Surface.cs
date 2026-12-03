@@ -7,6 +7,36 @@ using System.Windows.Forms;
 
 namespace Eos.Nexus
 {
+    // The form's whole client area is covered by child windows, so Windows asks THEM what is under the
+    // cursor and never reaches the form's own caption and border logic. Returning HTTRANSPARENT for the
+    // parts that belong to the frame hands the decision back to the form (drag, resize, snap, double-click).
+    internal static class FramePassThrough
+    {
+        internal const int HitTest = 0x84;
+        internal static readonly IntPtr Transparent = (IntPtr)(-1);
+
+        internal static Point Screen(IntPtr lParam)
+        {
+            long packed = lParam.ToInt64();
+            return new Point((short)(packed & 0xFFFF), (short)((packed >> 16) & 0xFFFF));
+        }
+    }
+
+    internal sealed class HitPanel : Panel
+    {
+        internal Func<Point, bool> PassThrough;
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == FramePassThrough.HitTest && PassThrough != null && PassThrough(FramePassThrough.Screen(message.LParam)))
+            {
+                message.Result = FramePassThrough.Transparent;
+                return;
+            }
+            base.WndProc(ref message);
+        }
+    }
+
     // Rounded glass panel with a coloured caption; the single child fills the content area.
     internal sealed class GlassCard : Panel
     {
@@ -54,6 +84,17 @@ namespace Eos.Nexus
         private int hot = -1;
         private bool maximized, fullscreen;
         internal event Action<int> Pressed;
+        internal Func<Point, bool> PassThrough;
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == FramePassThrough.HitTest && PassThrough != null && PassThrough(FramePassThrough.Screen(message.LParam)))
+            {
+                message.Result = FramePassThrough.Transparent;
+                return;
+            }
+            base.WndProc(ref message);
+        }
 
         internal TitleBar()
         {
