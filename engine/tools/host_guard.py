@@ -9,9 +9,22 @@ What it covers
   * file-edit tools: EOS state and the engine mirror are refused; a file inside a
     registered workspace goes through the same write gate and decision records as
     the OpenCode guard.
-  * shell tools: only writes that reach EOS state or the mirror, and commands
-    that change the installed product or its approvals. Other shell writes are
-    NOT gated here; the host's permission system governs them.
+  * shell tools: writes that reach EOS state or the mirror, and commands that change the
+    installed product or its approvals. Beyond that, a shell write meets the same objective
+    ownership as Edit/Write while another live session holds an open work task:
+      - a file the command is seen to write (redirects, cp, mv, tee, sed -i, Copy-Item, ...) is
+        questioned when it lies in that workspace, in any slash spelling (C:/x, C:\\x, /c/x);
+      - a command whose file effects cannot be named (inline code, scripts, git checkout, curl -o,
+        robocopy, heredocs) is questioned when its working directory is in that workspace or its
+        text names a registered workspace root;
+      - taking over or closing another session's task through work_state.py is questioned;
+      - an unreadable task record counts as held.
+    Limits, stated plainly. This is static analysis of command text, not a sandbox. It does not see
+    a script that writes into the workspace when neither the cwd nor the text names it, build and
+    test runners that write where their flags say, or an owner that has been idle past the stale
+    limit (that is the designed recovery path). Without Node only a single plain read verb passes
+    unquestioned. Read-only commands and commands outside every owned workspace are not questioned.
+    The host's own permission system and sandbox still govern everything EOS stays silent on.
 
 Host limits (from the hosts' hook documentation)
   * Codex does not implement `ask`; it would run the call. EOS answers `deny`.
@@ -80,6 +93,11 @@ def under(path, parent) -> bool:
 def absolute(path: str, cwd: str) -> str:
     # NTFS stream and trailing-dot spellings name the same file.
     path = re.sub(r"::\$DATA$", "", os.path.expanduser(str(path)), flags=re.I)
+    if os.name == "nt":
+        # Git Bash and WSL spell a drive as /c/x, /mnt/c/x or /cygdrive/c/x.
+        drive = re.match(r"^/(?:mnt/|cygdrive/)?([A-Za-z])(?:/(.*))?$", path.replace("\\", "/"))
+        if drive:
+            path = f"{drive.group(1).upper()}:/{drive.group(2) or ''}"
     if not os.path.isabs(path):
         path = os.path.join(cwd, path)
     parts = [p if set(p) <= {"."} else p.rstrip(". ") for p in path.replace("\\", "/").split("/")]
@@ -113,6 +131,13 @@ def surface(path: str, home: Path) -> None:
              home / ".codex" / "hooks.json", home / ".codex" / "config.toml"]
     if any(norm(path) == norm(item) for item in hooks):
         raise Verdict("ask", "this host configuration can remove the EOS guard")
+
+
+# The shell RUNS apply_patch only when it is a command word. Text that names it (an echo, a heredoc
+# body, a grep pattern, a commit message) is not a patch and has no file for EOS to read.
+PATCH_INVOCATION = re.compile(
+    r"(?:^|[;&|(]|\n|\s-l?c\s+[\"']?|\b(?:xargs|env|time|sudo|exec|nohup|command)\s+(?:\S+=\S+\s+)*)"
+    r"[ \t]*(?:[\w.:\\/-]*[\\/])?apply_patch(?:\.\w+)?(?=\s|$|[\"'])")
 
 
 def targets(tool: str, tool_input: dict) -> list:
@@ -231,6 +256,110 @@ def shell(command: str, workspace: str, kind: str = "") -> None:
         raise Verdict("ask", "Node.js is not available, so EOS cannot inspect a command naming its own state")
 
 
+READ_ONLY_HEAD = re.compile(
+    r"^\s*(?:ls|dir|cat|type|head|tail|wc|pwd|echo|grep|rg|diff|cmp|stat|file|which|where|"
+    r"git\s+(?:status|diff|log|show|rev-parse|ls-files|blame))(?=\s|$)")
+# Without Node nothing parses the command, so a read is only a single plain read verb.
+UNSAFE_SYNTAX = re.compile(r"[;&|`<>\n\r]|\$\(|--output|--out-file|--pre\b|--ext-diff")
+# The one inline-Python form accepted as a read: a bare print of literals. No calls, no names with
+# underscores, no imports; a scan of anything richer cannot prove the code only reads.
+TRIVIAL_PRINT = re.compile(r"""^\s*python3?\s+-c\s+(?:"print\([0-9A-Za-z .,+*/'-]*\)"|'print\([0-9A-Za-z .,+*/"-]*\)')\s*$""")
+STATE_TOOL = re.compile(r"work_state\.py")
+STATE_HANDOVER = re.compile(r"--takeover|(?<![\w-])(?:close|finish|release)(?![\w-])", re.I)
+
+
+def who(held: dict) -> str:
+    """The owner's session id is the credential work_state checks, so a prompt shows only its start."""
+    owner = str(held.get("owner") or "another")
+    return owner if len(owner) <= 6 else owner[:6] + "…"
+
+
+def foreign_owner(workspace: str, session: str) -> dict:
+    return run_tool(workspace, "write_gate.py", "owner", "--workspace", workspace, "--session", session)
+
+
+def classify_shell(command: str, workspace: str) -> dict | None:
+    node = nexus_node(workspace)
+    if not node:
+        return None
+    try:
+        result = subprocess.run([node, os.path.join(TOOLS, "shell_surface.mjs")],
+                                input=json.dumps({"command": command, "workspace": workspace, "mode": "classify"}),
+                                capture_output=True, text=True, encoding="utf-8",
+                                timeout=min(30, remaining()), cwd=TOOLS)
+        value = json.loads(result.stdout)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def mentioned_workspaces(command: str) -> list:
+    """Registered workspace roots the command text names, in any slash spelling (C:/x, C:\\x, /c/x, /mnt/c/x)."""
+    try:
+        data = json.loads((Path(ep.EOS_HOME) / "workspaces.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    text = command.replace("\\", "/").lower()
+    found = []
+    for item in data.get("workspaces", []) if isinstance(data, dict) else []:
+        root = str(item.get("path") or "") if isinstance(item, dict) else ""
+        slash = root.replace("\\", "/").lower().rstrip("/")
+        if not slash:
+            continue
+        variants = {slash}
+        drive = re.match(r"^([a-z]):(/.*)?$", slash)
+        if drive:
+            rest = drive.group(2) or ""
+            variants |= {f"/{drive.group(1)}{rest}", f"/mnt/{drive.group(1)}{rest}", f"/cygdrive/{drive.group(1)}{rest}"}
+        # The name must end there: C:/ws is not C:/ws2 or C:/ws-old.
+        if any(re.search(re.escape(v) + r"(?=$|[/\s\"'`;&|)<>])", text) for v in variants):
+            found.append(root)
+    return found
+
+
+def shell_ownership(command: str, cwd: str, session: str) -> None:
+    """Hold a shell write to the objective ownership Edit/Write already honour.
+
+    Named targets are judged by the workspace they fall in. A command whose effects cannot be named
+    is judged by the workspace of its working directory and by every registered workspace its text
+    names. Ownership held by an unreadable state record counts as held."""
+    here = nexus_event.hook_workspace({"cwd": cwd})
+    if here is not None and STATE_TOOL.search(command) and STATE_HANDOVER.search(command):
+        held = foreign_owner(str(here), session)
+        if held.get("owned"):
+            raise Verdict("ask", f"EOS write gate: work task is owned by session {who(held)}; taking it over "
+                                 f"or closing it is a person's decision, not a command an agent runs for itself")
+    if TRIVIAL_PRINT.match(command):
+        return
+    verdict = classify_shell(command, str(here) if here else cwd)
+    if verdict is not None and verdict.get("effect") == "allow" and not verdict.get("targets"):
+        return  # reads only: never a prompt
+    if verdict is None and READ_ONLY_HEAD.match(command) and not UNSAFE_SYNTAX.search(command):
+        return
+    named = [item for item in (verdict or {}).get("targets") or [] if item and not item.startswith("<")]
+    if named:
+        for item in named:
+            full = absolute(item, cwd)
+            folder = os.path.dirname(full)
+            while folder and not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+                folder = os.path.dirname(folder)
+            owner = nexus_event.hook_workspace({"cwd": folder}) if folder else None
+            if not owner or not under(full, owner):
+                continue  # not an EOS workspace: the host decides
+            held = foreign_owner(str(owner), session)
+            if held.get("owned"):
+                raise Verdict("ask", f"EOS write gate: work task is owned by session {who(held)}; "
+                                     f"this shell command writes {item}, which Edit/Write would also refuse")
+        return
+    roots = ([str(here)] if here is not None else []) + [r for r in mentioned_workspaces(command)
+                                                         if here is None or norm(r) != norm(str(here))]
+    for root in roots:
+        held = foreign_owner(root, session)
+        if held.get("owned"):
+            raise Verdict("ask", f"EOS write gate: work task is owned by session {who(held)}; this command's "
+                                 f"file effects cannot be determined, so it is held like an Edit/Write would be")
+
+
 def nexus_node(workspace: str = "") -> str:
     """Node from PATH only: never one that sits in the repository being worked on."""
     configured = os.environ.get("EOS_NODE", "")
@@ -281,10 +410,17 @@ def judge(host: str, payload: dict) -> None:
             if not resource.strip():
                 raise Verdict("deny", "EOS cannot see which command this call runs")
             shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""))
+            shell_ownership(resource, cwd, session)
             decision = ""
-            if re.search(r"\bapply_patch\b", resource):
+            if PATCH_INVOCATION.search(resource):
                 # A patch handed to the shell edits files like the patch tool does.
-                for item in targets("apply_patch", {"command": resource}):
+                try:
+                    patched = targets("apply_patch", {"command": resource})
+                except Verdict as unreadable:
+                    # Text the shell carries is not the patch tool's own input: when it cannot be read
+                    # as a patch, a person decides rather than the guard refusing outright.
+                    raise Verdict("ask", unreadable.reason)
+                for item in patched:
                     surface(absolute(item, cwd), Path.home())
         else:
             decision = ""

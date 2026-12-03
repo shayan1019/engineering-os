@@ -1183,6 +1183,20 @@ namespace Eos.Nexus
             double milliseconds = (Stopwatch.GetTimestamp() - began) * 1000.0 / Stopwatch.Frequency;
             renderCount++;
             renderMaxMs = Math.Max(renderMaxMs, milliseconds);
+            if (renderCount > 1) renderSteadyMaxMs = Math.Max(renderSteadyMaxMs, milliseconds); // the first call pays JIT
+        }
+
+        // Where the time of a full state render goes: worst single call per section, reported in the perf output.
+        private double renderSteadyMaxMs;
+        private readonly Dictionary<string, double> sectionMaxMs = new Dictionary<string, double>();
+
+        private void Timed(string name, Action work)
+        {
+            long began = Stopwatch.GetTimestamp();
+            work();
+            double ms = (Stopwatch.GetTimestamp() - began) * 1000.0 / Stopwatch.Frequency;
+            double previous;
+            if (!sectionMaxMs.TryGetValue(name, out previous) || ms > previous) sectionMaxMs[name] = ms;
         }
 
         private void RenderStateCore()
@@ -1201,13 +1215,13 @@ namespace Eos.Nexus
                 displayed = last.Events.Where(x => active.Contains(x.Project + "\0" + x.Host + "\0" + x.Session)).ToList();
             }
             else displayed = last.Events.Where(info.Contains).ToList();
-            RenderDiscipline(mode);
-            graph = BuildGraph(displayed, mode);
-            RenderSkills();
-            PopulateAgents();
-            RenderRuntime();
-            RenderTimeline();
-            RenderSelection(false);
+            Timed("discipline", () => RenderDiscipline(mode));
+            Timed("graph", () => graph = BuildGraph(displayed, mode));
+            Timed("skills", RenderSkills);
+            Timed("agents", PopulateAgents);
+            Timed("runtime", RenderRuntime);
+            Timed("timeline", RenderTimeline);
+            Timed("selection", () => RenderSelection(false));
             var security = displayed.Where(x => x.IsSecurity).ToList();
             Func<Observation, string> outcome = x => x.Verdict.Length > 0 ? x.Verdict : x.Status == "DENIED" ? "DENY" : x.Status;
             int allow = security.Count(x => outcome(x) == "ALLOW" || outcome(x) == "NO_OBJECTION");
@@ -2205,7 +2219,7 @@ namespace Eos.Nexus
                         { "securityDenials", displayed.Count(x => x.IsSecurity && (x.Verdict == "DENY" || x.Status == "DENIED")) },
                         { "activeNodesAtExit", graph.Count(x => x.Active) },
                         { "logicalCpus", Environment.ProcessorCount },
-                        { "renderStateCount", renderCount }, { "renderStateMaxMs", renderMaxMs },
+                        { "renderStateCount", renderCount }, { "renderStateMaxMs", renderMaxMs }, { "renderStateSteadyMaxMs", renderSteadyMaxMs }, { "renderSectionMaxMs", new Dictionary<string, object>(sectionMaxMs.ToDictionary(x => x.Key, x => (object)x.Value)) },
                         { "heartbeatGapMaxMs", heartbeatGapMaxMs },
                         { "uiScale", UiScale.Factor }, { "clientWidth", ClientSize.Width }, { "clientHeight", ClientSize.Height },
                         { "scrollMinHeight", scroller.AutoScrollMinSize.Height }, { "scrollMinWidth", scroller.AutoScrollMinSize.Width },

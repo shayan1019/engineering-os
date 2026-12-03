@@ -239,7 +239,17 @@ namespace Eos.Nexus
                 Scope = "catalog + " + scopeName.ToLowerInvariant() };
             var skillIndex = Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX"));
             bool catalogKnown = Wire.String(skillIndex, "state") == "discovered";
-            skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
+            // Global and workspace catalogs are different scopes; one number would hide which it counts.
+            var counters = Wire.Map(Wire.Get(skillIndex, "counters"));
+            if (catalogKnown && counters != null && Wire.Count(counters, "entries") != null)
+            {
+                // One row (the card has five lines): each number is labelled by its scope. Collisions and the
+                // host-loadable state are in the detail panel.
+                skills.Add("CAT", t("catalog ws / global / unique", "katalog çalışma/genel/benzersiz"),
+                    Number(Wire.Count(counters, "workspace")) + " / " + Number(Wire.Count(counters, "global")) + " / " + Number(Wire.Count(counters, "unique")));
+            }
+            else
+                skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
             bool truncated = false;
             Dictionary<string, SkillObservation> union = null;
             if (scope.Available && !scope.Single) union = SkillRows(scope, out truncated);
@@ -388,8 +398,8 @@ namespace Eos.Nexus
         private static string Header(CardData card, ScopeInfo scope, Func<string, string, string> t)
         {
             var sb = new StringBuilder(card.Title).AppendLine();
-            sb.AppendLine(t("Scope tags: CAT = global catalog/registry · GLB = global observation · ",
-                "Kapsam: CAT = genel katalog/kayıt · GLB = genel gözlem · ")
+            sb.AppendLine(t("Scope tags: WSP = workspace catalog · CAT = global catalog/registry · HST = host loader evidence · GLB = global observation · ",
+                "Kapsam: WSP = çalışma alanı kataloğu · CAT = genel katalog/kayıt · HST = host yükleyici kanıtı · GLB = genel gözlem · ")
                 + "SES = " + t("selected session", "seçili oturum") + " · ALL = "
                 + t("all live sessions", "tüm canlı oturumlar") + " · STR = " + t("observer stream", "gözlemci akışı"));
             sb.AppendLine(t("Session scope in view", "Görünümdeki oturum kapsamı") + ": " + scope.Label);
@@ -411,6 +421,16 @@ namespace Eos.Nexus
             var sb = new StringBuilder(Header(card, scope, t));
             sb.AppendLine(t("Selected is a router/host choice. LOADED, IN_USE and COMPLETED require host evidence.",
                 "SELECTED yönlendirici/host seçimidir. LOADED, IN_USE ve COMPLETED host kanıtı gerektirir."));
+            var counters = Wire.Map(Wire.Get(Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX")), "counters"));
+            if (counters != null && Wire.Count(counters, "entries") != null)
+            {
+                sb.AppendLine(t("Workspace catalog (project skills)", "Çalışma alanı kataloğu (proje becerileri)") + ": " + Number(Wire.Count(counters, "workspace")));
+                sb.AppendLine(t("Global catalog (user-level roots)", "Genel katalog (kullanıcı kökleri)") + ": " + Number(Wire.Count(counters, "global")));
+                sb.AppendLine(t("Unique skill names", "Benzersiz beceri adı") + ": " + Number(Wire.Count(counters, "unique"))
+                    + " (" + t("entries", "kayıt") + " " + Number(Wire.Count(counters, "entries")) + ")");
+                sb.AppendLine(t("Name collisions", "Ad çakışmaları") + ": " + Number(Wire.Count(counters, "collisions")));
+                sb.AppendLine(t("Host-loadable", "Host'ta yüklenebilir") + ": " + Unknown + " — " + (Wire.String(counters, "hostLoadableReason") ?? ""));
+            }
             sb.AppendLine(t("Open the Skills tab for the searchable list and per-skill evidence.",
                 "Aranabilir liste ve beceri başına kanıt için Beceriler sekmesini açın."));
             return sb.ToString();

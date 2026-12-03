@@ -43,10 +43,13 @@ jobs:
           python engine/tools/completion.py selftest
           python engine/tools/test_gate_binding.py
           python engine/tools/test_host_guard.py
+          python engine/tools/test_shell_ownership.py
+          python engine/tools/test_guardian_bounded.py
           python engine/tools/test_claude_route_hook.py
           python engine/tools/scope_install.py selftest
           python engine/router/routing_eval.py
           python engine/router/test_project_preference.py
+          python engine/router/test_project_context.py
           python engine/tools/test_skill_command_only.py
       - name: Activation plugin test (automatic EOS activation)
         run: node engine/host-plugins/opencode/eos-activation.test.mjs

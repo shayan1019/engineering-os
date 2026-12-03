@@ -221,6 +221,7 @@ Product
   open <path> [--host opencode|claude|codex|cursor|blackbox] [--no-integrate] [--print] [--json]
                                        integrate a project and start a host there
   workspace add <path> [--name N] | list [--json] | remove <id> | relocate <id> <path>
+  workspace migrate [path] [--check] [--rollback [stamp]]   bring workspace mirrors to the active engine (backed up)
                                        project identity and relocation-safe registry
   hosts detect | doctor [--json]       which AI hosts exist and what they can really do
   nexus [--workspace PATH]             open the active Windows NEXUS desktop app
@@ -588,6 +589,53 @@ fn doctor_product(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
         ));
     }
 
+    // 7b. a workspace mirror must not shadow the active engine: same version, same files
+    {
+        let manifest = ws.join(".agents").join(".eos-install.json");
+        if manifest.is_file() {
+            let mirror_version = fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from));
+            let active = cfg.active_version.clone().unwrap_or_default();
+            let mut drift: Vec<String> = Vec::new();
+            for (dir, mirror_dir) in [("tools", "tools"), ("router", "router")] {
+                let engine_dir = engine.root.join(dir);
+                let mirror_path = ws.join(".agents").join(mirror_dir);
+                if let Ok(entries) = fs::read_dir(&engine_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let counterpart = mirror_path.join(&name);
+                        if !counterpart.is_file() || !entry.path().is_file() {
+                            continue;
+                        }
+                        match (fs::read(entry.path()), fs::read(&counterpart)) {
+                            (Ok(a), Ok(b)) if a != b => {
+                                drift.push(format!("{dir}/{}", name.to_string_lossy()))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let version_ok = mirror_version.as_deref() == Some(active.as_str());
+            if version_ok && drift.is_empty() {
+                checks.push(("PASS".into(), "workspace mirror".into(),
+                    format!("{} matches the active engine {active}", ws.join(".agents").display())));
+            } else {
+                failures += 1;
+                let shown = drift.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                checks.push(("FAIL".into(), "workspace mirror".into(), format!(
+                    "mirror is {} but the active engine is {active}; {} file(s) differ{}. Run: eos workspace migrate (backed up, keeps your skills and rules)",
+                    mirror_version.unwrap_or_else(|| "unversioned".into()), drift.len(),
+                    if shown.is_empty() { String::new() } else { format!(" ({shown})") })));
+            }
+        } else {
+            checks.push(("PASS".into(), "workspace mirror".into(),
+                "no workspace mirror; the active engine is the only EOS source".into()));
+        }
+    }
+
     // 8. install location is independent of user data
     let install_dir = cfg
         .versions
@@ -829,6 +877,71 @@ fn cmd_workspace(args: &Args) -> i32 {
                     1
                 }
             }
+        }
+        "migrate" => {
+            // Bring workspace mirrors (program files only) to the active engine, with backup,
+            // or put one back with --rollback [stamp]. Skills, rules and registry are never touched.
+            let active = paths::load_config().active_version.unwrap_or_default();
+            let engine = match paths::resolve_engine() {
+                Ok(e) => e,
+                Err(e) => {
+                    warn!("BLOCKED: {e}");
+                    return 1;
+                }
+            };
+            // `--check C:\ws` makes the parser take the path as the flag's value.
+            let path_arg = args.positionals.get(1).cloned()
+                .or_else(|| if args.has("check") { args.value("check").filter(|v| !v.is_empty() && v != "true") } else { None })
+                .or_else(|| if args.has("rollback") && args.value("rollback").map_or(false, |v| Path::new(&v).join(".agents").is_dir()) { args.value("rollback") } else { None });
+            if path_arg.is_none() && (args.has("check") || args.has("rollback")) {
+                warn!("BLOCKED: --check and --rollback need a workspace path: eos workspace migrate <path> --check");
+                return 2;
+            }
+            if let Some(path) = path_arg.as_ref() {
+                let target = Path::new(path).join(".agents");
+                if args.has("rollback") {
+                    let stamp = args.value("rollback").filter(|v| !v.is_empty() && v != "true");
+                    return match install::rollback_local(&target, stamp.as_deref()) {
+                        Ok(n) => {
+                            say!("PASS: {n} file(s) restored in {}", target.display());
+                            0
+                        }
+                        Err(e) => {
+                            warn!("BLOCKED: {e}");
+                            1
+                        }
+                    };
+                }
+                if args.has("check") {
+                    let have = std::fs::read_to_string(target.join(".eos-install.json")).ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from));
+                    say!("{}: mirror {} vs active {active}", target.display(), have.clone().unwrap_or_else(|| "none".into()));
+                    return if have.as_deref() == Some(active.as_str()) { 0 } else { 1 };
+                }
+                return match install::install_local_scoped(&engine, &target, &active, true, install::PROGRAM_MAP) {
+                    Ok(r) => {
+                        say!("PASS: {} -> {active}: {} written, {} identical{}", target.display(), r.written, r.unchanged,
+                            r.backup_dir.map(|d| format!(", backup {d}")).unwrap_or_default());
+                        0
+                    }
+                    Err(e) => {
+                        warn!("BLOCKED: {e}");
+                        1
+                    }
+                };
+            }
+            let mut failed = 0;
+            for o in install::migrate_registered_mirrors(&engine, &active) {
+                match o.result {
+                    Ok(r) => say!("PASS: {} {} -> {active}: {} written", o.workspace, o.from.unwrap_or_else(|| "unversioned".into()), r.written),
+                    Err(e) => {
+                        failed += 1;
+                        warn!("BLOCKED: {}: {e}", o.workspace);
+                    }
+                }
+            }
+            if failed == 0 { 0 } else { 1 }
         }
         "list" => {
             let missing = workspace::mark_missing();

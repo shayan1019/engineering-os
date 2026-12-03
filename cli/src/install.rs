@@ -376,6 +376,15 @@ fn build_and_activate(
     write_engine_baseline(final_dir, version, &engine_entries)
         .map_err(|e| format!("version {version} is active and verified, but its gate baseline failed: {e}"))?;
     repin_hooks(final_dir, version);
+    for outcome in migrate_registered_mirrors(&final_dir.join("engine"), version) {
+        match &outcome.result {
+            Ok(r) if r.written == 0 => {}
+            Ok(r) => eprintln!("mirror: {} {} -> {version} ({} file(s), backup {})", outcome.workspace,
+                outcome.from.clone().unwrap_or_else(|| "unversioned".into()), r.written,
+                r.backup_dir.clone().unwrap_or_else(|| "none".into())),
+            Err(e) => eprintln!("mirror: {} left unchanged ({e})", outcome.workspace),
+        }
+    }
     Ok(InstallReport {
         version: version.to_string(),
         version_dir: final_dir.display().to_string(),
@@ -868,6 +877,54 @@ pub fn install_local(
     version: &str,
     force: bool,
 ) -> Result<LocalReport, String> {
+    install_local_scoped(source, target, version, force, LOCAL_MAP)
+}
+
+/// Program files only. A workspace's skills, rules (`core`), agents and registry are the user's;
+/// an automatic migration never rewrites them, only the engine code that runs the guard and router.
+pub const PROGRAM_MAP: &[(&str, &str)] = &[("tools", "tools"), ("router", "router")];
+
+const RESTORE_FILE: &str = "restore.json";
+
+#[derive(Serialize, serde::Deserialize, Default)]
+struct RestoreRecord {
+    version_before: Option<String>,
+    replaced: Vec<String>,
+    created: Vec<String>,
+}
+
+/// One planned change: where, what bytes, and whether a file is replaced (needs a backup).
+struct Change {
+    rel: String,
+    to: PathBuf,
+    bytes: Vec<u8>,
+    replaces: bool,
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!(
+        "{}.eos-tmp",
+        path.extension().and_then(|e| e.to_str()).unwrap_or("")
+    ));
+    fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("replace {}: {e}", path.display())
+    })
+}
+
+/// Plan first, back up, then apply; any failure restores every file already touched, so a
+/// workspace is never left half old and half new. Running it again changes nothing.
+pub fn install_local_scoped(
+    source: &Path,
+    target: &Path,
+    version: &str,
+    force: bool,
+    map: &[(&str, &str)],
+) -> Result<LocalReport, String> {
     let engine = if source.join("engine").join("tools").join("quality_gate.py").is_file() {
         source.join("engine")
     } else {
@@ -881,13 +938,10 @@ pub fn install_local(
     }
     fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {e}", target.display()))?;
 
-    let stamp = paths::now_iso().replace([':', '-'], "");
-    let backup_dir = target.join(format!("_eos-backup-{stamp}"));
-    let mut written = 0usize;
+    // Phase 1: plan, touching nothing.
+    let mut plan: Vec<Change> = Vec::new();
     let mut unchanged = 0usize;
-    let mut backed_up: Vec<String> = Vec::new();
-
-    for (src_rel, dst_rel) in LOCAL_MAP {
+    for (src_rel, dst_rel) in map {
         let src_root = engine.join(src_rel);
         if !src_root.is_dir() {
             continue;
@@ -905,67 +959,202 @@ pub fn install_local(
                 continue;
             }
             let new_bytes = fs::read(&from).map_err(|e| format!("read {}: {e}", from.display()))?;
-            if let Ok(existing) = fs::read(&to) {
-                if existing == new_bytes {
-                    unchanged += 1;
-                    continue;
+            match fs::read(&to) {
+                Ok(existing) if existing == new_bytes => unchanged += 1,
+                Ok(_) => {
+                    if !force {
+                        return Err(format!(
+                            "{} differs from the canonical copy. Re-run with --force to replace it \
+                             (the previous file is backed up first).",
+                            to.display()
+                        ));
+                    }
+                    plan.push(Change { rel: format!("{dst_rel}/{rel_s}"), to, bytes: new_bytes, replaces: true });
                 }
-                if !force {
-                    return Err(format!(
-                        "{} differs from the canonical copy. Re-run with --force to replace it \
-                         (the previous file is backed up first).",
-                        to.display()
-                    ));
-                }
-                let backup_path = backup_dir.join(dst_rel).join(&rel);
-                if let Some(parent) = backup_path.parent() {
-                    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-                }
-                fs::copy(&to, &backup_path).map_err(|e| e.to_string())?;
-                backed_up.push(format!("{dst_rel}/{rel_s}"));
+                Err(_) => plan.push(Change { rel: format!("{dst_rel}/{rel_s}"), to, bytes: new_bytes, replaces: false }),
             }
-            if let Some(parent) = to.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::write(&to, &new_bytes).map_err(|e| format!("write {}: {e}", to.display()))?;
-            written += 1;
         }
     }
 
-    // A record of what a local install owns, so it can be diffed or repaired.
-    #[derive(Serialize)]
-    struct LocalManifest<'a> {
-        schema: u32,
-        version: &'a str,
-        installed_at: String,
-        target: String,
-        mapping: Vec<String>,
+    let manifest_path = target.join(".eos-install.json");
+    let version_before = fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from));
+    let mapping_now: Vec<String> = map.iter().map(|(s, d)| format!("{s} -> {d}")).collect();
+    let previous_mapping: Vec<String> = fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("mapping").cloned())
+        .and_then(|m| serde_json::from_value(m).ok())
+        .unwrap_or_default();
+    let mut mapping = previous_mapping;
+    for item in &mapping_now {
+        if !mapping.contains(item) {
+            mapping.push(item.clone());
+        }
     }
-    let manifest = LocalManifest {
-        schema: paths::SCHEMA,
-        version,
-        installed_at: paths::now_iso(),
-        target: target.display().to_string(),
-        mapping: LOCAL_MAP
-            .iter()
-            .map(|(s, d)| format!("{s} -> {d}"))
-            .collect(),
-    };
-    paths::write_json(&target.join(".eos-install.json"), &manifest)?;
+    let manifest_changes = version_before.as_deref() != Some(version) || !manifest_path.is_file();
+    if plan.is_empty() && !manifest_changes {
+        return Ok(LocalReport {
+            target: target.display().to_string(),
+            runtime_mode: "in-place".into(),
+            written: 0,
+            unchanged,
+            backed_up: Vec::new(),
+            backup_dir: None,
+        });
+    }
 
-    let backup_dir = if backed_up.is_empty() {
-        None
-    } else {
-        Some(&backup_dir)
-    };
+    // Phase 2: back up what will be replaced.
+    let stamp = paths::now_iso().replace([':', '-'], "");
+    let backup_dir = target.join(format!("_eos-backup-{stamp}"));
+    let mut backed_up: Vec<String> = Vec::new();
+    let mut record = RestoreRecord { version_before: version_before.clone(), ..Default::default() };
+    for change in plan.iter().filter(|c| c.replaces) {
+        let backup_path = backup_dir.join(&change.rel);
+        if let Some(parent) = backup_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::copy(&change.to, &backup_path)
+            .map_err(|e| format!("backup {}: {e}", change.to.display()))?;
+        backed_up.push(change.rel.clone());
+        record.replaced.push(change.rel.clone());
+    }
+    for change in plan.iter().filter(|c| !c.replaces) {
+        record.created.push(change.rel.clone());
+    }
+    if manifest_path.is_file() {
+        fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+        fs::copy(&manifest_path, backup_dir.join(".eos-install.json")).map_err(|e| e.to_string())?;
+    }
+    if !plan.is_empty() || manifest_changes {
+        fs::create_dir_all(&backup_dir).map_err(|e| e.to_string())?;
+        paths::write_json(&backup_dir.join(RESTORE_FILE), &record)?;
+    }
+
+    // Phase 3: apply, undoing everything if any step fails.
+    let mut applied = 0usize;
+    let mut failure: Option<String> = None;
+    for change in &plan {
+        if let Err(e) = write_atomically(&change.to, &change.bytes) {
+            failure = Some(e);
+            break;
+        }
+        applied += 1;
+    }
+    if failure.is_none() {
+        #[derive(Serialize)]
+        struct LocalManifest<'a> {
+            schema: u32,
+            version: &'a str,
+            installed_at: String,
+            target: String,
+            mapping: Vec<String>,
+        }
+        let manifest = LocalManifest {
+            schema: paths::SCHEMA,
+            version,
+            installed_at: paths::now_iso(),
+            target: target.display().to_string(),
+            mapping,
+        };
+        if let Err(e) = paths::write_json(&manifest_path, &manifest) {
+            failure = Some(e);
+        }
+    }
+    if let Some(error) = failure {
+        let undone = restore_from(target, &backup_dir, &record, plan.iter().take(applied + 1).map(|c| c.rel.as_str()));
+        return Err(format!("{error}; the workspace was restored ({undone} file(s) put back)"));
+    }
     Ok(LocalReport {
         target: target.display().to_string(),
         runtime_mode: "in-place".into(),
-        written,
+        written: plan.len(),
         unchanged,
-        backed_up,
-        backup_dir: backup_dir.map(|p| p.display().to_string()),
+        backed_up: backed_up.clone(),
+        backup_dir: if plan.is_empty() && backed_up.is_empty() { None } else { Some(backup_dir.display().to_string()) },
     })
+}
+
+fn restore_from<'a>(
+    target: &Path,
+    backup_dir: &Path,
+    record: &RestoreRecord,
+    touched: impl Iterator<Item = &'a str>,
+) -> usize {
+    let mut restored = 0usize;
+    for rel in touched {
+        let path = target.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if record.replaced.iter().any(|r| r == rel) {
+            if fs::copy(backup_dir.join(rel), &path).is_ok() {
+                restored += 1;
+            }
+        } else if record.created.iter().any(|r| r == rel) && fs::remove_file(&path).is_ok() {
+            restored += 1;
+        }
+    }
+    let saved = backup_dir.join(".eos-install.json");
+    let manifest = target.join(".eos-install.json");
+    if saved.is_file() {
+        let _ = fs::copy(&saved, &manifest);
+    } else if record.version_before.is_none() {
+        let _ = fs::remove_file(&manifest);
+    }
+    restored
+}
+
+/// Put a workspace back exactly as it was before one local install. `stamp` is the backup folder
+/// name suffix; with none, the newest backup is used.
+pub fn rollback_local(target: &Path, stamp: Option<&str>) -> Result<usize, String> {
+    let mut folders: Vec<PathBuf> = fs::read_dir(target)
+        .map_err(|e| format!("cannot read {}: {e}", target.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("_eos-backup-")).unwrap_or(false)
+                && p.join(RESTORE_FILE).is_file()
+        })
+        .collect();
+    folders.sort();
+    let chosen = match stamp {
+        Some(s) => folders.into_iter().find(|p| p.file_name().and_then(|n| n.to_str()) == Some(&format!("_eos-backup-{s}"))),
+        None => folders.pop(),
+    }
+    .ok_or_else(|| "no local-install backup to roll back to".to_string())?;
+    let record: RestoreRecord = paths::read_json_or_default(&chosen.join(RESTORE_FILE));
+    let all: Vec<String> = record.replaced.iter().chain(record.created.iter()).cloned().collect();
+    Ok(restore_from(target, &chosen, &record, all.iter().map(|s| s.as_str())))
+}
+
+pub struct MigrationOutcome {
+    pub workspace: String,
+    pub from: Option<String>,
+    pub result: Result<LocalReport, String>,
+}
+
+/// Bring every registered workspace that carries an EOS mirror to `version`, program files only.
+/// A workspace without a mirror, a missing folder and an already-current mirror are left alone.
+pub fn migrate_registered_mirrors(engine_source: &Path, version: &str) -> Vec<MigrationOutcome> {
+    let mut out = Vec::new();
+    for entry in crate::workspace::load_registry().workspaces {
+        let target = PathBuf::from(&entry.path).join(".agents");
+        let manifest = target.join(".eos-install.json");
+        if entry.missing || !manifest.is_file() {
+            continue;
+        }
+        let from = fs::read_to_string(&manifest)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from));
+        out.push(MigrationOutcome {
+            workspace: entry.path.clone(),
+            from,
+            result: install_local_scoped(engine_source, &target, version, true, PROGRAM_MAP),
+        });
+    }
+    out
 }
 
 /// Record the installed engine as a baseline in the `HASHES.txt` format the
@@ -1002,4 +1191,89 @@ pub fn write_engine_baseline(
     });
     paths::write_json(&dir.join("SNAPSHOT.json"), &meta)?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod local_migration_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("eos-mig-{tag}-{}-{}", std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn engine(root: &Path, body: &str) -> PathBuf {
+        let e = root.join("engine");
+        fs::create_dir_all(e.join("tools")).unwrap();
+        fs::create_dir_all(e.join("router")).unwrap();
+        fs::write(e.join("tools").join("quality_gate.py"), body).unwrap();
+        fs::write(e.join("tools").join("host_guard.py"), body).unwrap();
+        fs::write(e.join("router").join("route_task.py"), body).unwrap();
+        e
+    }
+
+    fn tree(dir: &Path) -> String {
+        let mut rels = Vec::new();
+        collect(dir, dir, &mut rels, false).unwrap();
+        rels.sort();
+        rels.iter().filter(|r| !r.to_string_lossy().contains("_eos-backup-"))
+            .map(|r| format!("{}={}", r.display(), fs::read_to_string(dir.join(r)).unwrap_or_default()))
+            .collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn migrate_is_idempotent_keeps_user_files_and_rolls_back() {
+        let root = scratch("a");
+        let e = engine(&root, "new");
+        let ws = root.join("ws").join(".agents");
+        fs::create_dir_all(ws.join("tools")).unwrap();
+        fs::create_dir_all(ws.join("skills").join("mine")).unwrap();
+        fs::write(ws.join("tools").join("host_guard.py"), "old").unwrap();
+        fs::write(ws.join("skills").join("mine").join("SKILL.md"), "mine").unwrap();
+        fs::write(ws.join(".eos-install.json"), r#"{"version":"old","mapping":[]}"#).unwrap();
+        let before = tree(&ws);
+
+        let first = install_local_scoped(&e, &ws, "9.9.9", true, PROGRAM_MAP).unwrap();
+        assert!(first.written > 0 && first.backup_dir.is_some());
+        assert_eq!(fs::read_to_string(ws.join("tools").join("host_guard.py")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(ws.join("skills").join("mine").join("SKILL.md")).unwrap(), "mine");
+
+        let second = install_local_scoped(&e, &ws, "9.9.9", true, PROGRAM_MAP).unwrap();
+        assert_eq!(second.written, 0);
+        assert!(second.backup_dir.is_none());
+
+        rollback_local(&ws, None).unwrap();
+        assert_eq!(tree(&ws), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failure_part_way_restores_every_file() {
+        let root = scratch("b");
+        let e = engine(&root, "new");
+        let ws = root.join("ws").join(".agents");
+        fs::create_dir_all(ws.join("tools")).unwrap();
+        fs::create_dir_all(ws.join("router").join("route_task.py")).unwrap(); // a directory blocks the write
+        fs::write(ws.join("tools").join("host_guard.py"), "old").unwrap();
+        fs::write(ws.join(".eos-install.json"), r#"{"version":"old","mapping":[]}"#).unwrap();
+        let before = tree(&ws);
+        assert!(install_local_scoped(&e, &ws, "9.9.9", true, PROGRAM_MAP).is_err());
+        assert_eq!(tree(&ws), before);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn without_force_a_differing_file_is_refused_and_nothing_changes() {
+        let root = scratch("c");
+        let e = engine(&root, "new");
+        let ws = root.join("ws").join(".agents");
+        fs::create_dir_all(ws.join("tools")).unwrap();
+        fs::write(ws.join("tools").join("host_guard.py"), "old").unwrap();
+        let before = tree(&ws);
+        assert!(install_local_scoped(&e, &ws, "9.9.9", false, PROGRAM_MAP).is_err());
+        assert_eq!(tree(&ws), before);
+        let _ = fs::remove_dir_all(&root);
+    }
 }
