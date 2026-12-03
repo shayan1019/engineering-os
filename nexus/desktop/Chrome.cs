@@ -126,9 +126,16 @@ namespace Eos.Nexus
         }
 
         private readonly Dictionary<string, int> counts = new Dictionary<string, int>();
-        private string selected = "";
+        private string selected = "", current = "";
         private int hot = -1;
         internal event Action<string> Changed;
+
+        // Host group of the session being shown; marked even when no tab filter is chosen ("all hosts").
+        internal string Current
+        {
+            get { return current; }
+            set { value = value ?? ""; if (current != value) { current = value; Invalidate(); } }
+        }
 
         internal HostTabs()
         {
@@ -207,13 +214,17 @@ namespace Eos.Nexus
             {
                 var bounds = TabBounds(i);
                 bool active = selected == Tabs[i][0];
+                bool live = !active && current == Tabs[i][0];
                 int count;
                 counts.TryGetValue(Tabs[i][0], out count);
-                var edge = active ? Palette.Cyan : i == hot ? Palette.With(Palette.Cyan, 130) : Palette.Edge;
+                var edge = active ? Palette.Cyan : live ? Palette.With(Palette.Cyan, 150) : i == hot ? Palette.With(Palette.Cyan, 130) : Palette.Edge;
                 var fill = active ? Color.FromArgb(16, 49, 62) : i == hot ? Color.FromArgb(15, 30, 46) : Palette.Panel;
                 Shape.Panel(g, bounds, fill, edge, Shape.Radius, active || (Focused && i == Math.Max(0, Array.FindIndex(Tabs, x => x[0] == selected))) ? 1.6f : 1f);
-                string label = (active ? "● " : "") + Tabs[i][1];
-                var tone = active ? Palette.Cyan : count > 0 ? Palette.Text : Palette.Muted;
+                if (active || live)
+                    using (var bar = new SolidBrush(active ? Palette.Cyan : Palette.With(Palette.Cyan, 150)))
+                        g.FillRectangle(bar, bounds.Left + UiScale.Px(14), bounds.Bottom - UiScale.Px(active ? 4 : 3), Math.Max(0, bounds.Width - UiScale.Px(28)), UiScale.Px(active ? 3 : 2));
+                string label = (active ? "● " : live ? "○ " : "") + Tabs[i][1];
+                var tone = active ? Palette.Cyan : live ? Color.FromArgb(150, 225, 240) : count > 0 ? Palette.Text : Palette.Muted;
                 var flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis;
                 TextRenderer.DrawText(g, label, Palette.Label, bounds, tone, flags);
                 if (count > 0)
