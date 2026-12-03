@@ -241,8 +241,7 @@ if ($m.skillTop[0] -notmatch '^LOADED\s+EOS Unified Engineering Discipline' -or 
 }
 if ($m.skillProbe.searchRows -ne 1) { throw 'Skill search did not narrow the list.' }
 if ($m.skillEmpty -ne '') { throw 'Skill empty state shown despite pinned skills.' }
-if ($m.discipline -notmatch '(?m)^VERIFIED
-?$') { throw 'Discipline digest from the host did not verify against the installed policy.' }
+if ($m.discipline -notmatch '(?m)^VERIFIED?$') { throw 'Discipline digest from the host did not verify against the installed policy.' }
 if ($m.discipline -notmatch '#fable-52' -or $m.discipline -notmatch '#gpt-62-astra') { throw 'Core discipline sources are missing.' }
 if ($m.coreStatus -ne 'COORDINATING') { throw "Core status should follow a started agent, was $($m.coreStatus)." }
 if (@($m.agents | Where-Object { $_ -match 'reviewer\s+·\s+STARTED' }).Count -ne 1 -or

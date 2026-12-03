@@ -260,12 +260,18 @@ READ_ONLY_HEAD = re.compile(
     r"^\s*(?:ls|dir|cat|type|head|tail|wc|pwd|echo|grep|rg|diff|cmp|stat|file|which|where|"
     r"git\s+(?:status|diff|log|show|rev-parse|ls-files|blame))(?=\s|$)")
 # Without Node nothing parses the command, so a read is only a single plain read verb.
-UNSAFE_SYNTAX = re.compile(r"[;&|`<>]|\$\(|--output|--out-file")
+UNSAFE_SYNTAX = re.compile(r"[;&|`<>\n\r]|\$\(|--output|--out-file|--pre\b|--ext-diff")
 # The one inline-Python form accepted as a read: a bare print of literals. No calls, no names with
 # underscores, no imports; a scan of anything richer cannot prove the code only reads.
 TRIVIAL_PRINT = re.compile(r"""^\s*python3?\s+-c\s+(?:"print\([0-9A-Za-z .,+*/'-]*\)"|'print\([0-9A-Za-z .,+*/"-]*\)')\s*$""")
 STATE_TOOL = re.compile(r"work_state\.py")
 STATE_HANDOVER = re.compile(r"--takeover|(?<![\w-])(?:close|finish|release)(?![\w-])", re.I)
+
+
+def who(held: dict) -> str:
+    """The owner's session id is the credential work_state checks, so a prompt shows only its start."""
+    owner = str(held.get("owner") or "another")
+    return owner if len(owner) <= 6 else owner[:6] + "…"
 
 
 def foreign_owner(workspace: str, session: str) -> dict:
@@ -305,7 +311,8 @@ def mentioned_workspaces(command: str) -> list:
         if drive:
             rest = drive.group(2) or ""
             variants |= {f"/{drive.group(1)}{rest}", f"/mnt/{drive.group(1)}{rest}", f"/cygdrive/{drive.group(1)}{rest}"}
-        if any(v in text for v in variants):
+        # The name must end there: C:/ws is not C:/ws2 or C:/ws-old.
+        if any(re.search(re.escape(v) + r"(?=$|[/\s\"'`;&|)<>])", text) for v in variants):
             found.append(root)
     return found
 
@@ -320,7 +327,7 @@ def shell_ownership(command: str, cwd: str, session: str) -> None:
     if here is not None and STATE_TOOL.search(command) and STATE_HANDOVER.search(command):
         held = foreign_owner(str(here), session)
         if held.get("owned"):
-            raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; taking it over "
+            raise Verdict("ask", f"EOS write gate: work task is owned by session {who(held)}; taking it over "
                                  f"or closing it is a person's decision, not a command an agent runs for itself")
     if TRIVIAL_PRINT.match(command):
         return
@@ -341,7 +348,7 @@ def shell_ownership(command: str, cwd: str, session: str) -> None:
                 continue  # not an EOS workspace: the host decides
             held = foreign_owner(str(owner), session)
             if held.get("owned"):
-                raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; "
+                raise Verdict("ask", f"EOS write gate: work task is owned by session {who(held)}; "
                                      f"this shell command writes {item}, which Edit/Write would also refuse")
         return
     roots = ([str(here)] if here is not None else []) + [r for r in mentioned_workspaces(command)
@@ -349,7 +356,7 @@ def shell_ownership(command: str, cwd: str, session: str) -> None:
     for root in roots:
         held = foreign_owner(root, session)
         if held.get("owned"):
-            raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; this command's "
+            raise Verdict("ask", f"EOS write gate: work task is owned by session {who(held)}; this command's "
                                  f"file effects cannot be determined, so it is held like an Edit/Write would be")
 
 

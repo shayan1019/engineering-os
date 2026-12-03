@@ -891,7 +891,8 @@ fn cmd_workspace(args: &Args) -> i32 {
             };
             // `--check C:\ws` makes the parser take the path as the flag's value.
             let path_arg = args.positionals.get(1).cloned()
-                .or_else(|| if args.has("check") { args.value("check").filter(|v| !v.is_empty() && v != "true") } else { None });
+                .or_else(|| if args.has("check") { args.value("check").filter(|v| !v.is_empty() && v != "true") } else { None })
+                .or_else(|| if args.has("rollback") && args.value("rollback").map_or(false, |v| Path::new(&v).join(".agents").is_dir()) { args.value("rollback") } else { None });
             if path_arg.is_none() && (args.has("check") || args.has("rollback")) {
                 warn!("BLOCKED: --check and --rollback need a workspace path: eos workspace migrate <path> --check");
                 return 2;

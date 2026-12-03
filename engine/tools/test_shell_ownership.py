@@ -123,6 +123,17 @@ class ShellOwnership(HostGuard):
         command = "python .agents/tools/work_state.py start --project demo --task t --session sess-1 --takeover --reason x"
         self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"))
 
+    def test_a_sibling_directory_name_is_not_the_owned_workspace(self):
+        self.own("sess-other")
+        sibling = self.workspace.replace("\\", "/") + "2"
+        command = f"cat > {sibling}/x.txt <<'EOF'\nx\nEOF"
+        self.assertEqual(self.call("Bash", {"command": command}, cwd=self.outside)[0], "")
+
+    def test_a_prompt_does_not_reveal_the_owners_full_session_id(self):
+        self.own("sess-other-0123456789abcdef")
+        _, reason = self.call("Bash", {"command": "cp b.py app.py"})[:2]
+        self.assertNotIn("sess-other-0123456789abcdef", str(reason))
+
     def test_no_work_task_means_no_objection(self):
         for command in ("cp b.py app.py", "echo hi > app.py", "python gen.py", "npm install"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
