@@ -221,6 +221,7 @@ Product
   open <path> [--host opencode|claude|codex|cursor|blackbox] [--no-integrate] [--print] [--json]
                                        integrate a project and start a host there
   workspace add <path> [--name N] | list [--json] | remove <id> | relocate <id> <path>
+  workspace migrate [path] [--check] [--rollback [stamp]]   bring workspace mirrors to the active engine (backed up)
                                        project identity and relocation-safe registry
   hosts detect | doctor [--json]       which AI hosts exist and what they can really do
   nexus [--workspace PATH]             open the active Windows NEXUS desktop app
@@ -876,6 +877,63 @@ fn cmd_workspace(args: &Args) -> i32 {
                     1
                 }
             }
+        }
+        "migrate" => {
+            // Bring workspace mirrors (program files only) to the active engine, with backup,
+            // or put one back with --rollback [stamp]. Skills, rules and registry are never touched.
+            let active = paths::load_config().active_version.unwrap_or_default();
+            let engine = match paths::resolve_engine() {
+                Ok(e) => e,
+                Err(e) => {
+                    warn!("BLOCKED: {e}");
+                    return 1;
+                }
+            };
+            if let Some(path) = args.positionals.get(1) {
+                let target = Path::new(path).join(".agents");
+                if args.has("rollback") {
+                    let stamp = args.value("rollback").filter(|v| !v.is_empty() && v != "true");
+                    return match install::rollback_local(&target, stamp.as_deref()) {
+                        Ok(n) => {
+                            say!("PASS: {n} file(s) restored in {}", target.display());
+                            0
+                        }
+                        Err(e) => {
+                            warn!("BLOCKED: {e}");
+                            1
+                        }
+                    };
+                }
+                if args.has("check") {
+                    let have = std::fs::read_to_string(target.join(".eos-install.json")).ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from));
+                    say!("{}: mirror {} vs active {active}", target.display(), have.clone().unwrap_or_else(|| "none".into()));
+                    return if have.as_deref() == Some(active.as_str()) { 0 } else { 1 };
+                }
+                return match install::install_local_scoped(&engine, &target, &active, true, install::PROGRAM_MAP) {
+                    Ok(r) => {
+                        say!("PASS: {} -> {active}: {} written, {} identical{}", target.display(), r.written, r.unchanged,
+                            r.backup_dir.map(|d| format!(", backup {d}")).unwrap_or_default());
+                        0
+                    }
+                    Err(e) => {
+                        warn!("BLOCKED: {e}");
+                        1
+                    }
+                };
+            }
+            let mut failed = 0;
+            for o in install::migrate_registered_mirrors(&engine, &active) {
+                match o.result {
+                    Ok(r) => say!("PASS: {} {} -> {active}: {} written", o.workspace, o.from.unwrap_or_else(|| "unversioned".into()), r.written),
+                    Err(e) => {
+                        failed += 1;
+                        warn!("BLOCKED: {}: {e}", o.workspace);
+                    }
+                }
+            }
+            if failed == 0 { 0 } else { 1 }
         }
         "list" => {
             let missing = workspace::mark_missing();
