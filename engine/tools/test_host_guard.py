@@ -183,6 +183,22 @@ class HostGuard(unittest.TestCase):
         self.assertEqual(self.call("Bash", {"command": hidden})[0], "deny", hidden)
         self.assertEqual(self.call("Bash", {"command": "echo " + quote + "unterminated"})[0], "ask")
 
+    def test_inline_python_that_only_reads_state_is_not_stopped(self):
+        registry = ".agents/registry/PROJECT_PROFILES.json"
+        reading = "python -I - <<'EOF'\nimport json\nprint(len(json.load(open('" + registry + "'))))\nEOF"
+        inline = "python -c \"import json;print(json.load(open('" + registry + "')))\""
+        for command in (reading, inline):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        writing = (
+            "python -c \"open('" + registry + "','a').write('x')\"",
+            "python -c \"import os;getattr(os,'rem'+'ove')('" + registry + "')\"",
+            "python -c \"import os;os.replace('a','" + registry + "')\"",
+            "python -c \"from pathlib import Path;Path('" + registry + "').write_text('x')\"",
+            "python -c \"print(open('" + registry + "').read())\" && rm " + registry,
+        )
+        for command in writing:
+            self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"), command)
+
 
 if __name__ == "__main__":
     unittest.main()

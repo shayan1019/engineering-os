@@ -1619,6 +1619,54 @@ export function classifyShell(command, workspace = "") {
  * the installed product or its approvals. Everything else is left to the host.
  */
 /**
+ * Inline Python that provably only reads. This is a static scan, not a sandbox: it exists so a
+ * routine `python -c` or heredoc that merely READS a registry or evidence file does not stop a
+ * night's work for a click. Anything that could write, execute, import dynamically or reach the
+ * network fails the scan and keeps asking, as does any wrapper around the interpreter call.
+ */
+const PY_FORBIDDEN = new RegExp("\\b(" + [
+  "write", "writelines", "write_text", "write_bytes", "remove", "unlink", "rmdir", "rmtree", "rename",
+  "renames", "move", "copy", "copy2", "copyfile", "copytree", "mkdir", "makedirs", "touch", "truncate",
+  "chmod", "chown", "symlink", "link", "system", "popen", "spawn\\w*", "exec\\w*", "eval", "compile",
+  "__import__", "importlib", "subprocess", "shutil", "ctypes", "socket", "urllib\\w*", "requests", "http\\w*",
+  "ftplib", "smtplib", "pickle", "marshal", "getattr", "setattr", "delattr", "globals", "locals", "vars",
+  "builtins", "sqlite3", "dump", "startfile", "walk_and_delete", "atexit", "signal", "threading",
+  "multiprocessing", "asyncio", "input", "breakpoint", "open_new", "webbrowser", "winreg", "msvcrt",
+].join("|") + ")\\b")
+
+export function pythonSourceReadOnly(code) {
+  const source = String(code || "")
+  if (!source.trim() || source.length > 8000) return false
+  if (PY_FORBIDDEN.test(source)) return false
+  if (/\bos\s*\.\s*replace\b/.test(source)) return false
+  if (/os\s*\.\s*replace/.test(source)) return false
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(source)) return false
+  for (const match of source.matchAll(/\bopen\s*\(([^)]*)\)/g)) {
+    const args = match[1]
+    if (/mode\s*=/.test(args)) {
+      if (/mode\s*=\s*['"][^'"]*[wax+][^'"]*['"]/.test(args)) return false
+      continue
+    }
+    const parts = args.split(",")
+    if (parts.length >= 2 && /^\s*['"][^'"]*[wax+][^'"]*['"]\s*$/.test(parts[1])) return false
+    if (parts.length >= 2 && !/^\s*(['"][rbt]+['"]|encoding\s*=.*|errors\s*=.*)\s*$/.test(parts[1])) return false
+  }
+  return true
+}
+
+/** The whole command is one python call (optional cd and env prefix) with readable inline code, or an installed engine script. */
+export function readOnlyPython(text, state) {
+  const body = String(text || "").trim()
+  const prefix = "^(?:cd\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s;&|\"']+)\\s*(?:&&|;)\\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]*\\s+)*"
+  const interpreter = "(?:python3?|py)(?:\\.exe)?"
+  const heredoc = new RegExp(prefix + interpreter + "(?:\\s+-[A-Za-z]+)*(?:\\s+-)?\\s*<<-?\\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\\1[ \\t]*\\n([\\s\\S]*?)\\n\\2[ \\t]*$", "i").exec(body)
+  if (heredoc) return pythonSourceReadOnly(heredoc[3])
+  const inline = new RegExp(prefix + interpreter + "(?:\\s+-[A-BD-Za-bd-z]+)*\\s+-c\\s+(?:\"((?:[^\"\\\\$`]|\\\\.)*)\"|'([^']*)')\\s*$", "i").exec(body)
+  if (inline) return pythonSourceReadOnly(inline[1] !== undefined ? inline[1] : inline[2])
+  return false
+}
+
+/**
  * Resolve the quoting of ONE known shell so the shared parser sees a quote-balanced line.
  *
  * The ambiguity check exists because bash and PowerShell read `\"` differently. When the host
@@ -1726,6 +1774,7 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
   }
   // Inline code and other opaque forms that name EOS state cannot be inspected.
   // A commit message or a search pattern that merely mentions it is not that.
+  if (readOnlyPython(text, state)) return { effect: "", reason: "" }
   if (!/^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/.test(text)
       && /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust|\.claude[\\/]settings|\.codex[\\/](hooks|config)|registry[\\/](gates|project_profiles)\.json/i.test(unquoted)
       && classifyShell(text, workspace).effect !== "allow") {
