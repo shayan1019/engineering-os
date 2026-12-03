@@ -28,6 +28,40 @@ class ObserverTest(unittest.TestCase):
             (p/'HOSTS.json').write_text(json.dumps({'hosts':[{'key':'secret-token'}]}))
             r=read_registry(Path(t)); self.assertNotIn('secret-token',json.dumps(r)); self.assertEqual(r['HOSTS']['counts']['hosts'],1)
 
+class SkillCounterTest(unittest.TestCase):
+    """Global and workspace catalogs are different scopes and must never share one counter."""
+    def index(self, entries, collisions=()):
+        with tempfile.TemporaryDirectory() as t:
+            registry = Path(t) / "registry"; registry.mkdir()
+            (registry / "SKILL_INDEX.json").write_text(json.dumps({
+                "entries": entries, "collisions": list(collisions)}), encoding="utf-8")
+            return read_registry(Path(t))["SKILL_INDEX"]["counters"]
+
+    def entry(self, name, source, scope):
+        return {"name": name, "source": source, "scope": scope, "sha256": "0" * 64}
+
+    def test_global_workspace_unique_and_collisions_are_separate(self):
+        entries = [self.entry(f"p{i}", "project-agents", "project") for i in range(210)]
+        entries += [self.entry("p0", "global-claude", "user")] + [self.entry(f"g{i}", "global-claude", "user") for i in range(4)]
+        entries += [self.entry("g9", "global-agents", "user")]
+        counters = self.index(entries, [{"name": "p0", "kind": "INTENTIONAL_OVERRIDE"}, {"name": "x", "kind": "ACCIDENTAL_COLLISION"}])
+        self.assertEqual(counters["workspace"], 210)
+        self.assertEqual(counters["global"], 6)
+        self.assertEqual(counters["entries"], 216)
+        self.assertEqual(counters["unique"], 215)
+        self.assertEqual(counters["collisions"], 2)
+        self.assertEqual(counters["collisionKinds"], {"INTENTIONAL_OVERRIDE": 1, "ACCIDENTAL_COLLISION": 1})
+
+    def test_host_loadable_is_unknown_with_a_reason_not_a_guess(self):
+        counters = self.index([self.entry("a", "project-agents", "project")])
+        self.assertIsNone(counters["hostLoadable"])
+        self.assertTrue(counters["hostLoadableReason"])
+
+    def test_missing_index_has_no_counters(self):
+        with tempfile.TemporaryDirectory() as t:
+            self.assertNotIn("counters", read_registry(Path(t))["SKILL_INDEX"])
+
+
 class StreamFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

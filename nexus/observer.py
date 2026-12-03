@@ -257,6 +257,31 @@ def skill_catalog(document: dict) -> list[list[str]]:
     return rows
 
 
+def skill_counters(document: dict) -> dict:
+    """Separate counters: a global catalog and a workspace catalog are different scopes.
+
+    hostLoadable stays unknown with its reason: the index lists what exists on disk, not what a
+    host's loader accepted, so counting it would be a guess."""
+    entries = [e for e in (document.get("entries") if isinstance(document.get("entries"), list) else [])
+               if isinstance(e, dict)]
+    names = {identifier(e.get("name"), LOCAL_NAME) for e in entries} - {None}
+    kinds = Counter()
+    collisions = document.get("collisions") if isinstance(document.get("collisions"), list) else []
+    for row in collisions:
+        kind = identifier(row.get("kind"), LOCAL_NAME) if isinstance(row, dict) else None
+        kinds[kind or "UNKNOWN"] += 1
+    return {
+        "entries": len(entries),
+        "workspace": sum(1 for e in entries if e.get("scope") == "project"),
+        "global": sum(1 for e in entries if e.get("scope") != "project"),
+        "unique": len(names),
+        "collisions": len(collisions),
+        "collisionKinds": dict(kinds),
+        "hostLoadable": None,
+        "hostLoadableReason": "the skill index records files on disk; no host loader evidence is attached to it",
+    }
+
+
 def read_registry(engine: Path) -> dict:
     engine = local_path(engine)
     result = {}
@@ -280,6 +305,7 @@ def read_registry(engine: Path) -> dict:
                             "counts": counts, "items": registry_items(name, value)}
             if name == "SKILL_INDEX":
                 result[name]["catalog"] = skill_catalog(value)
+                result[name]["counters"] = skill_counters(value)
             if name == "ORCHESTRATORS" and isinstance(value.get("providers"), list):
                 result[name]["adapterOnly"] = sorted({item for row in value["providers"][:MAX_REGISTRY_ITEMS]
                     if isinstance(row, dict) and (item := identifier(row.get("id"), LOCAL_NAME))
@@ -296,7 +322,8 @@ def read_registry(engine: Path) -> dict:
                 result["SKILL_INDEX"] = {"state": "discovered", "sha256": hashlib.sha256(raw).hexdigest(),
                                          "counts": {"entries": len(value["entries"])},
                                          "items": registry_items("SKILL_INDEX", value),
-                                         "catalog": skill_catalog(value)}
+                                         "catalog": skill_catalog(value),
+                                         "counters": skill_counters(value)}
                 break
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 continue

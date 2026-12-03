@@ -239,7 +239,18 @@ namespace Eos.Nexus
                 Scope = "catalog + " + scopeName.ToLowerInvariant() };
             var skillIndex = Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX"));
             bool catalogKnown = Wire.String(skillIndex, "state") == "discovered";
-            skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
+            // Global and workspace catalogs are different scopes; one number would hide which it counts.
+            var counters = Wire.Map(Wire.Get(skillIndex, "counters"));
+            if (catalogKnown && counters != null && Wire.Count(counters, "entries") != null)
+            {
+                skills.Add("WSP", t("workspace catalog", "çalışma alanı kataloğu"), Number(Wire.Count(counters, "workspace")));
+                skills.Add("CAT", t("global catalog", "genel katalog"), Number(Wire.Count(counters, "global")));
+                skills.Add("CAT", t("unique skills", "benzersiz beceri"), Number(Wire.Count(counters, "unique")));
+                skills.Add("CAT", t("name collisions", "ad çakışması"), Number(Wire.Count(counters, "collisions")));
+                skills.Add("HST", t("host-loadable (unverified)", "host'ta yüklenebilir (doğrulanmadı)"), Unknown);
+            }
+            else
+                skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
             bool truncated = false;
             Dictionary<string, SkillObservation> union = null;
             if (scope.Available && !scope.Single) union = SkillRows(scope, out truncated);
@@ -388,8 +399,8 @@ namespace Eos.Nexus
         private static string Header(CardData card, ScopeInfo scope, Func<string, string, string> t)
         {
             var sb = new StringBuilder(card.Title).AppendLine();
-            sb.AppendLine(t("Scope tags: CAT = global catalog/registry · GLB = global observation · ",
-                "Kapsam: CAT = genel katalog/kayıt · GLB = genel gözlem · ")
+            sb.AppendLine(t("Scope tags: WSP = workspace catalog · CAT = global catalog/registry · HST = host loader evidence · GLB = global observation · ",
+                "Kapsam: WSP = çalışma alanı kataloğu · CAT = genel katalog/kayıt · HST = host yükleyici kanıtı · GLB = genel gözlem · ")
                 + "SES = " + t("selected session", "seçili oturum") + " · ALL = "
                 + t("all live sessions", "tüm canlı oturumlar") + " · STR = " + t("observer stream", "gözlemci akışı"));
             sb.AppendLine(t("Session scope in view", "Görünümdeki oturum kapsamı") + ": " + scope.Label);
