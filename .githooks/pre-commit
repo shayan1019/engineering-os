@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuse to commit generated or machine-local output. Enable with: git config core.hooksPath .githooks
+exec python release/check_generated.py --staged

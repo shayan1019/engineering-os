@@ -700,8 +700,21 @@ mod tests {
                     if path.is_dir() {
                         walk(&path, base, out);
                     } else if !path.ends_with("activation.lock") {
+                        // The launcher is replaced by moving the old image aside (`*.removing`) and deleting
+                        // it once Windows lets go; that delete may still be in flight (or finish between
+                        // listing and hashing). It is transient by design, not part of the product state.
+                        let name = entry.file_name().to_string_lossy().to_lowercase();
+                        if name.contains(".removing") {
+                            continue;
+                        }
                         let rel = path.strip_prefix(base).unwrap().display().to_string();
-                        out.insert(rel, paths::sha256_file(&path).unwrap());
+                        match paths::sha256_file(&path) {
+                            Ok(sum) => {
+                                out.insert(rel, sum);
+                            }
+                            Err(_) if !path.exists() => {}
+                            Err(e) => panic!("cannot hash {}: {e}", path.display()),
+                        }
                     }
                 }
             }

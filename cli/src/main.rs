@@ -1284,33 +1284,43 @@ fn cmd_hook(raw: &[String]) -> i32 {
         warn!("BLOCKED: {name} is not an EOS hook script");
         return 2;
     }
-    let engine = match load_engine() {
-        Ok(e) => e,
+    // Exit 2 means "block" to Claude Code and Codex. That is right for the write guard (fail closed) and
+    // wrong for prompt context and telemetry hooks: a damaged engine must not stop the user's prompt.
+    let failure = hook_failure_code(name);
+    let (root, python) = match paths::resolve_hook_engine() {
+        Ok(pair) => pair,
         Err(msg) => {
-            warn!("BLOCKED: {msg}");
-            return 2;
+            warn!("{}: {msg}", if failure == 2 { "BLOCKED" } else { "EOS hook skipped" });
+            return failure;
         }
     };
-    let path = engine.tools.join(name);
+    let path = root.join("tools").join(name);
     if !path.is_file() {
-        warn!("BLOCKED: engine script not found: {}", path.display());
-        return 2;
+        warn!("{}: engine script not found: {}", if failure == 2 { "BLOCKED" } else { "EOS hook skipped" }, path.display());
+        return failure;
     }
-    match Command::new(&engine.python)
+    match Command::new(&python)
         .arg("-B")
         .arg(&path)
         .args(&raw[1..])
+        .env_remove("EOS_ENGINE")
+        .env_remove("EOS_PYTHON")
         .env("EOS_HOME", paths::eos_home())
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
         .status()
     {
-        Ok(status) => status.code().unwrap_or(2),
+        Ok(status) => status.code().unwrap_or(failure),
         Err(err) => {
-            warn!("BLOCKED: cannot start {}: {err}", engine.python.display());
-            2
+            warn!("{}: cannot start {}: {err}", if failure == 2 { "BLOCKED" } else { "EOS hook skipped" }, python.display());
+            failure
         }
     }
+}
+
+/// What a hook reports when the launcher itself cannot run the script.
+fn hook_failure_code(script: &str) -> i32 {
+    if script == "host_guard.py" { 2 } else { 0 }
 }
 
 fn main() -> ExitCode {
@@ -1506,4 +1516,33 @@ fn main() -> ExitCode {
     };
 
     ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_write_guard_fails_closed() {
+        assert_eq!(hook_failure_code("host_guard.py"), 2);
+        for name in ["eos_host_hooks.py", "nexus_event.py", "claude_route_hook.py"] {
+            assert_eq!(hook_failure_code(name), 0, "{name} must not block the host when the engine is damaged");
+        }
+    }
+
+    #[test]
+    fn unknown_scripts_and_missing_arguments_are_refused() {
+        assert_eq!(cmd_hook(&[]), 2);
+        assert_eq!(cmd_hook(&["../evil.py".to_string()]), 2);
+        assert_eq!(cmd_hook(&["host_guard.py/../x".to_string()]), 2);
+        assert_eq!(cmd_hook(&["evil.py".to_string()]), 2);
+    }
+
+    #[test]
+    fn the_allow_list_matches_the_python_side() {
+        let python = include_str!("../../engine/tools/hook_repin.py");
+        for name in HOOK_SCRIPTS {
+            assert!(python.contains(&format!("\"{name}\"")), "{name} missing from hook_repin.HOOK_SCRIPTS");
+        }
+    }
 }
