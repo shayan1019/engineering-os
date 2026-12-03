@@ -166,6 +166,39 @@ class HostGuard(unittest.TestCase):
         self.assertEqual(self.call("Bash", {"command": "eos trust approve --dev-engine"})[0], "ask")
         self.assertEqual(self.call("Bash", {"command": "eos rollback"}, host="codex")[0], "deny")
 
+    def test_a_named_shell_is_read_by_its_own_quoting_rules(self):
+        quote, backslash = '"', "\\"
+        escaped = "grep -rn " + quote + "a" + backslash + quote + "b" + quote + " . | head"
+        commented = "rg needle # trailing note"
+        # The Bash tool is bash: an escaped quote and a comment are well defined, so a read-only search
+        # must not ask. The same text without a named shell keeps the conservative answer.
+        self.assertEqual(self.call("Bash", {"command": escaped})[0], "", escaped)
+        self.assertEqual(self.call("Bash", {"command": commented})[0], "", commented)
+        powershell = "Get-ChildItem | Select-String " + quote + "a`" + quote + "b" + quote
+        self.assertEqual(self.call("PowerShell", {"command": powershell})[0], "", powershell)
+        self.assertEqual(self.call("local_shell", {"command": escaped})[0], "ask", "codex shell name stays conservative")
+        # Nothing about this loosens the real boundaries.
+        state = os.path.join(self.home, "state", "trust.json").replace("\\", "/")
+        hidden = "grep -rn " + quote + "x" + backslash + quote + "y" + quote + " . && echo x > " + quote + state + quote
+        self.assertEqual(self.call("Bash", {"command": hidden})[0], "deny", hidden)
+        self.assertEqual(self.call("Bash", {"command": "echo " + quote + "unterminated"})[0], "ask")
+
+    def test_inline_python_that_only_reads_state_is_not_stopped(self):
+        registry = ".agents/registry/PROJECT_PROFILES.json"
+        reading = "python -I - <<'EOF'\nimport json\nprint(len(json.load(open('" + registry + "'))))\nEOF"
+        inline = "python -c \"import json;print(json.load(open('" + registry + "')))\""
+        for command in (reading, inline):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        writing = (
+            "python -c \"open('" + registry + "','a').write('x')\"",
+            "python -c \"import os;getattr(os,'rem'+'ove')('" + registry + "')\"",
+            "python -c \"import os;os.replace('a','" + registry + "')\"",
+            "python -c \"from pathlib import Path;Path('" + registry + "').write_text('x')\"",
+            "python -c \"print(open('" + registry + "').read())\" && rm " + registry,
+        )
+        for command in writing:
+            self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"), command)
+
 
 if __name__ == "__main__":
     unittest.main()

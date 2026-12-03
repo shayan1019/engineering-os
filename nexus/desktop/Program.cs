@@ -15,9 +15,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
 
-[assembly: AssemblyTitle("EOS NEXUS")]
 [assembly: AssemblyDescription("Read-only Engineering OS desktop mission control")]
-[assembly: AssemblyVersion("1.0.0.0")]
 
 namespace Eos.Nexus
 {
@@ -201,6 +199,13 @@ namespace Eos.Nexus
         public string Language { get; set; }
         public int RetentionDays { get; set; }
         public Dictionary<string, long> Activations { get; set; }
+        // Last normal-state window rectangle in physical pixels, the DPI factor it was saved at, and whether it was maximized.
+        public int WindowX { get; set; }
+        public int WindowY { get; set; }
+        public int WindowWidth { get; set; }
+        public int WindowHeight { get; set; }
+        public double WindowScale { get; set; }
+        public bool WindowMaximized { get; set; }
         internal string FileName;
 
         public Preferences()
@@ -240,7 +245,9 @@ namespace Eos.Nexus
                 { "autoOpen", AutoOpen }, { "openMinimized", OpenMinimized }, { "closeToTray", CloseToTray },
                 { "animations", Animations }, { "reducedMotion", ReducedMotion }, { "lowResource", LowResource },
                 { "quiet", Quiet }, { "notifications", Notifications }, { "startWithWindows", StartWithWindows },
-                { "language", Language }, { "retentionDays", RetentionDays }, { "activations", Activations }
+                { "language", Language }, { "retentionDays", RetentionDays }, { "activations", Activations },
+                { "windowX", WindowX }, { "windowY", WindowY }, { "windowWidth", WindowWidth }, { "windowHeight", WindowHeight },
+                { "windowScale", WindowScale }, { "windowMaximized", WindowMaximized }
             };
             Wire.WriteAtomic(FileName, Wire.Json().Serialize(values));
         }

@@ -682,6 +682,9 @@ const SAFE_PS_VERBS = new Set([
   "test-path", "measure-object", "resolve-path", "split-path", "join-path",
   "format-table", "format-list", "format-hex", "out-string", "sort-object",
   "write-output", "write-host", "start-sleep", "test-connection",
+  // Pure parsers and shapers: they read the pipeline and write the pipeline.
+  "convertfrom-json", "convertto-json", "convertfrom-csv", "convertto-csv", "group-object",
+  "compare-object", "get-unique", "format-wide", "format-custom",
 ])
 
 const WRITE_VERBS = new Set([
@@ -820,6 +823,13 @@ function ambiguousQuoting(text) {
  * letter (w, e, r ...) can write a file or run a program, so anything outside
  * these two shapes is not read-only.
  */
+// Every file `sed -i` edits: all operands, minus the script when it is the first operand.
+function sedFiles(args) {
+  const items = positionals(args)
+  const scripted = args.some((word) => /^(-e|-f|--expression|--file)/.test(String(word)))
+  return scripted ? items : items.slice(1)
+}
+
 function sedReadOnly(args, allowInPlace = false) {
   const values = args.map(bare)
   const scripts = []
@@ -1537,8 +1547,7 @@ function analyzeSegment(segment, workspace) {
       return shellVerdict("ask", "this sed script is not a plain print or substitution")
     }
     if (inPlace) {
-      const target = positionals(args).slice(-1)[0] || ""
-      return targetVerdict([target], workspace, "in-place edit")
+      return targetVerdict(sedFiles(args), workspace, "in-place edit")
     }
     return shellVerdict("allow", "sed read")
   }
@@ -1618,8 +1627,109 @@ export function classifyShell(command, workspace = "") {
  * object only when a command reaches EOS state or the engine mirror, or changes
  * the installed product or its approvals. Everything else is left to the host.
  */
-export function guardedShell(command, workspace = "", eosHome = "") {
-  const text = String(command || "")
+/**
+ * Inline Python that provably only reads. This is a static scan, not a sandbox: it exists so a
+ * routine `python -c` or heredoc that merely READS a registry or evidence file does not stop a
+ * night's work for a click. Anything that could write, execute, import dynamically or reach the
+ * network fails the scan and keeps asking, as does any wrapper around the interpreter call.
+ */
+const PY_FORBIDDEN = new RegExp("\\b(" + [
+  "write", "writelines", "write_text", "write_bytes", "remove", "unlink", "rmdir", "rmtree", "rename",
+  "renames", "move", "copy", "copy2", "copyfile", "copytree", "mkdir", "makedirs", "touch", "truncate",
+  "chmod", "chown", "symlink", "link", "system", "popen", "spawn\\w*", "exec\\w*", "eval", "compile",
+  "__import__", "importlib", "subprocess", "shutil", "ctypes", "socket", "urllib\\w*", "requests", "http\\w*",
+  "ftplib", "smtplib", "pickle", "marshal", "getattr", "setattr", "delattr", "globals", "locals", "vars",
+  "builtins", "sqlite3", "dump", "startfile", "walk_and_delete", "atexit", "signal", "threading",
+  "multiprocessing", "asyncio", "input", "breakpoint", "open_new", "webbrowser", "winreg", "msvcrt",
+].join("|") + ")\\b")
+
+export function pythonSourceReadOnly(code) {
+  const source = String(code || "")
+  if (!source.trim() || source.length > 8000) return false
+  if (PY_FORBIDDEN.test(source)) return false
+  if (/\bos\s*\.\s*replace\b/.test(source)) return false
+  if (/os\s*\.\s*replace/.test(source)) return false
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(source)) return false
+  for (const match of source.matchAll(/\bopen\s*\(([^)]*)\)/g)) {
+    const args = match[1]
+    if (/mode\s*=/.test(args)) {
+      if (/mode\s*=\s*['"][^'"]*[wax+][^'"]*['"]/.test(args)) return false
+      continue
+    }
+    const parts = args.split(",")
+    if (parts.length >= 2 && /^\s*['"][^'"]*[wax+][^'"]*['"]\s*$/.test(parts[1])) return false
+    if (parts.length >= 2 && !/^\s*(['"][rbt]+['"]|encoding\s*=.*|errors\s*=.*)\s*$/.test(parts[1])) return false
+  }
+  return true
+}
+
+/** The whole command is one python call (optional cd and env prefix) with readable inline code, or an installed engine script. */
+export function readOnlyPython(text, state) {
+  const body = String(text || "").trim()
+  const prefix = "^(?:cd\\s+(?:\"[^\"\\n]*\"|'[^'\\n]*'|[^\\s;&|\"']+)\\s*(?:&&|;)\\s*)?(?:[A-Za-z_][A-Za-z0-9_]*=[^\\s;&|]*\\s+)*"
+  const interpreter = "(?:python3?|py)(?:\\.exe)?"
+  const heredoc = new RegExp(prefix + interpreter + "(?:\\s+-[A-Za-z]+)*(?:\\s+-)?\\s*<<-?\\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\\1[ \\t]*\\n([\\s\\S]*?)\\n\\2[ \\t]*$", "i").exec(body)
+  if (heredoc) return pythonSourceReadOnly(heredoc[3])
+  const inline = new RegExp(prefix + interpreter + "(?:\\s+-[A-BD-Za-bd-z]+)*\\s+-c\\s+(?:\"((?:[^\"\\\\$`]|\\\\.)*)\"|'([^']*)')\\s*$", "i").exec(body)
+  if (inline) return pythonSourceReadOnly(inline[1] !== undefined ? inline[1] : inline[2])
+  return false
+}
+
+/**
+ * Resolve the quoting of ONE known shell so the shared parser sees a quote-balanced line.
+ *
+ * The ambiguity check exists because bash and PowerShell read `\"` differently. When the host
+ * names its shell (Claude Code's Bash and PowerShell tools do), nothing is ambiguous: escaped and
+ * doubled quotes become neutral placeholders under that shell's own rules, and an unquoted `#`
+ * comment is cut off because the shell never runs it. A genuinely unbalanced quote still asks.
+ */
+export function normalizeShellText(text, kind) {
+  const source = String(text || "")
+  if (kind !== "bash" && kind !== "powershell") return source
+  const QUOTE = "\u0001"
+  const ESCAPED = "\u0002"
+  let out = ""
+  let quote = ""
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+    const next = source[i + 1] || ""
+    if (quote === "'") {
+      if (kind === "powershell" && ch === "'" && next === "'") { out += QUOTE; i += 1; continue }
+      if (ch === "'") quote = ""
+      out += ch
+      continue
+    }
+    if (quote === '"') {
+      if (kind === "bash" && ch === "\\" && (next === '"' || next === "$" || next === "`" || next === "\\")) {
+        out += next === '"' ? QUOTE : ESCAPED
+        i += 1
+        continue
+      }
+      if (kind === "powershell" && ch === "`" && next) { out += next === '"' ? QUOTE : ESCAPED; i += 1; continue }
+      if (kind === "powershell" && ch === '"' && next === '"') { out += QUOTE; i += 1; continue }
+      if (ch === '"') quote = ""
+      out += ch
+      continue
+    }
+    if (ch === "#" && (i === 0 || /[\s;&|(){}<>]/.test(source[i - 1]))) {
+      const end = source.indexOf("\n", i)
+      if (end < 0) break
+      i = end - 1
+      continue
+    }
+    if (kind === "bash" && ch === "\\" && next) {
+      if (next === '"' || next === "'") { out += QUOTE; i += 1; continue }
+      if (next === "\\") { out += ESCAPED; i += 1; continue }
+    }
+    if (kind === "powershell" && ch === "`" && (next === '"' || next === "'")) { out += QUOTE; i += 1; continue }
+    if (ch === '"' || ch === "'") quote = ch
+    out += ch
+  }
+  return out
+}
+
+export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
+  const text = normalizeShellText(command, kind)
   const home = process.env.USERPROFILE || process.env.HOME || ""
   const state = eosHome || process.env.EOS_HOME || join(home, ".eos")
   const expand = (value) => String(value)
@@ -1655,7 +1765,7 @@ export function guardedShell(command, workspace = "", eosHome = "") {
     const written = [...redirects]
     if (WRITE_VERBS.has(head)) written.push(...targetsForVerb(head, words.slice(1)))
     if (head === "sed" && values.some((word) => /^(-i|--in-place)/.test(word))) {
-      written.push(...positionals(words.slice(1)).slice(-1))
+      written.push(...sedFiles(words.slice(1)))
     }
     for (const target of written.filter(Boolean)) {
       if (inState(target) || mirrorSurface(workspace, expand(target))
@@ -1673,9 +1783,16 @@ export function guardedShell(command, workspace = "", eosHome = "") {
   }
   // Inline code and other opaque forms that name EOS state cannot be inspected.
   // A commit message or a search pattern that merely mentions it is not that.
-  if (!/^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/.test(text)
-      && /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust|\.claude[\\/]settings|\.codex[\\/](hooks|config)|registry[\\/](gates|project_profiles)\.json/i.test(unquoted)
-      && classifyShell(text, workspace).effect !== "allow") {
+  if (readOnlyPython(text, state)) return { effect: "", reason: "" }
+  // Judged per command part: an inline script that does not itself name EOS state is
+  // no more opaque beside a plain read of the mirror than it is on its own.
+  const NAMES_STATE = /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust|\.claude[\\/]settings|\.codex[\\/](hooks|config)|registry[\\/](gates|project_profiles)\.json/i
+  const SEARCH_ONLY = /^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/
+  if (!SEARCH_ONLY.test(text)
+      && NAMES_STATE.test(unquoted)
+      && splitShell(text).some((part) => NAMES_STATE.test(part.replace(/["'`]/g, ""))
+        && !SEARCH_ONLY.test(part)
+        && classifyShell(part, workspace).effect !== "allow")) {
     return { effect: "ask", reason: "this command names EOS state and cannot be fully inspected" }
   }
   return { effect: "", reason: "" }

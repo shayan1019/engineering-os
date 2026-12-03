@@ -61,5 +61,95 @@ class ProjectPreferenceIsNotRelevance(unittest.TestCase):
         self.assertIn("qc-audit", route(self.root, "tradingapp qc-audit calistir"))
 
 
+class NegatedMentionsAreNotIntent(unittest.TestCase):
+    """"do not touch <project>/<domain>" must not select that project's skills."""
+
+    def test_prohibition_clause_does_not_route(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("route_task_under_test", ROUTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        task = "Finish the NEXUS panel. BigHeroAI, MT5, VPS veya trading sureclerine dokunma. Do not run a backtest."
+        stripped = module.strip_negated(task).lower()
+        self.assertIn("nexus", stripped)
+        for word in ("bighero", "mt5", "backtest", "trading"):
+            self.assertNotIn(word, stripped)
+
+    def test_positive_mentions_survive(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("route_task_under_test2", ROUTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertIn("mt5", module.strip_negated("Fix the MT5 EA lot calculation").lower())
+        self.assertIn("fix y", module.strip_negated("Do not touch X, fix Y").lower())
+
+
+class AliasesMatchWholeWordsOnly(unittest.TestCase):
+    def test_alias_inside_longer_word_does_not_resolve(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("route_task_alias_test", ROUTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix="eos-alias-") as tmp:
+            registry = Path(tmp) / ".agents" / "registry"
+            registry.mkdir(parents=True)
+            profiles = {"profiles": [{"id": "qa", "display": "QA", "path": "./qa", "aliases": ["panel", "ups"]}]}
+            (registry / "PROJECT_PROFILES.json").write_text(json.dumps(profiles), encoding="utf-8")
+            self.assertIsNone(module.resolve_project("Skill Intelligence paneli ve groups", None, tmp)[0])
+            self.assertEqual(module.resolve_project("fix the panel layout", None, tmp)[0]["id"], "qa")
+
+
+class TaskNeedsAreProjectIndependent(unittest.TestCase):
+    """The request's own needs pick skills, whatever the project is called and however a skill is named."""
+
+    def needs(self, text):
+        sys.path.insert(0, str(ROUTER.parent))
+        import route_task
+        return [need for need, _ in route_task.task_needs(text)]
+
+    def test_needs_follow_the_request(self):
+        self.assertEqual(self.needs("Fix a Python KeyError bug in the pandas data loader"), ["debug"])
+        self.assertIn("api", self.needs("Build a REST API for orders"))
+        self.assertIn("database", self.needs("Design a Postgres schema migration with indexes"))
+        self.assertIn("security", self.needs("Security audit the login flow for SQL injection"))
+        self.assertIn("docs", self.needs("Write documentation and an ADR"))
+        self.assertIn("ui", self.needs("Design a responsive dashboard UI"))
+        self.assertEqual(self.needs("hello"), [])
+
+    def test_ordinary_words_are_not_needs(self):
+        self.assertEqual(self.needs("read the rest of the file"), [])
+        self.assertEqual(self.needs("open index.html"), [])
+        self.assertNotIn("api", self.needs("futures contract size"))
+        self.assertNotIn("continuation", self.needs("update my resume"))
+        self.assertNotIn("performance", self.needs("profile the PROJECT_PROFILES file"))
+        self.assertNotIn("debug", self.needs("fix typo in README"))
+        self.assertNotIn("delivery", self.needs("cd into the folder and merge the branches"))
+        self.assertNotIn("testing", self.needs("chase unit and lot unit"))
+        self.assertIn("debug", self.needs("please fix the login bug"))
+        self.assertIn("api", self.needs("design the REST API contract"))
+
+    def test_needs_never_take_the_last_task_slot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("frontend-ui-engineering", "debugging-and-error-recovery", "security-and-hardening",
+                         "documentation-and-adrs", "test-driven-development", "api-and-interface-design"):
+                skill = Path(tmp) / ".agents" / "skills" / name
+                skill.mkdir(parents=True)
+                (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: fixture\n---\n", encoding="utf-8")
+            picked = [x for x in route(tmp, "fix the login bug, security audit, write documentation, unit tests, REST API UI dashboard")
+                      if x != "fable-5-1"]
+            self.assertLessEqual(len([x for x in picked]), 4, picked)
+
+    def test_only_loadable_skills_are_picked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("frontend-ui-engineering", "tdd"):
+                skill = Path(tmp) / ".agents" / "skills" / name
+                skill.mkdir(parents=True)
+                text = "\n".join(["---", f"name: {name}", f"description: fixture {name}", "---", ""])
+                (skill / "SKILL.md").write_text(text, encoding="utf-8")
+            picked = route(tmp, "Design a responsive dashboard UI and fix the bug")
+            self.assertIn("frontend-ui-engineering", picked)
+            self.assertNotIn("debugging-and-error-recovery", picked)  # not installed here: never suggested
+
+
 if __name__ == "__main__":
     unittest.main()

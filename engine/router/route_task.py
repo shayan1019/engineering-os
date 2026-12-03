@@ -93,19 +93,132 @@ def norm(p):
     return os.path.normcase(os.path.normpath(p))
 
 
+_POSTFIX_PROHIBITION = re.compile(
+    r"(?<!\w)(?:dokunma\w*|degistirme\w*|değiştirme\w*|karistirma\w*|karıştırma\w*|yapma\w*|"
+    r"istemiyorum|yok|olmasin|olmasın)(?!\w)", re.IGNORECASE)
+_PREFIX_PROHIBITION = re.compile(
+    r"(?<!\w)(?:do\s+not|don't|dont|never|without|except|excluding|exclude|leave\s+alone|"
+    r"hariç|haric|dışında|disinda|asla)(?!\w)", re.IGNORECASE)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+|\s+(?:but|however|instead|ama|fakat|ancak)\s+", re.IGNORECASE)
+
+
+# Need -> (request patterns, candidate skills in preference order). Candidates are only used when the
+# host can load them, so a machine without a skill simply never gets it suggested.
+TASK_NEEDS = [
+    ("debug", r"\b(bug|bugs|error|errors|exception|traceback|crash|crashes|crashing|fails?|failing|failure|broken|hata|çalışmıyor|calismiyor|düzelt|duzelt)\b|\bfix(?:es|ed|ing)?\s+(?:a\s+|an\s+|the\s+|this\s+|that\s+|my\s+)?(?:\w+\s+){0,2}?(?:bug|error|crash|exception|failure|issue|problem|regression)|keyerror|typeerror|nullpointer",
+     ["debugging-and-error-recovery", "systematic-debugging", "diagnosing-bugs", "fix-bug"]),
+    ("ui", r"\b(ui|ux|frontend|front-end|dashboard|component|components|layout|responsive|css|accessibility|a11y|arayüz|arayuz|tasarım|tasarim|landing page)\b",
+     ["frontend-ui-engineering", "frontend-design", "ui-ux-pro-max", "ui-styling", "visual-design"]),
+    ("api", r"\b(api|apis|endpoint|endpoints|restful|graphql|openapi|grpc|interface|sdk)\b|\brest\s+(?:api|endpoint|service)|\bapi\s+contract",
+     ["api-and-interface-design", "design-an-interface"]),
+    ("database", r"\b(database|db|sql|postgres|postgresql|mysql|sqlite|schema|migration|migrations|indexes|query|queries|orm|veritabanı|veritabani)\b",
+     ["deprecation-and-migration", "domain-modeling", "api-and-interface-design"]),
+    ("security", r"\b(security|secure|vulnerability|vulnerabilities|injection|xss|csrf|secrets|authentication|authentication|authorization|credential|credentials|security audit|güvenlik|guvenlik|owasp|threat)\b",
+     ["security-and-hardening", "security-review"]),
+    ("docs", r"\b(docs|documentation|document|readme|adr|runbook|changelog|guide|dokümantasyon|dokumantasyon|belge)\b",
+     ["documentation-and-adrs", "docs", "doc-coauthoring"]),
+    ("testing", r"\b(test|tests|testing|unit\s+tests?|e2e|coverage|tdd|pytest|jest|regression\s+tests?|test yaz)\b",
+     ["test-driven-development", "tdd", "e2e-testing", "qa"]),
+    ("refactor", r"\b(refactor|refactoring|cleanup|simplify|restructure|deduplicate|tech debt|debt|yeniden düzenle)\b",
+     ["code-simplification", "request-refactor-plan", "codebase-design"]),
+    ("review", r"\b(review|reviewer|pull request|code review|incele|inceleme)\b",
+     ["code-review-and-quality", "code-review"]),
+    ("performance", r"\b(performance|slow|latency|optimi[sz]e|optimization|profiling|profiler|benchmark|memory leak|fps|hız|hiz)\b",
+     ["performance-optimization"]),
+    ("planning", r"\b(plan|planning|roadmap|breakdown|spec|specification|design doc|architecture|mimari)\b",
+     ["planning-and-task-breakdown", "spec-driven-development", "writing-plans"]),
+    ("delivery", r"\b(ci/cd|ci pipeline|cd pipeline|pipeline|deploy|deployment|github actions|rebase|merge conflict)\b",
+     ["ci-cd-and-automation", "git-workflow-and-versioning", "shipping-and-launch"]),
+    ("continuation", r"\b(continue the (?:plan|task|work|objective)|resume the (?:plan|task|work|objective)|durable objective|work ledger|devam et|sürdür|surdur|hedef)\b",
+     ["executing-plans", "incremental-implementation"]),
+]
+
+
+def task_needs(text):
+    """Needs the request names, in order of appearance strength (number of distinct pattern hits)."""
+    found = []
+    for need, pattern, candidates in TASK_NEEDS:
+        hits = {m.group(0).lower() for m in re.finditer(pattern, text, re.IGNORECASE)}
+        if hits:
+            found.append((len(hits), need, candidates))
+    found.sort(key=lambda row: -row[0])
+    return [(need, candidates) for _count, need, candidates in found[:3]]
+
+
+def strip_negated(task):
+    """Drop the part of a sentence that only says what must NOT be touched.
+
+    "BigHeroAI, MT5 ve trading süreçlerine dokunma" names a project and a domain precisely to
+    exclude them; matching those words as intent selected the trading project and its skills for
+    an unrelated UI task. Turkish prohibitions are verb-final (drop everything up to the verb),
+    English ones are verb-initial (drop from the marker on). Risk classification, agent selection
+    and the fable signal keep the full text, so this only narrows project/skill intent."""
+    kept = []
+    for sentence in _SENTENCE_SPLIT.split(task):
+        if not sentence:
+            continue
+        last = None
+        for match in _POSTFIX_PROHIBITION.finditer(sentence):
+            last = match
+        if last is not None:
+            sentence = sentence[last.end():]
+        prefix = _PREFIX_PROHIBITION.search(sentence)
+        if prefix is not None:
+            sentence = sentence[:prefix.start()]
+        if sentence.strip(" ,:-"):
+            kept.append(sentence)
+    return " . ".join(kept) if kept else task
+
+
+_REPORT_CUE = re.compile(
+    r"(?<!\w)(?:raporu\s+verdi|rapor\s+etti|bildirdi|dedi|demiş|demis|reported|said|says|claimed|"
+    r"according\s+to|log\s+shows?|şu\s+raporu|su\s+raporu|the\s+following\s+report)(?!\w)", re.IGNORECASE)
+
+
+def _strip_reports(task):
+    """Drop sentences that recount what someone or something reported.
+
+    A pasted report names the project it came from; that is a reference, not an instruction to
+    work there. Only project selection uses this, so risk and skill needs still see the full text."""
+    kept = [sentence for sentence in _SENTENCE_SPLIT.split(task)
+            if sentence and not _REPORT_CUE.search(sentence)]
+    return " . ".join(kept) if kept else task
+
+
+def _cwd_profile(profiles, cwd, root):
+    if not cwd:
+        return None
+    cwd_n = norm(os.path.abspath(cwd))
+    best = None
+    for prof in profiles:
+        p = norm(os.path.abspath(os.path.join(root, prof["path"])))
+        if p == norm(os.path.abspath(root)):
+            continue  # a profile that spans the whole workspace says nothing about the folder
+        if cwd_n == p or cwd_n.startswith(p + os.sep):
+            if best is None or len(p) > best[0]:
+                best = (len(p), prof)
+    return best[1] if best else None
+
+
 def resolve_project(task, cwd, root):
+    """Working directory first, then what the request instructs, never what it merely mentions."""
     profiles = load_json(registry_file(root, "PROJECT_PROFILES.json"))["profiles"]
-    task_l = task.lower()
+    working = _cwd_profile(profiles, cwd, root)
+    if working is not None:
+        return working, "cwd"
+    instruction = _strip_reports(strip_negated(task))
+    task_l = instruction.lower()
+    hits = []
     for prof in profiles:
         for alias in prof.get("aliases", []):
-            if alias.lower() in task_l:
-                return prof, "alias"
+            if alias and re.search(r"(?<!\w)" + re.escape(alias.lower()) + r"(?!\w)", task_l):
+                hits.append(prof)
+                break
+    if len(hits) == 1:
+        return hits[0], "alias"
+    if len(hits) > 1:
+        return None, "ambiguous"
     if cwd:
-        cwd_n = norm(os.path.abspath(cwd))
-        for prof in profiles:
-            p = os.path.abspath(os.path.join(root, prof["path"]))
-            if norm(p) == cwd_n or cwd_n.startswith(norm(p) + os.sep):
-                return prof, "cwd"
         discovered = discover_project(cwd, root)
         if discovered:
             return discovered, "discovered"
@@ -617,6 +730,8 @@ def main():
     prof, src = resolve_project(task, cwd or root, root)
     kg, kg_reason = kg_required(task)
     risk, risk_kw = risk_level(task)
+    full_task = task
+    task = strip_negated(task)
 
     domains = []
     skills = {"preferred": [], "catalog": [], "excluded": []}
@@ -628,7 +743,7 @@ def main():
 
     catalog_entries = catalog_skills(root)
     catalog_names = {e.get("name", "") for e in catalog_entries}
-    fable_active, fable_reason = fable_5_1_signal(task, kg, risk)
+    fable_active, fable_reason = fable_5_1_signal(full_task, kg, risk)
     if fable_active and "fable-5-1" in catalog_names:
         # fable-5-1 owns methodology-depth work, including
         # KG-required work (it internalizes Knowledge/Evidence Graph natively) — this
@@ -667,7 +782,9 @@ def main():
             intent = re.sub(rf"(?<!\w){re.escape(str(label).lower())}(?!\w)", " ", intent)
     ranked_all = _eos_skill_ranking(intent, prof["id"] if prof else None, 8)
     task_words = set(re.findall(r"[^\W\d_]{3,}|\w*\d\w*", intent))
-    generic = {"developer", "uzmani", "management", "skill", "data", "market", "and", "the", "tools"}
+    generic = {"developer", "uzmani", "management", "skill", "data", "market", "and", "the", "tools",
+               "design", "build", "code", "review", "quality", "error", "recovery", "interface", "engineering", "testing",
+               "development", "driven", "docs", "project", "system", "service"}
 
     def named_in_task(skill):
         # "mt5-trading" is relevant to "MT5 EA lot hesabini duzelt": a stem of its own name appears.
@@ -685,11 +802,48 @@ def main():
             continue
         primary.append(p)
         selection_reasons[p] = "shared-methodology" if shared else "project-preference"
+    # What the request NEEDS, independent of project names and of the exact words a skill is named by:
+    # "fix a KeyError" needs debugging, "orders API" needs interface design. The first skill the host
+    # can actually load for each need joins the route (at most three needs, four task skills overall).
+    suppressed = set(map_suppressed)
+    for need, candidates in task_needs(intent):
+        # One task slot stays free for a skill whose own name matches the request.
+        if len([x for x in primary if x != "fable-5-1"]) >= 3 or len(primary) >= 8:
+            break
+        if any(name in primary for name in candidates):
+            continue
+        pick = next((name for name in candidates if name not in suppressed
+                     and (name in loadable if loadable else name in installed)), "")
+        if pick:
+            primary.append(pick)
+            selection_reasons[pick] = "task-need:" + need
+    # Relevance beyond the project and the phrase map: a loadable skill whose own name is a
+    # distinctive part of the request is a fit for THIS task. At most two, and never a skill the
+    # routing map suppressed or one no host can load.
+    suppressed = set(map_suppressed)
+    for row in ranked_all:
+        name = row.get("name") or ""
+        if len([x for x in primary if x != "fable-5-1"]) >= 4 or len(primary) >= 8:
+            break
+        if not name or name in primary or name in suppressed or (loadable and name not in loadable):
+            continue
+        hits = [str(reason) for reason in row.get("reasons") or [] if str(reason).startswith("name match:")]
+        if not hits:
+            continue
+        # A long compound name ("alpaca-broker-trading-orders") matching on one common word is a coincidence.
+        matched = hits[0].split(":", 1)[1].replace(",", " ").split()
+        if len([part for part in re.split(r"[-_]", name) if part]) >= 3 and len(set(matched)) < 2:
+            continue
+        distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
+                       if len(word) >= 5 and word not in generic]
+        if distinctive:
+            primary.append(name)
+            selection_reasons[name] = "task-relevance"
     skills["primary"] = primary[:8]
     skills["selection_reasons"] = {name: selection_reasons[name] for name in skills["primary"]}
     skills["suppressed"] = map_suppressed
     skills["ranked"] = ranked_all[:3]
-    agents = _select_agents(task, domains, risk, kg,
+    agents = _select_agents(full_task, domains, risk, kg,
                             (prof or {}).get("tech") if prof else [])
 
     # One source of truth: delegation is a view of the selected specialists.
@@ -710,7 +864,7 @@ def main():
         actions.append(risk_policy["action"])
 
     out = {
-        "task": task,
+        "task": full_task,
         "resolved": {
             "project_id": prof["id"] if prof else None,
             "path": prof["path"] if prof else None,

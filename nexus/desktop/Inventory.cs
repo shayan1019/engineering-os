@@ -27,12 +27,14 @@ namespace Eos.Nexus
             float system = SystemFactor();
             Factor = simulated > 0 ? simulated : system;
             FontRatio = simulated > 0 ? simulated / system : 1f;
-            Palette.Body = new Font("Segoe UI", 9.0f * FontRatio);
-            Palette.Small = new Font("Segoe UI", 8.0f * FontRatio);
-            Palette.Label = new Font("Segoe UI Semibold", 9.0f * FontRatio);
-            Palette.Mono = new Font("Consolas", 9.0f * FontRatio);
+            Palette.Body = new Font("Segoe UI", 9.5f * FontRatio);
+            Palette.Small = new Font("Segoe UI", 8.5f * FontRatio);
+            Palette.Label = new Font("Segoe UI Semibold", 9.5f * FontRatio);
+            Palette.Mono = new Font("Consolas", 9.5f * FontRatio);
             Palette.Title = new Font("Segoe UI Semibold", 13.0f * FontRatio);
             Palette.Core = new Font("Segoe UI Semibold", 36.0f * FontRatio);
+            Palette.Big = new Font("Segoe UI Semibold", 26.0f * FontRatio);
+            Palette.Huge = new Font("Segoe UI Semibold", 34.0f * FontRatio);
         }
 
         internal static int Px(int value) { return (int)Math.Round(value * Factor); }
@@ -237,7 +239,17 @@ namespace Eos.Nexus
                 Scope = "catalog + " + scopeName.ToLowerInvariant() };
             var skillIndex = Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX"));
             bool catalogKnown = Wire.String(skillIndex, "state") == "discovered";
-            skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
+            // Global and workspace catalogs are different scopes; one number would hide which it counts.
+            var counters = Wire.Map(Wire.Get(skillIndex, "counters"));
+            if (catalogKnown && counters != null && Wire.Count(counters, "entries") != null)
+            {
+                // One row (the card has five lines): each number is labelled by its scope. Collisions and the
+                // host-loadable state are in the detail panel.
+                skills.Add("CAT", t("catalog ws / global / unique", "katalog çalışma/genel/benzersiz"),
+                    Number(Wire.Count(counters, "workspace")) + " / " + Number(Wire.Count(counters, "global")) + " / " + Number(Wire.Count(counters, "unique")));
+            }
+            else
+                skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
             bool truncated = false;
             Dictionary<string, SkillObservation> union = null;
             if (scope.Available && !scope.Single) union = SkillRows(scope, out truncated);
@@ -386,8 +398,8 @@ namespace Eos.Nexus
         private static string Header(CardData card, ScopeInfo scope, Func<string, string, string> t)
         {
             var sb = new StringBuilder(card.Title).AppendLine();
-            sb.AppendLine(t("Scope tags: CAT = global catalog/registry · GLB = global observation · ",
-                "Kapsam: CAT = genel katalog/kayıt · GLB = genel gözlem · ")
+            sb.AppendLine(t("Scope tags: WSP = workspace catalog · CAT = global catalog/registry · HST = host loader evidence · GLB = global observation · ",
+                "Kapsam: WSP = çalışma alanı kataloğu · CAT = genel katalog/kayıt · HST = host yükleyici kanıtı · GLB = genel gözlem · ")
                 + "SES = " + t("selected session", "seçili oturum") + " · ALL = "
                 + t("all live sessions", "tüm canlı oturumlar") + " · STR = " + t("observer stream", "gözlemci akışı"));
             sb.AppendLine(t("Session scope in view", "Görünümdeki oturum kapsamı") + ": " + scope.Label);
@@ -409,6 +421,16 @@ namespace Eos.Nexus
             var sb = new StringBuilder(Header(card, scope, t));
             sb.AppendLine(t("Selected is a router/host choice. LOADED, IN_USE and COMPLETED require host evidence.",
                 "SELECTED yönlendirici/host seçimidir. LOADED, IN_USE ve COMPLETED host kanıtı gerektirir."));
+            var counters = Wire.Map(Wire.Get(Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX")), "counters"));
+            if (counters != null && Wire.Count(counters, "entries") != null)
+            {
+                sb.AppendLine(t("Workspace catalog (project skills)", "Çalışma alanı kataloğu (proje becerileri)") + ": " + Number(Wire.Count(counters, "workspace")));
+                sb.AppendLine(t("Global catalog (user-level roots)", "Genel katalog (kullanıcı kökleri)") + ": " + Number(Wire.Count(counters, "global")));
+                sb.AppendLine(t("Unique skill names", "Benzersiz beceri adı") + ": " + Number(Wire.Count(counters, "unique"))
+                    + " (" + t("entries", "kayıt") + " " + Number(Wire.Count(counters, "entries")) + ")");
+                sb.AppendLine(t("Name collisions", "Ad çakışmaları") + ": " + Number(Wire.Count(counters, "collisions")));
+                sb.AppendLine(t("Host-loadable", "Host'ta yüklenebilir") + ": " + Unknown + " — " + (Wire.String(counters, "hostLoadableReason") ?? ""));
+            }
             sb.AppendLine(t("Open the Skills tab for the searchable list and per-skill evidence.",
                 "Aranabilir liste ve beceri başına kanıt için Beceriler sekmesini açın."));
             return sb.ToString();
@@ -522,10 +544,11 @@ namespace Eos.Nexus
 
         internal CardData Data { get { return data; } }
 
+        private static int SummaryLines { get { return UiScale.Px(100) > 100 ? 3 : 2; } }
+
         internal static int RequiredHeight()
         {
-            int line = Palette.Small.Height + UiScale.Px(2);
-            return UiScale.Px(14) + Palette.Label.Height + Palette.Small.Height + line * 5;
+            return UiScale.Px(20) + Palette.Small.Height + Palette.Big.Height + UiScale.Px(4) + Palette.Small.Height * SummaryLines;
         }
 
         internal void Show(CardData next)
@@ -571,39 +594,46 @@ namespace Eos.Nexus
         protected override void OnPaint(PaintEventArgs args)
         {
             var g = args.Graphics;
-            g.Clear(hover ? Color.FromArgb(17, 33, 50) : Palette.Panel);
-            using (var pen = new Pen(Focused ? Palette.Cyan : Palette.With(data.Accent, hover ? 200 : 110), Focused ? 2f : 1f))
-                g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            g.Clear(Parent != null ? Parent.BackColor : Palette.Obsidian);
+            Shape.Panel(g, ClientRectangle, hover ? Color.FromArgb(17, 33, 50) : Palette.Panel,
+                Focused ? Palette.Cyan : Palette.With(data.Accent, hover ? 210 : 105), Shape.Radius, Focused ? 2f : 1f);
             var flags = TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
             int clipped = 0;
             var names = new StringBuilder();
-            int pad = UiScale.Px(7);
-            int y = UiScale.Px(5);
-            var titleBox = new Rectangle(pad, y, Width - pad * 2, Palette.Label.Height);
-            TextRenderer.DrawText(g, data.Title, Palette.Label, titleBox, data.Accent, flags);
-            y += Palette.Label.Height;
-            var scopeBox = new Rectangle(pad, y, Width - pad * 2, Palette.Small.Height);
-            TextRenderer.DrawText(g, data.Scope ?? "", Palette.Small, scopeBox, Palette.Muted, flags);
-            y += Palette.Small.Height + UiScale.Px(2);
-            int line = Palette.Small.Height + UiScale.Px(2);
-            int tag = TextRenderer.MeasureText(g, "CAT", Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width + UiScale.Px(4);
-            int room = Math.Max(0, Width - pad * 2 - tag);
-            if (TextRenderer.MeasureText(g, data.Title, Palette.Label, Size.Empty, TextFormatFlags.NoPadding).Width > Width - pad * 2) clipped++;
-            foreach (var row in data.Lines)
+            int pad = UiScale.Px(16);
+            int y = UiScale.Px(11);
+            // Reference design: small caption, one large coloured number, a short summary. The full
+            // evidence rows stay in Data.Lines (inspector, accessible name, measurements).
+            var caption = ((data.Title ?? "") + (string.IsNullOrEmpty(data.Scope) ? "" : "  ·  " + data.Scope)).ToUpperInvariant();
+            int captionWidth = Width - pad * 2;
+            if (TextRenderer.MeasureText(g, data.Title ?? "", Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width > captionWidth) clipped++;
+            TextRenderer.DrawText(g, caption, Palette.Small, new Rectangle(pad, y, captionWidth, Palette.Small.Height), Palette.Muted, flags);
+            y += Palette.Small.Height;
+            string headline = data.Lines.Count > 0 ? data.Lines[0].Value : "";
+            bool headlineUnknown = headline == Inventory.Unknown;
+            if (headlineUnknown) headline = "—";   // honest "no evidence", not a number-sized word
+            var headlineTone = headlineUnknown ? Palette.Muted : data.Accent;
+            var bigFlags = TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.Left;
+            var bigFont = TextRenderer.MeasureText(g, headline, Palette.Big, Size.Empty, TextFormatFlags.NoPadding).Width > captionWidth
+                ? Palette.Label : Palette.Big;
+            TextRenderer.DrawText(g, headline, bigFont, new Rectangle(pad, y, captionWidth, Palette.Big.Height), headlineTone, bigFlags | TextFormatFlags.VerticalCenter);
+            y += Palette.Big.Height + UiScale.Px(4);
+            var parts = new List<string>();
+            int unknown = headlineUnknown ? 1 : 0;
+            for (int i = 1; i < data.Lines.Count; i++)
             {
-                if (y + line > Height) { clipped++; continue; }
-                TextRenderer.DrawText(g, row.Tag, Palette.Small, new Rectangle(pad, y, tag, line), Palette.Muted, flags);
-                int labelNeed = TextRenderer.MeasureText(g, row.Label, Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
-                int valueNeed = TextRenderer.MeasureText(g, row.Value, Palette.Small, Size.Empty, TextFormatFlags.NoPadding).Width;
-                int gap = UiScale.Px(6);
-                int valueWidth = Math.Min(valueNeed, Math.Max(0, room - gap - Math.Min(labelNeed, room * 9 / 20)));
-                int labelWidth = Math.Min(labelNeed, Math.Max(0, room - valueWidth - gap));
-                if (labelNeed > labelWidth || valueNeed > valueWidth) { clipped++; names.Append(row.Label).Append(';'); }
-                TextRenderer.DrawText(g, row.Label, Palette.Small, new Rectangle(pad + tag, y, labelWidth, line), Palette.Muted, flags);
-                TextRenderer.DrawText(g, row.Value, Palette.Small, new Rectangle(Width - pad - valueWidth, y, valueWidth, line),
-                    row.Tone, flags | TextFormatFlags.Right);
-                y += line;
+                var row = data.Lines[i];
+                if (row.Value == Inventory.Unknown) { unknown++; continue; }
+                bool numeric = row.Value.Length > 0 && (char.IsDigit(row.Value[0]) || row.Value[0] == '≥');
+                parts.Add(numeric ? row.Value + " " + row.Label : row.Label + " " + row.Value);
             }
+            if (unknown > 0) parts.Add(unknown + " " + (unknown == 1 ? "value" : "values") + " unknown (no session evidence)");
+            string summary = string.Join("  ·  ", parts);
+            var summaryBox = new Rectangle(pad, y, captionWidth, Palette.Small.Height * SummaryLines);
+            var wrap = TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.Left | TextFormatFlags.Top;
+            var need = TextRenderer.MeasureText(g, summary, Palette.Small, new Size(captionWidth, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
+            if (need.Height > summaryBox.Height) { clipped++; names.Append(data.Title).Append(';'); }
+            TextRenderer.DrawText(g, summary, Palette.Small, summaryBox, Palette.Muted, wrap);
             ClippedLines = clipped;
             ClippedText = names.ToString();
         }
@@ -776,8 +806,8 @@ namespace Eos.Nexus
 
         private readonly bool compact;
         private readonly Func<string, string, string> t;
-        private readonly ComboBox scope = new ComboBox();
-        private readonly ComboBox filter = new ComboBox();
+        private readonly ComboBox scope = new NexusCombo();
+        private readonly ComboBox filter = new NexusCombo();
         private readonly TextBox search = new TextBox();
         private readonly Label header = new Label();
         private readonly Label empty = new Label();

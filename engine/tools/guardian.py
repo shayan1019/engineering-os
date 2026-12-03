@@ -49,6 +49,7 @@ def main() -> int:
     st = sub.add_parser("status")
     st.add_argument("--workspace", default=None)
     st.add_argument("--json", action="store_true")
+    st.add_argument("--full", action="store_true", help="run the content audit and fingerprint (slow)")
 
     args = ap.parse_args()
     workspace = getattr(args, "workspace", None) or os.getcwd()
@@ -120,7 +121,7 @@ def main() -> int:
         return 0
 
     if args.cmd == "status":
-        rep = guardian_status.status(workspace)
+        rep = guardian_status.status(workspace, full=args.full)
         if args.json:
             print(json.dumps(rep, indent=2))
         else:
@@ -129,7 +130,7 @@ def main() -> int:
             print(f"languages: {rep['project']['languages']}")
             print(f"files: {rep['project']['file_count']}, tests: {rep['project']['test_count']}")
             print(f"git: {rep['project']['git_branch']} @ {rep['project']['git_commit']} (dirty={rep['project']['dirty']})")
-            print(f"audit: {rep['audit']['total_findings']} findings (HIGH={rep['audit']['high']}, MEDIUM={rep['audit']['medium']})")
+            print(guardian_status._audit_line(rep))
             print(f"ledger: {rep['ledger']['open_items']} open / {rep['ledger']['total_items']} total")
         return 0
 

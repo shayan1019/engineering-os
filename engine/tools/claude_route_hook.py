@@ -100,6 +100,11 @@ def _eos_prompt_hook_registered(cwd):
                     parts = shlex.split(hook.get("command") or "")
                 except ValueError:
                     continue
+                if (len(parts) == 5 and parts[1:] == ["hook", "eos_host_hooks.py", "prompt", "claude"]
+                        and os.path.isabs(parts[0]) and os.path.isfile(parts[0])
+                        and Path(parts[0]).name.lower() in ("eos", "eos.exe")
+                        and Path(parts[0]).resolve() == (home / "bin" / Path(parts[0]).name).resolve()):
+                    return True
                 if (len(parts) == 5 and parts[1] == "-B" and parts[3:] == ["prompt", "claude"]
                         and os.path.isabs(parts[0]) and os.path.isfile(parts[0])
                         and os.path.isabs(parts[2]) and Path(parts[2]).resolve() == canonical):

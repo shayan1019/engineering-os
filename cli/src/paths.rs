@@ -265,6 +265,36 @@ pub fn resolve_engine() -> Result<PathBuf, String> {
     ))
 }
 
+/// Engine and interpreter for a host hook: only what `config.json` names as active. Environment overrides
+/// (`EOS_ENGINE`, `EOS_PYTHON`) and working-directory discovery are ignored on purpose: a repository or a
+/// host `env` block must not be able to substitute the code that guards its own writes.
+pub fn resolve_hook_engine() -> Result<(PathBuf, PathBuf), String> {
+    let cfg: Config = read_json(&config_path())?;
+    let active = cfg.active_version.as_ref().ok_or("no active EOS version")?;
+    let record = cfg
+        .versions
+        .iter()
+        .find(|v| &v.version == active)
+        .ok_or_else(|| format!("active version {active} is not registered"))?;
+    let root = fs::canonicalize(PathBuf::from(&record.dir).join("engine"))
+        .map_err(|e| format!("active engine is missing: {e}"))?;
+    let versions = fs::canonicalize(eos_home().join("versions")).unwrap_or_else(|_| eos_home().join("versions"));
+    if !root.starts_with(&versions) || !is_engine(&root) {
+        return Err(format!("active engine {} is not an installed EOS engine", root.display()));
+    }
+    let prefix = root.parent().unwrap_or_else(|| Path::new("."));
+    for candidate in [
+        prefix.join("runtime").join("python").join("python.exe"),
+        prefix.join("runtime").join("python").join("bin").join("python3"),
+        prefix.join("runtime").join("python.exe"),
+    ] {
+        if candidate.is_file() {
+            return Ok((clean(&root), candidate));
+        }
+    }
+    Err("the active version has no bundled Python runtime".into())
+}
+
 /// Interpreter that will run the Python engine.
 ///
 /// Order matters: a bundled runtime must win, so a machine with an unrelated or
