@@ -1618,8 +1618,61 @@ export function classifyShell(command, workspace = "") {
  * object only when a command reaches EOS state or the engine mirror, or changes
  * the installed product or its approvals. Everything else is left to the host.
  */
-export function guardedShell(command, workspace = "", eosHome = "") {
-  const text = String(command || "")
+/**
+ * Resolve the quoting of ONE known shell so the shared parser sees a quote-balanced line.
+ *
+ * The ambiguity check exists because bash and PowerShell read `\"` differently. When the host
+ * names its shell (Claude Code's Bash and PowerShell tools do), nothing is ambiguous: escaped and
+ * doubled quotes become neutral placeholders under that shell's own rules, and an unquoted `#`
+ * comment is cut off because the shell never runs it. A genuinely unbalanced quote still asks.
+ */
+export function normalizeShellText(text, kind) {
+  const source = String(text || "")
+  if (kind !== "bash" && kind !== "powershell") return source
+  const QUOTE = "\u0001"
+  const ESCAPED = "\u0002"
+  let out = ""
+  let quote = ""
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]
+    const next = source[i + 1] || ""
+    if (quote === "'") {
+      if (kind === "powershell" && ch === "'" && next === "'") { out += QUOTE; i += 1; continue }
+      if (ch === "'") quote = ""
+      out += ch
+      continue
+    }
+    if (quote === '"') {
+      if (kind === "bash" && ch === "\\" && (next === '"' || next === "$" || next === "`" || next === "\\")) {
+        out += next === '"' ? QUOTE : ESCAPED
+        i += 1
+        continue
+      }
+      if (kind === "powershell" && ch === "`" && next) { out += next === '"' ? QUOTE : ESCAPED; i += 1; continue }
+      if (kind === "powershell" && ch === '"' && next === '"') { out += QUOTE; i += 1; continue }
+      if (ch === '"') quote = ""
+      out += ch
+      continue
+    }
+    if (ch === "#" && (i === 0 || /[\s;&|(){}<>]/.test(source[i - 1]))) {
+      const end = source.indexOf("\n", i)
+      if (end < 0) break
+      i = end - 1
+      continue
+    }
+    if (kind === "bash" && ch === "\\" && next) {
+      if (next === '"' || next === "'") { out += QUOTE; i += 1; continue }
+      if (next === "\\") { out += ESCAPED; i += 1; continue }
+    }
+    if (kind === "powershell" && ch === "`" && (next === '"' || next === "'")) { out += QUOTE; i += 1; continue }
+    if (ch === '"' || ch === "'") quote = ch
+    out += ch
+  }
+  return out
+}
+
+export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
+  const text = normalizeShellText(command, kind)
   const home = process.env.USERPROFILE || process.env.HOME || ""
   const state = eosHome || process.env.EOS_HOME || join(home, ".eos")
   const expand = (value) => String(value)
