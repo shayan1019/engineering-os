@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import shlex
 import sys
 
@@ -145,7 +146,9 @@ def _line(value, limit=200):
     """One printable line from registry text: no control characters, bounded length."""
     if not isinstance(value, str):
         return ""
-    return "".join(ch for ch in value if ch.isprintable()).strip()[:limit]
+    text = "".join(ch for ch in value if ch.isprintable())
+    # Angle brackets could close the <eos-...> wrapper this text is placed in.
+    return text.replace("<", "‹").replace(">", "›").strip()[:limit]
 
 
 FOLLOW_UP_WORDS = 4
@@ -197,7 +200,7 @@ def ledger_lines(root, project, closed=2):
             lines.append("a new request is routed on its own words: do not redo delivered work, keep "
                          "its decisions and safety limits, and link regressions to it.")
         return lines
-    except (OSError, ValueError, SystemExit, ImportError):
+    except Exception:  # noqa: BLE001 - the ledger is advice; it must never break the host prompt
         return []
 
 
@@ -295,18 +298,45 @@ def prompt(host):
 STOP_FRESH_SECONDS = 4 * 3600
 
 
-def stop_reason(objective, session):
-    """The continuation prompt, or "" when the turn may end."""
-    import work_state  # noqa: PLC0415
+STOP_INTENT = re.compile(r"\b(stop|halt|cancel|enough|durdur|dur|yeter|iptal|b[ıi]rak)\b", re.I)
+
+
+def _age(stamp):
+    """Seconds since an ISO timestamp, or None when it is unreadable or in the future."""
     from datetime import datetime, timezone  # noqa: PLC0415
-    pending = work_state.pending_items(objective)
-    if not pending or objective.get("blocked"):
-        return ""
     try:
-        stamp = datetime.fromisoformat(str(objective.get("updated_at", "")).replace("Z", "+00:00"))
-        if (datetime.now(timezone.utc) - stamp).total_seconds() > STOP_FRESH_SECONDS:
+        age = (datetime.now(timezone.utc)
+               - datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))).total_seconds()
+    except (ValueError, TypeError):
+        return None
+    return age if age > -300 else None
+
+
+def stop_requested(prompt_text):
+    """A short last user message that tells the agent to stop is never overridden."""
+    words = (prompt_text or "").split()
+    return 0 < len(words) <= 8 and bool(STOP_INTENT.search(prompt_text))
+
+
+def stop_reason(objective, session, last_prompt=""):
+    """The continuation prompt, or "" when the turn may end.
+
+    Only the session that owns the objective is held: another session in the same project
+    (a reviewer, a Q&A chat, a headless run) is never told to continue someone else's work."""
+    import work_state  # noqa: PLC0415
+    if not work_state.same_session(objective, session) or stop_requested(last_prompt):
+        return ""
+    pending = work_state.pending_items(objective)
+    if not pending:
+        return ""
+    blocked = objective.get("blocked")
+    if blocked:
+        # A self-declared blocker releases the gate, but only for the freshness window.
+        block_age = _age((blocked or {}).get("at"))
+        if block_age is not None and block_age <= STOP_FRESH_SECONDS:
             return ""
-    except ValueError:
+    age = _age(objective.get("updated_at"))
+    if age is None or age > STOP_FRESH_SECONDS:
         return ""
     lines = [f"EOS completion gate: the open objective still has {len(pending)} unticked item(s).",
              *(_line(f"[ ] {n}. {text}", 200) for n, text in pending[:6]),
@@ -334,8 +364,14 @@ def stop(host):
             return
         import work_state  # noqa: PLC0415
         objective = work_state.open_objective(str(root), project)
-        reason = stop_reason(objective, event.get("session_id")) if objective else ""
-    except (AttributeError, OSError, ValueError, TypeError, SystemExit, ImportError):
+        last = ""
+        try:
+            import host_guard  # noqa: PLC0415
+            last = host_guard.task_for(str(event.get("session_id") or ""))
+        except (OSError, ImportError):
+            pass
+        reason = stop_reason(objective, event.get("session_id"), last) if objective else ""
+    except Exception:  # noqa: BLE001 - a gate that cannot decide must let the turn end
         return
     if not reason:
         return

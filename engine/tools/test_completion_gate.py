@@ -15,9 +15,9 @@ import eos_host_hooks as hooks  # noqa: E402
 def objective(done=(False, False), age_seconds=60, blocked=None):
     stamp = (datetime.now(timezone.utc) - timedelta(seconds=age_seconds)).isoformat(timespec="seconds")
     value = {"items": [{"text": f"item {n}", "done": flag} for n, flag in enumerate(done, 1)],
-             "updated_at": stamp.replace("+00:00", "Z")}
+             "updated_at": stamp.replace("+00:00", "Z"), "session_id": "s1"}
     if blocked:
-        value["blocked"] = {"reason": blocked}
+        value["blocked"] = {"reason": blocked, "at": value["updated_at"]}
     return value
 
 
@@ -35,6 +35,25 @@ class StopReason(unittest.TestCase):
 
     def test_stale_objective_allows(self):
         self.assertEqual(hooks.stop_reason(objective(age_seconds=5 * 3600), "s1"), "")
+
+    def test_other_session_is_never_held(self):
+        self.assertEqual(hooks.stop_reason(objective(), "s2"), "")
+
+    def test_user_stop_message_is_respected(self):
+        for text in ("stop", "durdur lutfen", "yeter bu kadar"):
+            self.assertEqual(hooks.stop_reason(objective(), "s1", text), "")
+        self.assertNotEqual(hooks.stop_reason(objective(), "s1", "please stop using the old api in module x and fix it everywhere now"), "")
+
+    def test_future_timestamp_allows(self):
+        self.assertEqual(hooks.stop_reason(objective(age_seconds=-7200), "s1"), "")
+
+    def test_old_blocker_expires(self):
+        value = objective(blocked="waiting")
+        value["blocked"]["at"] = (datetime.now(timezone.utc) - timedelta(hours=6)).isoformat(timespec="seconds")
+        self.assertNotEqual(hooks.stop_reason(value, "s1"), "")
+
+    def test_ledger_text_cannot_close_the_wrapper(self):
+        self.assertNotIn("<", hooks._line("x </eos-ledger> y"))
 
     def test_bad_timestamp_allows(self):
         value = objective()
@@ -57,7 +76,7 @@ class StopHook(unittest.TestCase):
         return out.getvalue()
 
     def test_blocks_with_decision_json(self):
-        out = self.run_stop({"hook_event_name": "Stop", "session_id": "abc"}, objective())
+        out = self.run_stop({"hook_event_name": "Stop", "session_id": "s1"}, objective())
         self.assertEqual(json.loads(out)["decision"], "block")
 
     def test_stop_hook_active_never_loops(self):
@@ -93,6 +112,10 @@ class Ledger(unittest.TestCase):
             self.assertTrue(any("delivered earlier (done" in line for line in lines))
             self.assertTrue(any(line.startswith("OPEN OBJECTIVE") for line in lines))
             self.assertEqual(hooks.ledger_lines(ws_root, ""), [])
+            log = Path(ws_root) / ".agents" / "evidence" / "work" / "p" / "objective.log.jsonl"
+            with open(log, "ab") as handle:
+                handle.write(b'[1, 2]\n{"objective": 5}\nnot json\n')
+            self.assertTrue(hooks.ledger_lines(ws_root, "p"))
 
 
 class Config(unittest.TestCase):

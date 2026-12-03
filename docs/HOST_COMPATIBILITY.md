@@ -43,13 +43,18 @@ The prompt shows only the start of the owning session id.
 | --- | --- | --- | --- |
 | Open objective and recently delivered work offered at session start, resume, compaction, model switch | yes (SessionStart hook) | yes (SessionStart hook) | context only, per activation block |
 | Same ledger on every prompt (no "continue" needed) | yes | yes | context only |
-| Completion gate: the turn is held while a fresh objective has unticked, unblocked items | **enforcing** (Stop hook `decision: block`, once per stop via `stop_hook_active`) | **enforcing** (same contract) | **advisory only**: the plugin has no way to refuse the end of a turn |
+| Completion gate: a stop is answered with the pending items while a fresh objective has unticked, unblocked items | **nudge once per stop chain** (Stop hook `decision: block`; the next stop is allowed via `stop_hook_active`) | **nudge once per stop chain** (same contract) | **advisory only**: the plugin has no way to refuse the end of a turn |
 
-The gate is bounded: it ignores an objective older than four hours, never blocks twice in a row,
-and fails open on any error. A real blocker (a person's approval, a security boundary, a quota, an
-external dependency) is recorded with `work_state.py objective block --reason`, which releases the
-gate; `abandon --reason` and `done --evidence` also release it. A host may stop calling the hook
-or cap continuations on its own; EOS does not claim coordination it cannot force.
+The gate is bounded and is a reminder, not a lock. It applies only to the session that owns the
+objective (another session in the same project is never held), ignores an objective not touched for
+four hours, never blocks twice in a row, does not override a short user message that says stop, and
+fails open on any error or unreadable or future timestamp. A real blocker (a person's approval, a
+security boundary, a quota, an external dependency) is recorded with `work_state.py objective
+block --reason`; it releases the gate for four hours and is shown in the ledger, so a blocker the
+agent invented stays visible. `abandon --reason` and `done --evidence` also release it. A host may
+stop calling the hook or cap continuations on its own; EOS does not claim coordination it cannot
+force. The objective is owned by the session that last wrote it; after a host assigns a new
+session id the gate stays off until that session writes to the objective.
 
 ## OpenCode
 - Activation: `engine/host-plugins/opencode/eos-activation.js`

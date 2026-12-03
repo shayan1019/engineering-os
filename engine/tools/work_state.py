@@ -316,7 +316,9 @@ def recent_closed(workspace: str, project: str, limit: int = 3) -> list:
             entry = json.loads(row)
         except ValueError:
             continue
-        value = entry.get("objective") or {}
+        if not isinstance(entry, dict) or not isinstance(entry.get("objective"), dict):
+            continue
+        value = entry["objective"]
         if entry.get("action") not in ("done", "abandon") or value.get("status") not in ("done", "abandoned"):
             continue
         key = (value.get("created_at"), value.get("task"))
@@ -324,7 +326,7 @@ def recent_closed(workspace: str, project: str, limit: int = 3) -> list:
             continue
         seen.add(key)
         found.append({"task": str(value.get("task", ""))[:200], "status": value["status"],
-                      "at": entry.get("ts", ""), "evidence": str(value.get("evidence") or value.get("reason") or "")[:160]})
+                      "at": str(entry.get("ts", "")), "evidence": str(value.get("evidence") or value.get("reason") or "")[:160]})
         if len(found) >= limit:
             break
     return found
