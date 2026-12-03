@@ -273,7 +273,8 @@ def skill_counters(document: dict) -> dict:
     return {
         "entries": len(entries),
         "workspace": sum(1 for e in entries if e.get("scope") == "project"),
-        "global": sum(1 for e in entries if e.get("scope") != "project"),
+        "global": sum(1 for e in entries if e.get("scope") in ("user", "global")),
+        "unknown": sum(1 for e in entries if e.get("scope") not in ("project", "user", "global")),
         "unique": len(names),
         "collisions": len(collisions),
         "collisionKinds": dict(kinds),

@@ -345,7 +345,8 @@ def foreign_owner(workspace: str, session: str) -> dict:
         try:
             state = ws.load_state(workspace, project)
         except (SystemExit, ValueError, OSError):
-            continue
+            # An unreadable record is not proof nobody owns the work; Edit/Write refuse it too.
+            return {"owned": True, "project": project, "owner": "unreadable-state"}
         if not state or state.get("status") == "closed":
             continue
         owner = str(state.get("session_id") or "")

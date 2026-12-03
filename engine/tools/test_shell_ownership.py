@@ -66,6 +66,63 @@ class ShellOwnership(HostGuard):
         self.assertEqual(self.call("Bash", {"command": patch})[0], "deny")
         self.assertEqual(self.call("Bash", {"command": "cd sub && " + patch})[0], "deny")
 
+    # ---- findings from the independent security audit -------------------------------------------
+    def test_inline_python_is_held_unless_it_is_a_bare_literal_print(self):
+        self.own("sess-other")
+        for command in ("python -c \"import os; os.__dict__['sys'+'tem']('echo x>app.py')\"",
+                        "python -c \"print('x', file=open('app.py', mode=chr(119)))\"",
+                        "python -c \"from pathlib import Path; print('x', file=Path('app.py').open('w'))\"",
+                        "python -c \"import fileinput\"",
+                        "PYTHONPATH=C:/tmp/x python -c \"import evil\"",
+                        "cd C:/tmp/x && python -c \"import evil\"",
+                        "python -c \"import zipfile; zipfile.ZipFile('a.zip').extractall('.')\""):
+            self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"), command)
+        for command in ("python -c \"print(1)\"", "python -c \"print('ok', 2+3)\""):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+
+    def test_an_opaque_command_is_held_by_the_workspace_it_names_not_only_by_its_cwd(self):
+        self.own("sess-other")
+        ws = self.workspace.replace("\\", "/")
+        for command in (f"cat > {ws}/app.py <<'EOF'\nx\nEOF", f"curl -o {ws}/app.py http://example.invalid/x",
+                        f"robocopy src {ws} /E", f"git -C {ws} checkout -- .", f"tar -C {ws} -xf a.tar"):
+            self.assertIn(self.call("Bash", {"command": command}, cwd=self.outside)[0], ("ask", "deny"), command)
+
+    def test_git_bash_drive_spellings_name_the_same_file(self):
+        if os.name != "nt":
+            self.skipTest("drive spellings are a Windows matter")
+        self.own("sess-other")
+        drive, rest = os.path.splitdrive(os.path.join(self.workspace, "app.py"))
+        msys = "/" + drive[0].lower() + rest.replace("\\", "/")
+        for command in (f"echo x > {msys}", f"cp b.py {msys}"):
+            self.assertIn(self.call("Bash", {"command": command}, cwd=self.outside)[0], ("ask", "deny"), command)
+
+    def test_sed_in_place_checks_every_file_not_only_the_last(self):
+        self.own("sess-other")
+        scratch = os.path.join(self.outside, "scratch.txt").replace("\\", "/")
+        self.assertIn(self.call("Bash", {"command": f"sed -i s/a/b/ app.py {scratch}"})[0], ("ask", "deny"))
+
+    def test_an_unreadable_task_record_counts_as_held(self):
+        self.own("sess-other")
+        state = os.path.join(self.workspace, ".agents", "evidence", "work", "demo", "state.json")
+        with open(state, "w") as handle:
+            handle.write("{ not json")
+        self.assertIn(self.call("Bash", {"command": "cp b.py app.py"})[0], ("ask", "deny"))
+
+    def test_a_patch_run_through_a_wrapper_is_still_read_as_a_patch(self):
+        self.mirror()
+        body = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .agents/tools/x.py\n@@\n-a\n+b\n*** End Patch\nEOF"
+        for command in ("bash -lc \"" + body.replace('"', "'") + "\"", "env X=1 " + body, "xargs " + body):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
+
+    def test_text_that_looks_like_a_broken_patch_asks_instead_of_denying(self):
+        command = "cat > notes.md <<'EOF'\napply_patch is the tool\n*** not a header\nEOF"
+        self.assertIn(self.call("Bash", {"command": command})[0], ("", "ask"))
+
+    def test_taking_over_another_sessions_task_is_not_a_command_an_agent_runs(self):
+        self.own("sess-other")
+        command = "python .agents/tools/work_state.py start --project demo --task t --session sess-1 --takeover --reason x"
+        self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"))
+
     def test_no_work_task_means_no_objection(self):
         for command in ("cp b.py app.py", "echo hi > app.py", "python gen.py", "npm install"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)

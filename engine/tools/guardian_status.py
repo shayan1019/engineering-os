@@ -49,12 +49,15 @@ def status(workspace: str, full: bool = False) -> dict:
     if full:
         findings = guardian_audit.audit(workspace, snapshot)
         counts = _counts(findings)
-        audit_block = {"state": "FRESH", "total_findings": len(findings), **counts,
+        partial = any(f.get("title") == "Audit coverage is partial" for f in findings) or bool(snapshot.get("truncated"))
+        audit_block = {"state": "FRESH", "total_findings": len(findings), **counts, "partial": partial,
                        "audited_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         try:
             os.makedirs(os.path.dirname(_cache_path(workspace)), exist_ok=True)
-            with open(_cache_path(workspace), "w", encoding="utf-8", newline="\n") as fh:
+            tmp_path = _cache_path(workspace) + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8", newline="\n") as fh:
                 json.dump(audit_block, fh)
+            os.replace(tmp_path, _cache_path(workspace))
         except OSError:
             pass
     else:
@@ -94,10 +97,22 @@ def status(workspace: str, full: bool = False) -> dict:
     if test_ratio < 0.1 and file_count > 20:
         health_issues.append(f"low test ratio ({test_count}/{file_count})")
 
+    caveats = []
+    if audit_block["state"] == "NOT_RUN":
+        caveats.append("content audit has not run")
+    if audit_block.get("partial") or snapshot.get("truncated"):
+        caveats.append("coverage is partial (file or time budget reached)")
+    if audit_block["state"] == "CACHED":
+        caveats.append(f"audit counts are cached from {audit_block.get('audited_at', 'an earlier run')}")
     if health_issues:
         health = "ATTENTION"
+    elif audit_block["state"] == "NOT_RUN":
+        health = "UNKNOWN"
+    elif caveats:
+        health = "PASS_PARTIAL"
     else:
         health = "PASS"
+    health_issues = health_issues + caveats
 
     return {
         "schema": 1,

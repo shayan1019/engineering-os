@@ -823,6 +823,13 @@ function ambiguousQuoting(text) {
  * letter (w, e, r ...) can write a file or run a program, so anything outside
  * these two shapes is not read-only.
  */
+// Every file `sed -i` edits: all operands, minus the script when it is the first operand.
+function sedFiles(args) {
+  const items = positionals(args)
+  const scripted = args.some((word) => /^(-e|-f|--expression|--file)/.test(String(word)))
+  return scripted ? items : items.slice(1)
+}
+
 function sedReadOnly(args, allowInPlace = false) {
   const values = args.map(bare)
   const scripts = []
@@ -1540,8 +1547,7 @@ function analyzeSegment(segment, workspace) {
       return shellVerdict("ask", "this sed script is not a plain print or substitution")
     }
     if (inPlace) {
-      const target = positionals(args).slice(-1)[0] || ""
-      return targetVerdict([target], workspace, "in-place edit")
+      return targetVerdict(sedFiles(args), workspace, "in-place edit")
     }
     return shellVerdict("allow", "sed read")
   }
@@ -1759,7 +1765,7 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
     const written = [...redirects]
     if (WRITE_VERBS.has(head)) written.push(...targetsForVerb(head, words.slice(1)))
     if (head === "sed" && values.some((word) => /^(-i|--in-place)/.test(word))) {
-      written.push(...positionals(words.slice(1)).slice(-1))
+      written.push(...sedFiles(words.slice(1)))
     }
     for (const target of written.filter(Boolean)) {
       if (inState(target) || mirrorSurface(workspace, expand(target))

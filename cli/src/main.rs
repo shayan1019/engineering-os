@@ -626,7 +626,7 @@ fn doctor_product(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
                 failures += 1;
                 let shown = drift.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
                 checks.push(("FAIL".into(), "workspace mirror".into(), format!(
-                    "mirror is {} but the active engine is {active}; {} file(s) differ{}.                      Run: eos install --local .agents --force",
+                    "mirror is {} but the active engine is {active}; {} file(s) differ{}. Run: eos workspace migrate (backed up, keeps your skills and rules)",
                     mirror_version.unwrap_or_else(|| "unversioned".into()), drift.len(),
                     if shown.is_empty() { String::new() } else { format!(" ({shown})") })));
             }
@@ -889,7 +889,14 @@ fn cmd_workspace(args: &Args) -> i32 {
                     return 1;
                 }
             };
-            if let Some(path) = args.positionals.get(1) {
+            // `--check C:\ws` makes the parser take the path as the flag's value.
+            let path_arg = args.positionals.get(1).cloned()
+                .or_else(|| if args.has("check") { args.value("check").filter(|v| !v.is_empty() && v != "true") } else { None });
+            if path_arg.is_none() && (args.has("check") || args.has("rollback")) {
+                warn!("BLOCKED: --check and --rollback need a workspace path: eos workspace migrate <path> --check");
+                return 2;
+            }
+            if let Some(path) = path_arg.as_ref() {
                 let target = Path::new(path).join(".agents");
                 if args.has("rollback") {
                     let stamp = args.value("rollback").filter(|v| !v.is_empty() && v != "true");

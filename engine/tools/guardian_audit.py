@@ -46,6 +46,7 @@ def audit(workspace: str, snapshot: dict | None = None) -> list[dict]:
 
     files = snapshot.get("sample_files", [])
     all_files, walk_truncated = guardian_scan.walk_bounded(workspace)
+    walk_truncated = walk_truncated or bool(snapshot.get("truncated"))
     content_deadline = time.monotonic() + CONTENT_SCAN_SECONDS
     content_truncated = False
 

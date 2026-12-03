@@ -33,6 +33,14 @@ DEFAULT_MAX_SECONDS = 20.0
 _WALK_CACHE: dict = {}
 
 
+def _is_link(path: str) -> bool:
+    """Symlinks and, on Windows, junctions (islink is False for those before Python 3.12)."""
+    if os.path.islink(path):
+        return True
+    junction = getattr(os.path, "isjunction", None)
+    return bool(junction and junction(path))
+
+
 def walk_bounded(workspace: str, max_files: int = DEFAULT_MAX_FILES,
                  max_seconds: float = DEFAULT_MAX_SECONDS) -> tuple[list[str], bool]:
     """Deterministic, budgeted file walk. Returns (relative paths, truncated).
@@ -53,7 +61,7 @@ def _walk_uncached(workspace: str, max_files: int, max_seconds: float) -> tuple[
     found: list[str] = []
     for root, dirs, filenames in os.walk(workspace, followlinks=False):
         dirs[:] = sorted(d for d in dirs if d not in HEAVY_DIRS
-                         and not os.path.islink(os.path.join(root, d)))
+                         and not _is_link(os.path.join(root, d)))
         for fn in sorted(filenames):
             if len(found) >= max_files or time.monotonic() >= deadline:
                 return found, True
@@ -186,6 +194,7 @@ def _sha256_workspace(workspace: str) -> str:
             h.update(digest.hexdigest().encode())
         except OSError:
             pass
+    h.update(f"walked:{len(paths)}:{paths[-1] if paths else ''}".encode("utf-8", "replace"))
     if truncated:
         h.update(b"truncated")
     return h.hexdigest()
@@ -194,7 +203,7 @@ def _sha256_workspace(workspace: str) -> str:
 def scan(workspace: str, fingerprint: bool = True) -> dict:
     """Scan a workspace and produce a Project Intelligence Snapshot."""
     workspace = os.path.abspath(workspace)
-    inventory = _file_inventory(workspace)
+    inventory = _file_inventory(workspace, max_files=DEFAULT_MAX_FILES)
     git = _git_info(workspace)
     entry_points = _find_entry_points(workspace, inventory)
     tests = _find_tests(workspace)
@@ -214,6 +223,7 @@ def scan(workspace: str, fingerprint: bool = True) -> dict:
         "test_files": tests,
         "test_count": len(tests),
         "config_files": configs,
+        "truncated": bool(inventory.get("truncated")),
         "sample_files": inventory["files"][:50],
         "evidence_level": "OBSERVED",
     }

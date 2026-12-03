@@ -11,12 +11,20 @@ What it covers
     the OpenCode guard.
   * shell tools: writes that reach EOS state or the mirror, and commands that change the
     installed product or its approvals. Beyond that, a shell write meets the same objective
-    ownership as Edit/Write: a file the command is seen to write, inside a registered workspace
-    whose open work task another live session holds, is questioned. A command whose file effects
-    cannot be named (inline code, scripts, git checkout, curl -o, robocopy) is questioned by that
-    same ownership alone. Read-only commands are never questioned. This is static analysis of the
-    command text, not a sandbox: it narrows the common alternative paths, it does not make
-    shell writes impossible. The host's own permission system and sandbox still govern the rest.
+    ownership as Edit/Write while another live session holds an open work task:
+      - a file the command is seen to write (redirects, cp, mv, tee, sed -i, Copy-Item, ...) is
+        questioned when it lies in that workspace, in any slash spelling (C:/x, C:\\x, /c/x);
+      - a command whose file effects cannot be named (inline code, scripts, git checkout, curl -o,
+        robocopy, heredocs) is questioned when its working directory is in that workspace or its
+        text names a registered workspace root;
+      - taking over or closing another session's task through work_state.py is questioned;
+      - an unreadable task record counts as held.
+    Limits, stated plainly. This is static analysis of command text, not a sandbox. It does not see
+    a script that writes into the workspace when neither the cwd nor the text names it, build and
+    test runners that write where their flags say, or an owner that has been idle past the stale
+    limit (that is the designed recovery path). Without Node only a single plain read verb passes
+    unquestioned. Read-only commands and commands outside every owned workspace are not questioned.
+    The host's own permission system and sandbox still govern everything EOS stays silent on.
 
 Host limits (from the hosts' hook documentation)
   * Codex does not implement `ask`; it would run the call. EOS answers `deny`.
@@ -85,6 +93,11 @@ def under(path, parent) -> bool:
 def absolute(path: str, cwd: str) -> str:
     # NTFS stream and trailing-dot spellings name the same file.
     path = re.sub(r"::\$DATA$", "", os.path.expanduser(str(path)), flags=re.I)
+    if os.name == "nt":
+        # Git Bash and WSL spell a drive as /c/x, /mnt/c/x or /cygdrive/c/x.
+        drive = re.match(r"^/(?:mnt/|cygdrive/)?([A-Za-z])(?:/(.*))?$", path.replace("\\", "/"))
+        if drive:
+            path = f"{drive.group(1).upper()}:/{drive.group(2) or ''}"
     if not os.path.isabs(path):
         path = os.path.join(cwd, path)
     parts = [p if set(p) <= {"."} else p.rstrip(". ") for p in path.replace("\\", "/").split("/")]
@@ -122,7 +135,9 @@ def surface(path: str, home: Path) -> None:
 
 # The shell RUNS apply_patch only when it is a command word. Text that names it (an echo, a heredoc
 # body, a grep pattern, a commit message) is not a patch and has no file for EOS to read.
-PATCH_INVOCATION = re.compile(r"(?:^|[;&|(]|\n)[ \t]*(?:[\w.:\\/-]*[\\/])?apply_patch(?:\.\w+)?(?=\s|$)")
+PATCH_INVOCATION = re.compile(
+    r"(?:^|[;&|(]|\n|\s-l?c\s+[\"']?|\b(?:xargs|env|time|sudo|exec|nohup|command)\s+(?:\S+=\S+\s+)*)"
+    r"[ \t]*(?:[\w.:\\/-]*[\\/])?apply_patch(?:\.\w+)?(?=\s|$|[\"'])")
 
 
 def targets(tool: str, tool_input: dict) -> list:
@@ -243,8 +258,14 @@ def shell(command: str, workspace: str, kind: str = "") -> None:
 
 READ_ONLY_HEAD = re.compile(
     r"^\s*(?:ls|dir|cat|type|head|tail|wc|pwd|echo|grep|rg|diff|cmp|stat|file|which|where|"
-    r"git\s+(?:status|diff|log|show|branch|rev-parse|ls-files|blame)|"
-    r"python3?\s+-c\s+[\"']?print)")
+    r"git\s+(?:status|diff|log|show|rev-parse|ls-files|blame))(?=\s|$)")
+# Without Node nothing parses the command, so a read is only a single plain read verb.
+UNSAFE_SYNTAX = re.compile(r"[;&|`<>]|\$\(|--output|--out-file")
+# The one inline-Python form accepted as a read: a bare print of literals. No calls, no names with
+# underscores, no imports; a scan of anything richer cannot prove the code only reads.
+TRIVIAL_PRINT = re.compile(r"""^\s*python3?\s+-c\s+(?:"print\([0-9A-Za-z .,+*/'-]*\)"|'print\([0-9A-Za-z .,+*/"-]*\)')\s*$""")
+STATE_TOOL = re.compile(r"work_state\.py")
+STATE_HANDOVER = re.compile(r"--takeover|(?<![\w-])(?:close|finish|release)(?![\w-])", re.I)
 
 
 def foreign_owner(workspace: str, session: str) -> dict:
@@ -266,22 +287,49 @@ def classify_shell(command: str, workspace: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
+def mentioned_workspaces(command: str) -> list:
+    """Registered workspace roots the command text names, in any slash spelling (C:/x, C:\\x, /c/x, /mnt/c/x)."""
+    try:
+        data = json.loads((Path(ep.EOS_HOME) / "workspaces.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    text = command.replace("\\", "/").lower()
+    found = []
+    for item in data.get("workspaces", []) if isinstance(data, dict) else []:
+        root = str(item.get("path") or "") if isinstance(item, dict) else ""
+        slash = root.replace("\\", "/").lower().rstrip("/")
+        if not slash:
+            continue
+        variants = {slash}
+        drive = re.match(r"^([a-z]):(/.*)?$", slash)
+        if drive:
+            rest = drive.group(2) or ""
+            variants |= {f"/{drive.group(1)}{rest}", f"/mnt/{drive.group(1)}{rest}", f"/cygdrive/{drive.group(1)}{rest}"}
+        if any(v in text for v in variants):
+            found.append(root)
+    return found
+
+
 def shell_ownership(command: str, cwd: str, session: str) -> None:
-    """Hold a shell write to the objective ownership Edit/Write already honour."""
+    """Hold a shell write to the objective ownership Edit/Write already honour.
+
+    Named targets are judged by the workspace they fall in. A command whose effects cannot be named
+    is judged by the workspace of its working directory and by every registered workspace its text
+    names. Ownership held by an unreadable state record counts as held."""
     here = nexus_event.hook_workspace({"cwd": cwd})
+    if here is not None and STATE_TOOL.search(command) and STATE_HANDOVER.search(command):
+        held = foreign_owner(str(here), session)
+        if held.get("owned"):
+            raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; taking it over "
+                                 f"or closing it is a person's decision, not a command an agent runs for itself")
+    if TRIVIAL_PRINT.match(command):
+        return
     verdict = classify_shell(command, str(here) if here else cwd)
     if verdict is not None and verdict.get("effect") == "allow" and not verdict.get("targets"):
         return  # reads only: never a prompt
-    if verdict is None and READ_ONLY_HEAD.match(command) and not re.search(r"(?<![-=2&])>", command):
+    if verdict is None and READ_ONLY_HEAD.match(command) and not UNSAFE_SYNTAX.search(command):
         return
-    named, skip = [], False
-    for item in (verdict or {}).get("targets") or []:
-        if skip:
-            skip = False
-        elif item == "<":
-            skip = True
-        elif item and not item.startswith("<"):
-            named.append(item)
+    named = [item for item in (verdict or {}).get("targets") or [] if item and not item.startswith("<")]
     if named:
         for item in named:
             full = absolute(item, cwd)
@@ -296,12 +344,13 @@ def shell_ownership(command: str, cwd: str, session: str) -> None:
                 raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; "
                                      f"this shell command writes {item}, which Edit/Write would also refuse")
         return
-    if here is None:
-        return
-    held = foreign_owner(str(here), session)
-    if held.get("owned"):
-        raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; this command's "
-                             f"file effects cannot be determined, so it is held like an Edit/Write would be")
+    roots = ([str(here)] if here is not None else []) + [r for r in mentioned_workspaces(command)
+                                                         if here is None or norm(r) != norm(str(here))]
+    for root in roots:
+        held = foreign_owner(root, session)
+        if held.get("owned"):
+            raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; this command's "
+                                 f"file effects cannot be determined, so it is held like an Edit/Write would be")
 
 
 def nexus_node(workspace: str = "") -> str:
@@ -358,7 +407,13 @@ def judge(host: str, payload: dict) -> None:
             decision = ""
             if PATCH_INVOCATION.search(resource):
                 # A patch handed to the shell edits files like the patch tool does.
-                for item in targets("apply_patch", {"command": resource}):
+                try:
+                    patched = targets("apply_patch", {"command": resource})
+                except Verdict as unreadable:
+                    # Text the shell carries is not the patch tool's own input: when it cannot be read
+                    # as a patch, a person decides rather than the guard refusing outright.
+                    raise Verdict("ask", unreadable.reason)
+                for item in patched:
                     surface(absolute(item, cwd), Path.home())
         else:
             decision = ""

@@ -135,6 +135,14 @@ class QuickStatus(unittest.TestCase):
         self.assertEqual(quick["audit"]["total_findings"], full["audit"]["total_findings"])
         self.assertIn("audited_at", quick["audit"])
 
+    def test_health_is_unknown_when_the_audit_has_not_run(self):
+        report = self.gs.status(self.tmp)
+        self.assertEqual(report["health"], "UNKNOWN")
+        self.assertIn("content audit has not run", report["health_issues"])
+
+    def test_health_after_a_full_audit_is_not_unknown(self):
+        self.assertNotEqual(self.gs.status(self.tmp, full=True)["health"], "UNKNOWN")
+
 
 if __name__ == "__main__":
     unittest.main()

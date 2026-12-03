@@ -171,8 +171,8 @@ def strip_negated(task):
 
 
 _REPORT_CUE = re.compile(
-    r"(?<!\w)(?:rapor\w*|raporu|bildir\w*|dedi|demiş|demis|reported|reports?|said|says|claimed|"
-    r"according\s+to|log\s+shows?|kaydı|kaydi|olay\s+kayd\w*)(?!\w)", re.IGNORECASE)
+    r"(?<!\w)(?:raporu\s+verdi|rapor\s+etti|bildirdi|dedi|demiş|demis|reported|said|says|claimed|"
+    r"according\s+to|log\s+shows?|şu\s+raporu|su\s+raporu|the\s+following\s+report)(?!\w)", re.IGNORECASE)
 
 
 def _strip_reports(task):
@@ -182,7 +182,7 @@ def _strip_reports(task):
     work there. Only project selection uses this, so risk and skill needs still see the full text."""
     kept = [sentence for sentence in _SENTENCE_SPLIT.split(task)
             if sentence and not _REPORT_CUE.search(sentence)]
-    return " . ".join(kept)
+    return " . ".join(kept) if kept else task
 
 
 def _cwd_profile(profiles, cwd, root):
