@@ -98,7 +98,8 @@ def context(host):
     policy = eos_discipline.render(discipline)
     routes = "Use `eos route` for task-level project, skill and specialist selection when needed."
     # Start, resume, compaction and model switch all arrive here: the ledger is re-offered each time.
-    ledger = ledger_lines(root, route_project(root, event), closed=3)
+    project = owned_objective(root, event.get("session_id"))[0] or route_project(root, event)
+    ledger = ledger_lines(root, project, closed=3)
     if ledger:
         routes += "\n<eos-ledger>\n" + "\n".join(ledger) + "\n</eos-ledger>"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
@@ -175,6 +176,24 @@ def routing_text(task, previous, root, event):
         except (OSError, ValueError, SystemExit, ImportError):
             pass
     return " . ".join(part for part in parts if part)[:8000]
+
+
+def owned_objective(root, session):
+    """(project, objective) of the open objective this session owns, or ("", None)."""
+    import work_state  # noqa: PLC0415
+    base = Path(root) / ".agents" / "evidence" / "work"
+    try:
+        names = sorted(entry.name for entry in base.iterdir() if entry.is_dir())
+    except OSError:
+        return "", None
+    for name in names:
+        try:
+            value = work_state.open_objective(str(root), name)
+        except (OSError, ValueError, SystemExit):
+            continue
+        if value and work_state.same_session(value, session):
+            return name, value
+    return "", None
 
 
 def route_project(root, event):
@@ -359,11 +378,14 @@ def stop(host):
                 or event.get("stop_hook_active")):
             return
         root = nexus_event.hook_workspace(event)
-        project = route_project(root, event) if root else ""
-        if not project:
+        if root is None:
             return
         import work_state  # noqa: PLC0415
-        objective = work_state.open_objective(str(root), project)
+        # The record names its owner, so the session finds its objective without resolving a project
+        # from a working directory (a hub root is not itself a project).
+        project, objective = owned_objective(root, event.get("session_id"))
+        if not objective:
+            return
         last = ""
         try:
             import host_guard  # noqa: PLC0415

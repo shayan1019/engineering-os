@@ -68,9 +68,9 @@ class StopHook(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(sys, "stdin", stdin), \
                 mock.patch.object(hooks.nexus_event, "hook_workspace", return_value=Path(".")), \
-                mock.patch.object(hooks, "route_project", return_value=project), \
+                mock.patch.object(hooks, "owned_objective",
+                                  return_value=(project, value if project else None)), \
                 mock.patch.object(hooks.nexus_event, "emit"), \
-                mock.patch("work_state.open_objective", return_value=value), \
                 redirect_stdout(out):
             hooks.stop("claude")
         return out.getvalue()
@@ -89,6 +89,17 @@ class StopHook(unittest.TestCase):
 
     def test_other_event_is_ignored(self):
         self.assertEqual(self.run_stop({"hook_event_name": "SessionEnd"}, objective()), "")
+
+
+class OwnedObjective(unittest.TestCase):
+    def test_finds_only_the_owning_sessions_open_objective(self):
+        import tempfile
+        import work_state as ws
+        with tempfile.TemporaryDirectory() as root:
+            ws.note_objective(root, "alpha", "1. a one\n2. a two", "s1")
+            ws.note_objective(root, "beta", "1. b one\n2. b two", "s2")
+            self.assertEqual(hooks.owned_objective(root, "s2")[0], "beta")
+            self.assertEqual(hooks.owned_objective(root, "s9"), ("", None))
 
 
 class Ledger(unittest.TestCase):
