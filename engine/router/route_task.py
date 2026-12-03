@@ -170,20 +170,55 @@ def strip_negated(task):
     return " . ".join(kept) if kept else task
 
 
+_REPORT_CUE = re.compile(
+    r"(?<!\w)(?:rapor\w*|raporu|bildir\w*|dedi|demiş|demis|reported|reports?|said|says|claimed|"
+    r"according\s+to|log\s+shows?|kaydı|kaydi|olay\s+kayd\w*)(?!\w)", re.IGNORECASE)
+
+
+def _strip_reports(task):
+    """Drop sentences that recount what someone or something reported.
+
+    A pasted report names the project it came from; that is a reference, not an instruction to
+    work there. Only project selection uses this, so risk and skill needs still see the full text."""
+    kept = [sentence for sentence in _SENTENCE_SPLIT.split(task)
+            if sentence and not _REPORT_CUE.search(sentence)]
+    return " . ".join(kept)
+
+
+def _cwd_profile(profiles, cwd, root):
+    if not cwd:
+        return None
+    cwd_n = norm(os.path.abspath(cwd))
+    best = None
+    for prof in profiles:
+        p = norm(os.path.abspath(os.path.join(root, prof["path"])))
+        if p == norm(os.path.abspath(root)):
+            continue  # a profile that spans the whole workspace says nothing about the folder
+        if cwd_n == p or cwd_n.startswith(p + os.sep):
+            if best is None or len(p) > best[0]:
+                best = (len(p), prof)
+    return best[1] if best else None
+
+
 def resolve_project(task, cwd, root):
-    task = strip_negated(task)
+    """Working directory first, then what the request instructs, never what it merely mentions."""
     profiles = load_json(registry_file(root, "PROJECT_PROFILES.json"))["profiles"]
-    task_l = task.lower()
+    working = _cwd_profile(profiles, cwd, root)
+    if working is not None:
+        return working, "cwd"
+    instruction = _strip_reports(strip_negated(task))
+    task_l = instruction.lower()
+    hits = []
     for prof in profiles:
         for alias in prof.get("aliases", []):
             if alias and re.search(r"(?<!\w)" + re.escape(alias.lower()) + r"(?!\w)", task_l):
-                return prof, "alias"
+                hits.append(prof)
+                break
+    if len(hits) == 1:
+        return hits[0], "alias"
+    if len(hits) > 1:
+        return None, "ambiguous"
     if cwd:
-        cwd_n = norm(os.path.abspath(cwd))
-        for prof in profiles:
-            p = os.path.abspath(os.path.join(root, prof["path"]))
-            if norm(p) == cwd_n or cwd_n.startswith(norm(p) + os.sep):
-                return prof, "cwd"
         discovered = discover_project(cwd, root)
         if discovered:
             return discovered, "discovered"
