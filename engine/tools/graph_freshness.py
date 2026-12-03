@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 import sys
 from datetime import datetime, timezone
 
@@ -61,6 +62,26 @@ def project_root(project: str) -> str:
     candidate = os.path.join(ROOT, project)
     if os.path.isdir(candidate):
         return candidate
+    # A project that is not in the profile registry: a directory path, `.`, the workspace in scope, or the
+    # `auto-<folder>` id every discovered or registered project gets (the id route, decision and the guard use).
+    given = os.path.abspath(project)
+    if os.path.isdir(given):
+        return os.path.normpath(given)
+    roots = []
+    for key in ("EOS_WORKSPACE", "EOS_NEXUS_WORKSPACE"):
+        if os.environ.get(key):
+            roots.append(os.environ[key])
+    roots.append(os.getcwd())
+    try:
+        registry = json.load(open(os.path.join(ep.EOS_HOME, "workspaces.json"), encoding="utf-8"))
+        roots += [str(row.get("path", "")) for row in registry.get("workspaces", []) if isinstance(row, dict)]
+    except (OSError, ValueError, AttributeError):
+        pass
+    for base in roots:
+        for path in [base] + list(Path(base).parents) if base else []:
+            slug = "auto-" + re.sub(r"[^a-z0-9]+", "-", os.path.basename(str(path)).lower()).strip("-")[:30]
+            if slug == project and os.path.isdir(str(path)):
+                return os.path.normpath(str(path))
     raise SystemExit(f"BLOCKED: unknown project '{project}'")
 
 

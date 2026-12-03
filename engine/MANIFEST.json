@@ -2,7 +2,7 @@
   "version": 1,
   "generated_at": "2026-12-02T19:38:37+00:00",
   "file_count": 47,
-  "total_bytes": 514797,
+  "total_bytes": 515920,
   "policy": {
     "published": [
       "engine source",
@@ -223,8 +223,8 @@
     {
       "source": ".agents/tools/graph_freshness.py",
       "path": "engine/tools/graph_freshness.py",
-      "sha256": "CBE377C1F842CB27283197A19BE565935E4F5CCB93692A687BA4F6A4AEDC436B",
-      "bytes": 11879
+      "sha256": "637B2F1D02B08A31289A8BACF2D8FFAA2A529065AAB0D166B696FCA662C2E245",
+      "bytes": 13002
     },
     {
       "source": ".agents/tools/graphify_soak.py",
