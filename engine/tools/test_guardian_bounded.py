@@ -95,5 +95,46 @@ class BoundedScan(unittest.TestCase):
             self.assertFalse(any("outside.py" in f for f in files))
 
 
+
+class QuickStatus(unittest.TestCase):
+    def setUp(self):
+        import guardian_status
+        self.gs = guardian_status
+        self.tmp = tempfile.mkdtemp(prefix="eos-gq-")
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        with open(os.path.join(self.tmp, "a.py"), "w") as fh:
+            fh.write("x = 1\n")
+
+    def test_quick_status_does_not_run_the_content_audit(self):
+        import guardian_audit
+        called = []
+        original = guardian_audit.audit
+        guardian_audit.audit = lambda *a, **k: called.append(1) or []
+        try:
+            report = self.gs.status(self.tmp)
+        finally:
+            guardian_audit.audit = original
+        self.assertEqual(called, [])
+        self.assertEqual(report["mode"], "quick")
+        self.assertEqual(report["audit"]["state"], "NOT_RUN")
+
+    def test_quick_status_does_not_hash_file_contents(self):
+        original = guardian_scan._sha256_workspace
+        guardian_scan._sha256_workspace = lambda *a, **k: self.fail("hashed contents in quick mode")
+        try:
+            self.gs.status(self.tmp)
+        finally:
+            guardian_scan._sha256_workspace = original
+
+    def test_full_status_runs_the_audit_and_caches_it_for_quick(self):
+        full = self.gs.status(self.tmp, full=True)
+        self.assertEqual(full["mode"], "full")
+        self.assertIn("total_findings", full["audit"])
+        quick = self.gs.status(self.tmp)
+        self.assertEqual(quick["audit"]["state"], "CACHED")
+        self.assertEqual(quick["audit"]["total_findings"], full["audit"]["total_findings"])
+        self.assertIn("audited_at", quick["audit"])
+
+
 if __name__ == "__main__":
     unittest.main()

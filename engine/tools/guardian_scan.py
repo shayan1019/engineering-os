@@ -191,7 +191,7 @@ def _sha256_workspace(workspace: str) -> str:
     return h.hexdigest()
 
 
-def scan(workspace: str) -> dict:
+def scan(workspace: str, fingerprint: bool = True) -> dict:
     """Scan a workspace and produce a Project Intelligence Snapshot."""
     workspace = os.path.abspath(workspace)
     inventory = _file_inventory(workspace)
@@ -199,14 +199,14 @@ def scan(workspace: str) -> dict:
     entry_points = _find_entry_points(workspace, inventory)
     tests = _find_tests(workspace)
     configs = _find_configs(workspace)
-    fingerprint = _sha256_workspace(workspace)
+    fingerprint_value = _sha256_workspace(workspace) if fingerprint else ""
 
     snapshot = {
         "schema": 1,
         "kind": "project_intelligence_snapshot",
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "workspace": workspace,
-        "fingerprint": fingerprint,
+        "fingerprint": fingerprint_value,
         "git": git,
         "languages": inventory["languages"],
         "file_count": inventory["file_count"],
