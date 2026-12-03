@@ -120,6 +120,11 @@ def surface(path: str, home: Path) -> None:
         raise Verdict("ask", "this host configuration can remove the EOS guard")
 
 
+# The shell RUNS apply_patch only when it is a command word. Text that names it (an echo, a heredoc
+# body, a grep pattern, a commit message) is not a patch and has no file for EOS to read.
+PATCH_INVOCATION = re.compile(r"(?:^|[;&|(]|\n)[ \t]*(?:[\w.:\\/-]*[\\/])?apply_patch(?:\.\w+)?(?=\s|$)")
+
+
 def targets(tool: str, tool_input: dict) -> list:
     if tool == "apply_patch" or (tool in FILE_TOOLS and "command" in tool_input):
         command = tool_input.get("command")
@@ -351,7 +356,7 @@ def judge(host: str, payload: dict) -> None:
             shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""))
             shell_ownership(resource, cwd, session)
             decision = ""
-            if re.search(r"\bapply_patch\b", resource):
+            if PATCH_INVOCATION.search(resource):
                 # A patch handed to the shell edits files like the patch tool does.
                 for item in targets("apply_patch", {"command": resource}):
                     surface(absolute(item, cwd), Path.home())

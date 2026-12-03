@@ -54,6 +54,18 @@ class ShellOwnership(HostGuard):
         for command in ("cp b.py app.py", "echo hi > app.py", "python gen.py"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
 
+    def test_text_that_merely_mentions_the_patch_tool_is_not_a_patch(self):
+        for command in ('echo "notes about apply_patch usage" > notes.txt',
+                        "cat > check.py <<'EOF'\nprint('apply_patch')\nEOF",
+                        "grep -rn apply_patch .", "git log --grep=apply_patch"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+
+    def test_a_command_that_runs_the_patch_tool_is_still_read_as_a_patch(self):
+        self.mirror()
+        patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: .agents/tools/x.py\n@@\n-a\n+b\n*** End Patch\nEOF"
+        self.assertEqual(self.call("Bash", {"command": patch})[0], "deny")
+        self.assertEqual(self.call("Bash", {"command": "cd sub && " + patch})[0], "deny")
+
     def test_no_work_task_means_no_objection(self):
         for command in ("cp b.py app.py", "echo hi > app.py", "python gen.py", "npm install"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
