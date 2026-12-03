@@ -133,7 +133,7 @@ def resolve_project(task, cwd, root):
     task_l = task.lower()
     for prof in profiles:
         for alias in prof.get("aliases", []):
-            if alias.lower() in task_l:
+            if alias and re.search(r"(?<!\w)" + re.escape(alias.lower()) + r"(?!\w)", task_l):
                 return prof, "alias"
     if cwd:
         cwd_n = norm(os.path.abspath(cwd))

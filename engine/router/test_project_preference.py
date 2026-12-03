@@ -84,5 +84,20 @@ class NegatedMentionsAreNotIntent(unittest.TestCase):
         self.assertIn("fix y", module.strip_negated("Do not touch X, fix Y").lower())
 
 
+class AliasesMatchWholeWordsOnly(unittest.TestCase):
+    def test_alias_inside_longer_word_does_not_resolve(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("route_task_alias_test", ROUTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory(prefix="eos-alias-") as tmp:
+            registry = Path(tmp) / ".agents" / "registry"
+            registry.mkdir(parents=True)
+            profiles = {"profiles": [{"id": "qa", "display": "QA", "path": "./qa", "aliases": ["panel", "ups"]}]}
+            (registry / "PROJECT_PROFILES.json").write_text(json.dumps(profiles), encoding="utf-8")
+            self.assertIsNone(module.resolve_project("Skill Intelligence paneli ve groups", None, tmp)[0])
+            self.assertEqual(module.resolve_project("fix the panel layout", None, tmp)[0]["id"], "qa")
+
+
 if __name__ == "__main__":
     unittest.main()
