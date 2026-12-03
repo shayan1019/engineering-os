@@ -37,6 +37,20 @@ commands. The shell part reads the command text; it is not a sandbox.
 
 The prompt shows only the start of the owning session id.
 
+## Long-horizon continuity and the completion gate
+
+| Mechanism | Claude Code | Codex | OpenCode |
+| --- | --- | --- | --- |
+| Open objective and recently delivered work offered at session start, resume, compaction, model switch | yes (SessionStart hook) | yes (SessionStart hook) | context only, per activation block |
+| Same ledger on every prompt (no "continue" needed) | yes | yes | context only |
+| Completion gate: the turn is held while a fresh objective has unticked, unblocked items | **enforcing** (Stop hook `decision: block`, once per stop via `stop_hook_active`) | **enforcing** (same contract) | **advisory only**: the plugin has no way to refuse the end of a turn |
+
+The gate is bounded: it ignores an objective older than four hours, never blocks twice in a row,
+and fails open on any error. A real blocker (a person's approval, a security boundary, a quota, an
+external dependency) is recorded with `work_state.py objective block --reason`, which releases the
+gate; `abandon --reason` and `done --evidence` also release it. A host may stop calling the hook
+or cap continuations on its own; EOS does not claim coordination it cannot force.
+
 ## OpenCode
 - Activation: `engine/host-plugins/opencode/eos-activation.js`
 - Agents: `.opencode/agents/` (project) or `~/.config/opencode/agents/` (global)

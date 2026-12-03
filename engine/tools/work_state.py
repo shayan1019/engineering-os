@@ -21,8 +21,10 @@ later session may continue it. Only `objective done` (every item done) or
 `objective abandon --reason` ends it.
 
 Commands:
-  objective open|show|checkpoint|done|abandon --project <id> --session <id>
+  objective open|show|checkpoint|done|abandon|block|unblock --project <id> --session <id>
             [--done N]... [--next <text>] [--add <item>]... [--reason <text>]
+            block --reason <text>   a real blocker (person's approval, security boundary, quota, external
+                                    dependency); the Stop gate then lets the turn end. unblock clears it.
   start   --project <id> --task <text> --session <id> [--owner <name>] [--new]
   update  --project <id> --session <id> [--status ...] [--decision ...] ...
   close   --project <id> --session <id>
@@ -294,6 +296,40 @@ def pending_items(value: dict) -> list:
             if not item.get("done")]
 
 
+LOG_TAIL_BYTES = 262144
+
+
+def recent_closed(workspace: str, project: str, limit: int = 3) -> list:
+    """The latest finished or abandoned objectives, newest first: the project's memory of what is
+    already delivered, so a later request neither repeats it nor forgets it. Bounded tail read."""
+    path = os.path.join(root(workspace, project), "objective.log.jsonl")
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - LOG_TAIL_BYTES))
+            rows = handle.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    found, seen = [], set()
+    for row in reversed(rows):
+        try:
+            entry = json.loads(row)
+        except ValueError:
+            continue
+        value = entry.get("objective") or {}
+        if entry.get("action") not in ("done", "abandon") or value.get("status") not in ("done", "abandoned"):
+            continue
+        key = (value.get("created_at"), value.get("task"))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append({"task": str(value.get("task", ""))[:200], "status": value["status"],
+                      "at": entry.get("ts", ""), "evidence": str(value.get("evidence") or value.get("reason") or "")[:160]})
+        if len(found) >= limit:
+            break
+    return found
+
+
 def derived_next(value: dict) -> str:
     """Never empty while work is open: a resume must always have a next step."""
     if value.get("next_action"):
@@ -341,6 +377,10 @@ def note_objective(workspace: str, project: str, task: str, session: str,
             "items": [{"text": text, "done": False} for text in new_items],
             "carried": carried, "files": [], "decisions": [], "next_action": "",
         }
+        previous = recent_closed(workspace, project, 1)
+        if previous:
+            # A later request links to what it follows instead of starting from nothing.
+            current["follows"] = previous[0]
     if not current:
         return None
     current["session_id"] = session or current.get("session_id", "")
@@ -356,6 +396,8 @@ def objective_lines(value: dict, limit: int = 12) -> list:
     pending = pending_items(value)
     lines = [f"OPEN OBJECTIVE: {len(items) - len(pending)}/{len(items)} items done; "
              f"next: {derived_next(value)}"]
+    if value.get("blocked"):
+        lines.append(f"  BLOCKED: {value['blocked'].get('reason', '')}")
     lines += [f"  [ ] {n}. {text}" for n, text in pending[:limit]]
     if len(pending) > limit:
         lines.append(f"  ... {len(pending) - limit} more")
@@ -442,6 +484,14 @@ def _objective(args, workspace: str) -> int:
             return 1
         value["status"] = "abandoned"
         value["reason"] = args.reason
+    elif args.action == "block":
+        if not (args.reason or "").strip():
+            print("BLOCKED: block requires --reason (the real blocker: a person's approval, a security boundary, "
+                  "a quota or an external dependency); other independent items stay open for work")
+            return 1
+        value["blocked"] = {"reason": args.reason.strip()[:300], "at": utc_now(), "by": args.session}
+    elif args.action == "unblock":
+        value.pop("blocked", None)
     save_objective(workspace, args.project, value, args.action)
     print(f"{args.action.upper()}: {len(items) - len(pending_items(value))}/{len(items)} items done; "
           f"next: {derived_next(value) if value['status'] == 'open' else '-'}")
@@ -1322,7 +1372,7 @@ def main() -> int:
     p.set_defaults(func=cmd_record_blocked)
 
     p = sub.add_parser("objective", parents=[common])
-    p.add_argument("action", choices=["open", "step", "show", "checkpoint", "done", "abandon"])
+    p.add_argument("action", choices=["open", "step", "show", "checkpoint", "done", "abandon", "block", "unblock"])
     p.add_argument("--file", action="append", default=[])
     p.add_argument("--decision", default="")
     p.add_argument("--session", default="")

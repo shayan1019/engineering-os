@@ -65,6 +65,9 @@ def config(host, shell):
                                               "command": command("eos_host_hooks.py", "context", host)})
     hooks["UserPromptSubmit"][0]["hooks"].insert(0, {"type": "command", "timeout": 8,
                                                   "command": command("eos_host_hooks.py", "prompt", host)})
+    # Completion gate: a turn may not end while a fresh objective still has unticked, unblocked items.
+    hooks["Stop"][0]["hooks"].insert(0, {"type": "command", "timeout": 8,
+                                      "command": command("eos_host_hooks.py", "stop", host)})
     # The write guard: synchronous, and only for tools that can change files.
     guard = {"type": "command", "timeout": 120, "command": command("host_guard.py", host)}
     if shell == "powershell":
@@ -93,6 +96,10 @@ def context(host):
     discipline = eos_discipline.describe(ep.ENGINE_ROOT)
     policy = eos_discipline.render(discipline)
     routes = "Use `eos route` for task-level project, skill and specialist selection when needed."
+    # Start, resume, compaction and model switch all arrive here: the ledger is re-offered each time.
+    ledger = ledger_lines(root, route_project(root, event), closed=3)
+    if ledger:
+        routes += "\n<eos-ledger>\n" + "\n".join(ledger) + "\n</eos-ledger>"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
                                             "additionalContext": policy + "\n" + routes}}), flush=True)
     record_context(host, root, event, discipline, "native-session-context")
@@ -172,6 +179,28 @@ def route_project(root, event):
     return nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id")) or ""
 
 
+def ledger_lines(root, project, closed=2):
+    """The project's durable state: the open objective and what was recently delivered."""
+    if not project:
+        return []
+    try:
+        import work_state  # noqa: PLC0415
+        lines = []
+        objective = work_state.open_objective(str(root), project)
+        if objective:
+            lines.extend(_line(line, 240) for line in work_state.objective_lines(objective)[:12])
+            lines.append("next: " + _line(work_state.derived_next(objective), 240))
+        for item in work_state.recent_closed(str(root), project, closed):
+            lines.append(_line(f"delivered earlier ({item['status']}, {item['at'][:10]}): {item['task']}"
+                               + (f" | evidence: {item['evidence']}" if item["evidence"] else ""), 330))
+        if lines:
+            lines.append("a new request is routed on its own words: do not redo delivered work, keep "
+                         "its decisions and safety limits, and link regressions to it.")
+        return lines
+    except (OSError, ValueError, SystemExit, ImportError):
+        return []
+
+
 def depth_of(routed):
     return [name for name in (routed.get("skills") or {}).get("primary") or [] if name == "fable-5-1"]
 
@@ -243,15 +272,7 @@ def prompt(host):
         lines.append("task skills (invoke the Skill tool for each one the work needs; a skill counts as loaded only after that call): " + ", ".join(names))
     if specialists:
         lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
-    if project and task.strip().casefold().rstrip(".!?") in {"continue", "resume", "devam", "devam et"}:
-        try:
-            import work_state
-            objective = work_state.open_objective(str(root), project)
-        except (OSError, ValueError, SystemExit):
-            objective = None
-        if objective:
-            lines.extend(_line(line, 240) for line in work_state.objective_lines(objective)[:12])
-            lines.append("next: " + _line(work_state.derived_next(objective), 240))
+    lines.extend(ledger_lines(root, project))
     lines.append("</eos-route>")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                             "additionalContext": core_context + "\n" + "\n".join(lines)}}), flush=True)
@@ -271,9 +292,62 @@ def prompt(host):
         nexus_event.emit(root, stream, host, "agent.selected", agent=name)
 
 
+STOP_FRESH_SECONDS = 4 * 3600
+
+
+def stop_reason(objective, session):
+    """The continuation prompt, or "" when the turn may end."""
+    import work_state  # noqa: PLC0415
+    from datetime import datetime, timezone  # noqa: PLC0415
+    pending = work_state.pending_items(objective)
+    if not pending or objective.get("blocked"):
+        return ""
+    try:
+        stamp = datetime.fromisoformat(str(objective.get("updated_at", "")).replace("Z", "+00:00"))
+        if (datetime.now(timezone.utc) - stamp).total_seconds() > STOP_FRESH_SECONDS:
+            return ""
+    except ValueError:
+        return ""
+    lines = [f"EOS completion gate: the open objective still has {len(pending)} unticked item(s).",
+             *(_line(f"[ ] {n}. {text}", 200) for n, text in pending[:6]),
+             "Continue with the next item now. Stopping is valid only when: a person's decision or approval "
+             "is required, a security boundary blocks you, a quota or external dependency blocks you (run "
+             "`work_state.py objective block --reason <text>`), or the user dropped it (`abandon --reason`). "
+             "Context size or session capacity is not a reason: the host compacts. Tick finished items with "
+             "`objective checkpoint --done N`; close with `objective done --evidence <proof>`."]
+    return "\n".join(lines)
+
+
+def stop(host):
+    """Stop hook. Fails open on any problem; blocks at most once per stop (stop_hook_active)."""
+    raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
+    if len(raw) > nexus_event.MAX_HOOK_BYTES:
+        return
+    try:
+        event = json.loads(raw)
+        if (not isinstance(event, dict) or event.get("hook_event_name") != "Stop"
+                or event.get("stop_hook_active")):
+            return
+        root = nexus_event.hook_workspace(event)
+        project = route_project(root, event) if root else ""
+        if not project:
+            return
+        import work_state  # noqa: PLC0415
+        objective = work_state.open_objective(str(root), project)
+        reason = stop_reason(objective, event.get("session_id")) if objective else ""
+    except (AttributeError, OSError, ValueError, TypeError, SystemExit, ImportError):
+        return
+    if not reason:
+        return
+    print(json.dumps({"decision": "block", "reason": reason}), flush=True)
+    session = nexus_event.opaque(event.get("session_id"))
+    if session:
+        nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_blocked")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("config", "context", "prompt"))
+    parser.add_argument("action", choices=("config", "context", "prompt", "stop"))
     parser.add_argument("host", choices=EVENTS)
     parser.add_argument("--shell", choices=("bash", "powershell"), default="bash")
     args = parser.parse_args()
@@ -281,6 +355,8 @@ def main():
         print(json.dumps(config(args.host, args.shell)))
     elif args.action == "prompt":
         prompt(args.host)
+    elif args.action == "stop":
+        stop(args.host)
     else:
         context(args.host)
 
