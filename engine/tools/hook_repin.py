@@ -68,9 +68,48 @@ def default_files(home: Path) -> list[Path]:
     return unique
 
 
+HOOK_SCRIPTS = ("host_guard.py", "eos_host_hooks.py", "nexus_event.py", "claude_route_hook.py")
+# One shell word: single-quoted, double-quoted or bare.
+WORD = r"""(?:'[^']*'|"[^"]*"|[^\s'"]+)"""
+PINNED_INVOCATION = re.compile(
+    r"(?P<py>" + WORD + r")\s+(?P<flag>['\"]?-B['\"]?)\s+(?P<script>" + WORD + r")(?=\s|$)")
+
+
+def unquote(word: str) -> str:
+    return word[1:-1] if len(word) > 1 and word[0] == word[-1] and word[0] in "'\"" else word
+
+
+def to_launcher(command: str, home: Path) -> str:
+    """Replace `<versioned python> -B <versioned engine>/tools/<hook>.py` by `<launcher> hook <hook>.py`.
+
+    The launcher text names no version, so host trust records for the hook survive updates.
+    Only the exact EOS invocation shape is converted; quoting style is kept; anything else is untouched.
+    """
+    launcher = home / "bin" / ("eos.exe" if os.name == "nt" else "eos")
+    if not launcher.is_file():
+        return command
+
+    def swap(match):
+        py, script = unquote(match.group("py")), unquote(match.group("script"))
+        norm_py, norm_script = re.split(r"[\\/]", py), re.split(r"[\\/]", script)
+        if (norm_py[-3:] != ["runtime", "python", "python.exe"] or ".eos" not in norm_py or "versions" not in norm_py
+                or norm_script[-3:-1] != ["engine", "tools"] or norm_script[-1] not in HOOK_SCRIPTS
+                or ".eos" not in norm_script or "versions" not in norm_script):
+            return match.group(0)
+        quote = match.group("py")[0] if match.group("py")[0] in "'\"" else ""
+        slash = "/" if "/" in py and "\\" not in py else "\\"
+        text = str(launcher).replace("\\", "/") if slash == "/" else str(launcher)
+        return f"{quote}{text}{quote} {quote}hook{quote} {quote}{norm_script[-1]}{quote}"
+
+    return PINNED_INVOCATION.sub(swap, command)
+
+
 def rewrite_command(command: str, home: Path, version: str) -> tuple[str, list[str]]:
     """Return the command with the pinned version replaced and the problems that stopped a change."""
     problems: list[str] = []
+    converted = to_launcher(command, home)
+    if converted != command:
+        return converted, problems
 
     def swap(match):
         if match.group("version") == version:
@@ -177,6 +216,25 @@ def selftest() -> int:
         keep = Path(tmp) / "keep.json"
         keep.write_text(json.dumps(missing), encoding="utf-8")
         assert run(True, str(home), "", [str(keep)]) == 1 and "rc.5" in keep.read_text(encoding="utf-8")
+        # Launcher conversion: both shell styles, idempotent, other commands untouched.
+        (home / "bin").mkdir()
+        (home / "bin" / ("eos.exe" if os.name == "nt" else "eos")).write_text("", encoding="utf-8")
+        for version in ("1.0.10-rc.5", "1.0.10-rc.6"):
+            (home / "versions" / version / "runtime" / "python").mkdir(parents=True, exist_ok=True)
+            (home / "versions" / version / "runtime" / "python" / "python.exe").write_text("", encoding="utf-8")
+        py = str(home / "versions" / "1.0.10-rc.5" / "runtime" / "python" / "python.exe")
+        gd = str(home / "versions" / "1.0.10-rc.5" / "engine" / "tools" / "host_guard.py")
+        launcher = str(home / "bin" / ("eos.exe" if os.name == "nt" else "eos"))
+        ps = f"& '{py}' '-B' '{gd}' 'codex'; if ($null -eq $LASTEXITCODE) {{ exit 2 }} else {{ exit $LASTEXITCODE }}"
+        fixed, _ = rewrite_command(ps, home, "1.0.10-rc.6")
+        assert fixed == f"& '{launcher}' 'hook' 'host_guard.py' 'codex'; if ($null -eq $LASTEXITCODE) {{ exit 2 }} else {{ exit $LASTEXITCODE }}", fixed
+        bash = f"{py.replace(chr(92), '/')} -B {gd.replace(chr(92), '/')} claude"
+        fixed, _ = rewrite_command(bash, home, "1.0.10-rc.6")
+        assert fixed == f"{launcher.replace(chr(92), '/')} hook host_guard.py claude", fixed
+        assert rewrite_command(fixed, home, "1.0.10-rc.6")[0] == fixed, "idempotent"
+        other = f"'{py}' '-B' 'C:\elsewhere\evil.py' 'x'"
+        kept = rewrite_command(other, home, "1.0.10-rc.6")[0]
+        assert "evil.py" in kept and " hook " not in kept and "bin" not in kept, "foreign scripts are not converted"
     print("hook_repin selftest: PASS")
     return 0
 

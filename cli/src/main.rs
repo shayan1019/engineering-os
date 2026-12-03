@@ -217,6 +217,7 @@ fn usage() {
 usage: eos <command> [options]
 
 Product
+  hook <script.py> [args...]           run one EOS hook script from the active engine (used by host hook files)
   open <path> [--host opencode|claude|codex|cursor|blackbox] [--no-integrate] [--print] [--json]
                                        integrate a project and start a host there
   workspace add <path> [--name N] | list [--json] | remove <id> | relocate <id> <path>
@@ -1266,6 +1267,52 @@ fn cmd_nexus(args: &Args) -> i32 {
     0
 }
 
+/// Engine scripts a host hook may run through the stable launcher.
+const HOOK_SCRIPTS: &[&str] = &["host_guard.py", "eos_host_hooks.py", "nexus_event.py", "claude_route_hook.py"];
+
+/// `eos hook <script.py> [args...]`: run one allow-listed hook script from the ACTIVE engine.
+///
+/// Host hook files name this launcher instead of a version directory, so a version change never
+/// changes the hook text (hosts such as Codex keep per-hook trust keyed by that text). stdin,
+/// stdout, stderr and the exit code pass straight through; cwd is the host's.
+fn cmd_hook(raw: &[String]) -> i32 {
+    let Some(name) = raw.first() else {
+        warn!("BLOCKED: usage: eos hook <script.py> [args...]");
+        return 2;
+    };
+    if !HOOK_SCRIPTS.contains(&name.as_str()) {
+        warn!("BLOCKED: {name} is not an EOS hook script");
+        return 2;
+    }
+    let engine = match load_engine() {
+        Ok(e) => e,
+        Err(msg) => {
+            warn!("BLOCKED: {msg}");
+            return 2;
+        }
+    };
+    let path = engine.tools.join(name);
+    if !path.is_file() {
+        warn!("BLOCKED: engine script not found: {}", path.display());
+        return 2;
+    }
+    match Command::new(&engine.python)
+        .arg("-B")
+        .arg(&path)
+        .args(&raw[1..])
+        .env("EOS_HOME", paths::eos_home())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .status()
+    {
+        Ok(status) => status.code().unwrap_or(2),
+        Err(err) => {
+            warn!("BLOCKED: cannot start {}: {err}", engine.python.display());
+            2
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = env::args().skip(1).collect();
     if raw.is_empty() || raw[0] == "help" || raw[0] == "--help" || raw[0] == "-h" {
@@ -1301,6 +1348,7 @@ fn main() -> ExitCode {
         // Install runs before the engine is required: a machine with no engine
         // is exactly the machine that has to be able to install one.
         "install" => cmd_install(&args),
+        "hook" => cmd_hook(&forwarded),
         _ => {
             let engine = match load_engine() {
                 Ok(e) => e,
