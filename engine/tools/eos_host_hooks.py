@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import runpy
 import re
 import shlex
 import sys
+import time
 
 import _eos_paths as ep
 import eos_discipline
@@ -100,6 +102,7 @@ def context(host):
     # Start, resume, compaction and model switch all arrive here: the ledger is re-offered each time.
     project = owned_objective(root, event.get("session_id"))[0] or route_project(root, event)
     ledger = ledger_lines(root, project, closed=3)
+    forget_ledger_seen(root, project, str(event.get("session_id") or ""))
     if ledger:
         routes += "\n<eos-ledger>\n" + "\n".join(ledger) + "\n</eos-ledger>"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
@@ -186,14 +189,26 @@ def owned_objective(root, session):
         names = sorted(entry.name for entry in base.iterdir() if entry.is_dir())
     except OSError:
         return "", None
+    OBJECTIVE_ERRORS.clear()
     for name in names:
-        try:
-            value = work_state.open_objective(str(root), name)
-        except (OSError, ValueError, SystemExit):
-            continue
+        value = None
+        for attempt in range(2):
+            try:
+                value = work_state.open_objective(str(root), name)
+                break
+            except (OSError, ValueError, SystemExit) as exc:
+                # The writer holds a lock this reader does not take: a torn read shows up as a
+                # hash mismatch. One short retry separates that race from a record that is really broken.
+                if attempt == 0:
+                    time.sleep(0.05)
+                    continue
+                OBJECTIVE_ERRORS.append(f"{name}: {_line(str(exc), 80)}")
         if value and work_state.same_session(value, session):
             return name, value
     return "", None
+
+
+OBJECTIVE_ERRORS = []
 
 
 def route_project(root, event):
@@ -221,6 +236,54 @@ def ledger_lines(root, project, closed=2):
         return lines
     except Exception:  # noqa: BLE001 - the ledger is advice; it must never break the host prompt
         return []
+
+
+def forget_ledger_seen(root, project, session):
+    """Start, resume and compaction lose the earlier prompts: the next prompt must carry the full ledger."""
+    if not project or not session:
+        return
+    try:
+        import work_state  # noqa: PLC0415
+        path = os.path.join(work_state.root(str(root), project), "ledger.seen.json")
+        with open(path, "r", encoding="utf-8") as handle:
+            seen = json.load(handle)
+        if isinstance(seen, dict) and seen.pop(session, None) is not None:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+                json.dump(seen, handle)
+            os.replace(tmp, path)
+    except (OSError, ValueError, SystemExit):
+        pass
+
+
+def ledger_for_prompt(root, project, session):
+    """The full ledger once, then one line while it is unchanged: a long session must not
+    carry the same few KB on every prompt. Session start and any change re-offer it in full."""
+    lines = ledger_lines(root, project)
+    if not lines or not project or not session:
+        return lines
+    fingerprint = hashlib.sha256("\n".join(lines).encode("utf-8", "replace")).hexdigest()[:16]
+    try:
+        import work_state  # noqa: PLC0415
+        path = os.path.join(work_state.root(str(root), project), "ledger.seen.json")
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                seen = json.load(handle)
+        except (OSError, ValueError):
+            seen = {}
+        if not isinstance(seen, dict):
+            seen = {}
+        if seen.get(session) == fingerprint:
+            return [_line(lines[0], 160) + " (ledger unchanged since the last prompt)"]
+        seen = dict(list(seen.items())[-7:])
+        seen[session] = fingerprint
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(seen, handle)
+        os.replace(tmp, path)
+    except (OSError, ValueError, SystemExit):
+        pass
+    return lines
 
 
 def depth_of(routed):
@@ -292,9 +355,17 @@ def prompt(host):
         lines.append("methodology depth: fable-5-1 active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
     if names:
         lines.append("task skills (invoke the Skill tool for each one the work needs; a skill counts as loaded only after that call): " + ", ".join(names))
+    if not names and len(task.split()) >= 6:
+        # No catalog skill fits. Acquisition is local-first, vetted and pinned; the task text is
+        # never sent out (search matches public repository listings locally).
+        tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "skill_acquire.py").replace("\\", "/")
+        lines.append("no catalog skill fits this task. If the work needs a capability the catalog lacks, run "
+                     f"`python {tool} search --query <capability words>`, then fetch, vet and install; "
+                     "PASS installs, NEEDS_APPROVAL (scripts, unverified license, unlisted source) needs the "
+                     "user's yes first. Never download a skill the catalog already covers.")
     if specialists:
         lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
-    lines.extend(ledger_lines(root, project))
+    lines.extend(ledger_for_prompt(root, project, session_key))
     lines.append("</eos-route>")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                             "additionalContext": core_context + "\n" + "\n".join(lines)}}), flush=True)
@@ -367,24 +438,97 @@ def stop_reason(objective, session, last_prompt=""):
     return "\n".join(lines)
 
 
+GATE_MAX_STALLS = 2
+
+
+def progress_signature(objective):
+    """What counts as real progress: items ticked or added, files written, decisions recorded."""
+    items = objective.get("items") or []
+    return [sum(1 for item in items if isinstance(item, dict) and item.get("done")), len(items),
+            len(objective.get("files") or []), len(objective.get("decisions") or [])]
+
+
+def gate_path(root, project):
+    import work_state  # noqa: PLC0415
+    return os.path.join(work_state.root(str(root), project), "gate.json")
+
+
+def read_gate(root, project):
+    try:
+        with open(gate_path(root, project), "r", encoding="utf-8") as handle:
+            value = json.load(handle)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_gate(root, project, value):
+    path = gate_path(root, project)
+    try:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(value, handle)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def gate_decision(root, project, objective, session, event, last_prompt=""):
+    """(reason, verdict). verdict: block | stalled | allow. A continuation is repeated only while
+    it keeps producing progress: two in a row with no new ticks, files or decisions, or the same
+    closing message again, end the chain so the agent cannot burn tokens in a loop."""
+    base = stop_reason(objective, session, last_prompt)
+    if not base:
+        return "", "allow"
+    state = read_gate(root, project)
+    signature = progress_signature(objective)
+    message = hashlib.sha256(str(event.get("last_assistant_message") or "").strip().encode("utf-8", "replace")).hexdigest()[:16]
+    continuing = bool(event.get("stop_hook_active"))
+    stalls = int(state.get("stalls") or 0) if continuing and state.get("session") == str(session) else 0
+    if continuing:
+        repeated = bool(state.get("message")) and state.get("message") == message
+        stalls = stalls + 1 if (state.get("signature") == signature or repeated) else 0
+    if stalls >= GATE_MAX_STALLS:
+        write_gate(root, project, {"session": str(session), "signature": signature, "stalls": 0,
+                                   "message": message, "stalled_at": datetime_now()})
+        return "", "stalled"
+    write_gate(root, project, {"session": str(session), "signature": signature, "stalls": stalls,
+                               "message": message})
+    if stalls:
+        base += ("\nNo progress since the last continuation (no item ticked, file written or decision "
+                 "recorded). Do not repeat the same analysis: change the approach, delegate to a fitting "
+                 "specialist, or record the real blocker with `objective block --reason`.")
+    return base, "block"
+
+
+def datetime_now():
+    from datetime import datetime, timezone  # noqa: PLC0415
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 def stop(host):
-    """Stop hook. Fails open on any problem; blocks at most once per stop (stop_hook_active)."""
+    """Stop hook. Fails open on any problem. A continuation repeats only while it makes progress."""
     raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
     if len(raw) > nexus_event.MAX_HOOK_BYTES:
         return
     try:
         event = json.loads(raw)
-        if (not isinstance(event, dict) or event.get("hook_event_name") != "Stop"
-                or event.get("stop_hook_active")):
+        if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
             return
         root = nexus_event.hook_workspace(event)
         if root is None:
             return
-        import work_state  # noqa: PLC0415
         # The record names its owner, so the session finds its objective without resolving a project
         # from a working directory (a hub root is not itself a project).
         project, objective = owned_objective(root, event.get("session_id"))
         if not objective:
+            if OBJECTIVE_ERRORS:
+                # A broken record disables the gate; say so instead of passing silently.
+                quiet = nexus_event.opaque(event.get("session_id"))
+                if quiet:
+                    nexus_event.emit(root, f"{host}-{quiet}", host, "completion.gate_unavailable")
+                print(json.dumps({"systemMessage": "EOS completion gate unavailable: "
+                                  + "; ".join(OBJECTIVE_ERRORS[:2])}), flush=True)
             return
         last = ""
         try:
@@ -392,13 +536,15 @@ def stop(host):
             last = host_guard.task_for(str(event.get("session_id") or ""))
         except (OSError, ImportError):
             pass
-        reason = stop_reason(objective, event.get("session_id"), last) if objective else ""
+        reason, verdict = gate_decision(root, project, objective, event.get("session_id"), event, last)
     except Exception:  # noqa: BLE001 - a gate that cannot decide must let the turn end
         return
-    if not reason:
+    session = nexus_event.opaque(event.get("session_id"))
+    if verdict == "stalled" and session:
+        nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_stalled")
+    if verdict != "block":
         return
     print(json.dumps({"decision": "block", "reason": reason}), flush=True)
-    session = nexus_event.opaque(event.get("session_id"))
     if session:
         nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_blocked")
 
@@ -406,9 +552,11 @@ def stop(host):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("config", "context", "prompt", "stop"))
-    parser.add_argument("host", choices=EVENTS)
+    parser.add_argument("host", choices=(*EVENTS, "opencode"))
     parser.add_argument("--shell", choices=("bash", "powershell"), default="bash")
     args = parser.parse_args()
+    if args.host == "opencode" and args.action != "stop":
+        parser.error("opencode uses its own plugin; only the stop check runs from here")
     if args.action == "config":
         print(json.dumps(config(args.host, args.shell)))
     elif args.action == "prompt":

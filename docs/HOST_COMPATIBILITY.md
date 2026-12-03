@@ -43,18 +43,40 @@ The prompt shows only the start of the owning session id.
 | --- | --- | --- | --- |
 | Open objective and recently delivered work offered at session start, resume, compaction, model switch | yes (SessionStart hook) | yes (SessionStart hook) | context only, per activation block |
 | Same ledger on every prompt (no "continue" needed) | yes | yes | context only |
-| Completion gate: a stop is answered with the pending items while a fresh objective has unticked, unblocked items | **nudge once per stop chain** (Stop hook `decision: block`; the next stop is allowed via `stop_hook_active`) | **nudge once per stop chain** (same contract) | **advisory only**: the plugin has no way to refuse the end of a turn |
+| Completion gate: a stop is answered with the pending items while a fresh objective has unticked, unblocked items | **progress-aware continuation** (Stop hook `decision: block`; repeated while each round ticks items, writes files or records decisions) | **progress-aware continuation** (same contract) | **opt-in continuation** (`EOS_OPENCODE_CONTINUE=1`): on `session.idle` the plugin asks the same engine check and sends the reason back with `client.session.promptAsync`; no way to refuse the end of a turn |
 
-The gate is bounded and is a reminder, not a lock. It applies only to the session that owns the
-objective (another session in the same project is never held), ignores an objective not touched for
-four hours, never blocks twice in a row, does not override a short user message that says stop, and
-fails open on any error or unreadable or future timestamp. A real blocker (a person's approval, a
-security boundary, a quota, an external dependency) is recorded with `work_state.py objective
-block --reason`; it releases the gate for four hours and is shown in the ledger, so a blocker the
-agent invented stays visible. `abandon --reason` and `done --evidence` also release it. A host may
-stop calling the hook or cap continuations on its own; EOS does not claim coordination it cannot
-force. The objective is owned by the session that last wrote it; after a host assigns a new
-session id the gate stays off until that session writes to the objective.
+The gate is bounded. It applies only to the session that owns the objective (another session in the
+same project is never held), ignores an objective not touched for four hours, does not override a
+short user message that says stop (OpenCode: a user abort is final until the next user message), and
+fails open on any error or unreadable or future timestamp. A continuation repeats only while it makes
+progress: two rounds in a row with nothing ticked, written or decided, or the same closing message
+again, end the chain and the stall is reported to NEXUS (`completion.gate_stalled`). The second round
+tells the agent not to repeat the same analysis and to change approach, delegate to a specialist or
+record the real blocker. A real blocker (a person's approval, a security boundary, a quota, an external
+dependency) is recorded with `work_state.py objective block --reason`; it releases the gate for four
+hours and is shown in the ledger, so an invented blocker stays visible. `abandon --reason` and
+`done --evidence` also release it. A broken objective record is reported (`completion.gate_unavailable`)
+instead of being skipped silently. A host may stop calling the hook or cap continuations itself (Claude
+Code stops after eight blocks in a row); EOS does not claim coordination it cannot force. The objective
+is owned by the session that last wrote it; after a host assigns a new session id the gate stays off
+until that session writes to the objective.
+
+OpenCode continuation is **not verified in a live OpenCode session** and is therefore off by default:
+OpenCode's own reports describe `session.idle` firing while the loop is still busy and `promptAsync`
+being best-effort. It is covered by a mocked-client test only (`eos-activation.test.mjs`, case 9).
+
+## Skill acquisition
+
+`engine/tools/skill_acquire.py` extends Skill Intelligence; it does not add a second catalog. The local
+catalog is asked first and a skill that already covers the task is never downloaded. Search matches
+public repository listings locally (`anthropics/skills`, `obra/superpowers`, `vercel-labs/skills`,
+`openai/plugins`), so no task text or project detail leaves the machine. A candidate is pinned to one
+commit SHA, staged, hashed per file and vetted (license, frontmatter, size, binaries, scripts and
+dependency files, prompt-injection and EOS-override wording, secrets). `PASS` installs by itself;
+scripts, an unverified license or an unlisted source need the user's approval; anything else is
+rejected. Existing skills are never overwritten, and `remove` only rolls back skills it installed. The
+installed skill lands in `.agents/skills` with a provenance record; the host loads it from there and may
+need a new session if it caches its skill list.
 
 ## OpenCode
 - Activation: `engine/host-plugins/opencode/eos-activation.js`

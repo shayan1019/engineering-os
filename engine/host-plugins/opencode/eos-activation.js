@@ -821,6 +821,93 @@ async function serveV1(input, output, cwd) {
   }
 }
 
+// Completion gate for OpenCode. OpenCode cannot refuse the end of a turn, but it emits
+// `session.idle` and accepts a follow-up prompt, so the same bounded, progress-aware decision the
+// Claude Code and Codex Stop hook makes is asked of the engine and, only when it says "block",
+// sent back as a new prompt. A user abort, the stall limit and the per-session cap all end it.
+const continuation = { aborted: new Set(), sent: new Map(), total: new Map() }
+const CONTINUE_WINDOW_MS = 180000
+const CONTINUE_SESSION_CAP = 12
+
+function continuationEnabled() {
+  return process.env.EOS_OPENCODE_CONTINUE === "1"
+}
+
+function stopVerdict(cwd, session, active, lastMessage) {
+  return new Promise((resolvePromise) => {
+    let live
+    try {
+      live = locateEngine(cwd)
+    } catch (error) {
+      debug(error)
+      resolvePromise(null)
+      return
+    }
+    if (!live || live.problem) {
+      resolvePromise(null)
+      return
+    }
+    let child
+    try {
+      child = spawn(live.python, ["-B", join(live.engine, "tools", "eos_host_hooks.py"), "stop", "opencode"],
+        { cwd, windowsHide: true })
+    } catch (error) {
+      debug(error)
+      resolvePromise(null)
+      return
+    }
+    let out = ""
+    const timer = setTimeout(() => {
+      try { child.kill() } catch {}
+      resolvePromise(null)
+    }, 10000)
+    child.stdout?.on("data", (d) => { if (out.length < MAX_BLOCK_CHARS) out += d.toString() })
+    child.on("error", () => { clearTimeout(timer); resolvePromise(null) })
+    child.on("close", () => {
+      clearTimeout(timer)
+      try {
+        const verdict = JSON.parse(out.trim())
+        resolvePromise(verdict && verdict.decision === "block" && typeof verdict.reason === "string" ? verdict.reason : null)
+      } catch {
+        resolvePromise(null)
+      }
+    })
+    const payload = { hook_event_name: "Stop", session_id: String(session), cwd, stop_hook_active: active,
+      last_assistant_message: String(lastMessage || "").slice(0, 4000) }
+    try {
+      child.stdin.end(JSON.stringify(payload))
+    } catch (error) {
+      debug(error)
+    }
+  })
+}
+
+async function onSessionEvent(client, cwd, event) {
+  const type = event?.type
+  const session = event?.properties?.sessionID || event?.properties?.info?.id
+  if (!session) return
+  if (type === "session.error") {
+    // The user's own stop (Esc / abort) is final: nothing may continue after it.
+    const name = event?.properties?.error?.name
+    if (name === "MessageAbortedError" || name === "AbortError") continuation.aborted.add(session)
+    return
+  }
+  if (type !== "session.idle" || !continuationEnabled() || continuation.aborted.has(session)) return
+  if ((continuation.total.get(session) || 0) >= CONTINUE_SESSION_CAP) return
+  const sentAt = continuation.sent.get(session) || 0
+  const active = Date.now() - sentAt < CONTINUE_WINDOW_MS
+  const reason = await stopVerdict(cwd, session, active, "")
+  if (!reason || continuation.aborted.has(session)) return
+  continuation.sent.set(session, Date.now())
+  continuation.total.set(session, (continuation.total.get(session) || 0) + 1)
+  try {
+    await client.session.promptAsync({ path: { id: session }, body: { parts: [{ type: "text", text: reason }] } })
+    nexusEvent(cwd, String(session), "completion.continued")
+  } catch (error) {
+    debug(error)
+  }
+}
+
 export default {
   // V2 reads this definition: `id` identifies the plugin in status and
   // diagnostics, `setup` registers hooks on the domains that own them.
@@ -839,8 +926,15 @@ export default {
   // deployed file therefore works on either host.
   async server(options) {
     const cwd = (options && (options.worktree || options.directory)) || process.cwd()
+    const client = options && options.client
     return {
-      "chat.params": (input, output) => serveV1(input, output, cwd),
+      "chat.params": (input, output) => {
+        // A new user message ends any earlier abort: the user is driving again.
+        continuation.aborted.delete(sessionKey(input))
+        return serveV1(input, output, cwd)
+      },
+      ...(client && client.session && typeof client.session.promptAsync === "function"
+        ? { event: ({ event }) => onSessionEvent(client, cwd, event).catch(debug) } : {}),
     }
   },
 }

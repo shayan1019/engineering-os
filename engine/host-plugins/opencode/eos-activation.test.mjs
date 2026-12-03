@@ -336,6 +336,69 @@ async function main() {
     rmSync(dir, { recursive: true, force: true })
   }
 
+  // 9. the completion gate on session.idle: bounded, off unless enabled, user abort is final
+  {
+    const dir = mkdtempSync(join(tmpdir(), "eos-plugin-continue-"))
+    const tools = join(dir, ".agents", "tools")
+    mkdirSync(tools, { recursive: true })
+    writeFileSync(join(tools, "eos_activate.py"), 'print("x")\n', "utf8")
+    writeFileSync(join(tools, "eos_host_hooks.py"), [
+      "import json, sys",
+      "payload = json.load(sys.stdin)",
+      "assert payload['hook_event_name'] == 'Stop' and sys.argv[1:] == ['stop', 'opencode']",
+      "print(json.dumps({'decision': 'block', 'reason': 'continue item 2 active=%s' % payload['stop_hook_active']}))",
+    ].join("\n") + "\n", "utf8")
+    const saved = { py: process.env.EOS_PYTHON, home: process.env.EOS_HOME, cmd: process.env.EOS_ACTIVATE_COMMAND,
+      on: process.env.EOS_OPENCODE_CONTINUE }
+    process.env.EOS_PYTHON = "python"
+    process.env.EOS_HOME = join(dir, "no-global-home")
+    const real = realpathSync.native(dir).replace(/\\/g, "/").replace(/\/+$/, "")
+    const key = process.platform === "win32" ? real.toLowerCase() : real
+    mkdirSync(join(process.env.EOS_HOME, "state"), { recursive: true })
+    writeFileSync(join(process.env.EOS_HOME, "state", "trust.json"),
+      JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
+    delete process.env.EOS_ACTIVATE_COMMAND
+    const sent = []
+    const client = { session: { promptAsync: async (request) => { sent.push(request) } } }
+    const plugin = await loadPlugin()
+    const hooks = await plugin.server({ directory: dir, worktree: dir, client })
+    const idle = (id) => hooks.event({ event: { type: "session.idle", properties: { sessionID: id } } })
+
+    delete process.env.EOS_OPENCODE_CONTINUE
+    await idle("ses_a")
+    check("continuation is off unless enabled", sent.length === 0)
+
+    process.env.EOS_OPENCODE_CONTINUE = "1"
+    await idle("ses_a")
+    check("an idle session with an open objective is continued",
+      sent.length === 1 && sent[0].body.parts[0].text.includes("continue item 2 active=False"),
+      JSON.stringify(sent))
+    await idle("ses_a")
+    check("a second idle inside the window reports the chain as continuing",
+      sent.length === 2 && sent[1].body.parts[0].text.includes("active=True"))
+
+    await hooks.event({ event: { type: "session.error", properties: { sessionID: "ses_a",
+      error: { name: "MessageAbortedError" } } } })
+    await idle("ses_a")
+    check("a user abort is final", sent.length === 2)
+    await hooks["chat.params"]({ sessionID: "ses_a", message: { parts: [{ type: "text", text: "go on please" }] } }, { system: [] })
+    await idle("ses_a")
+    check("a new user message ends the abort", sent.length === 3)
+
+    for (let n = 0; n < 20; n++) await idle("ses_b")
+    check("a session is continued at most 12 times", sent.filter((s) => s.path.id === "ses_b").length === 12)
+
+    const noApi = await plugin.server({ directory: dir, worktree: dir })
+    check("without a session API there is no event hook (no pretend enforcement)", noApi.event === undefined)
+
+    for (const [name, value] of [["EOS_PYTHON", saved.py], ["EOS_HOME", saved.home],
+      ["EOS_ACTIVATE_COMMAND", saved.cmd], ["EOS_OPENCODE_CONTINUE", saved.on]]) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+
   process.env.EOS_ACTIVATE_COMMAND = originalCommand
   console.log(failures === 0 ? "\nplugin test: PASS" : `\nplugin test: FAIL (${failures})`)
   process.exit(failures === 0 ? 0 : 1)

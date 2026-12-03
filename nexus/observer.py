@@ -64,6 +64,8 @@ EVENT_STATES = {
     "gate.verified": "OBSERVED", "gate.started": "RUNNING", "evidence.recorded": "OBSERVED",
     "promotion.recorded": "OBSERVED", "rollback.recorded": "OBSERVED",
     "telemetry.loss": "LOSS",
+    "completion.gate_blocked": "BLOCKED", "completion.gate_stalled": "STALLED",
+    "completion.gate_unavailable": "UNAVAILABLE", "completion.continued": "CONTINUED",
 }
 # A producer reason is a short token, never prose: words joined by - or _.
 REASON = re.compile(r"[a-z]{2,16}(?:[-_][a-z0-9]{1,16}){0,3}", re.ASCII)
@@ -728,6 +730,8 @@ def project_ledger(project: Project, cache: dict, digests: dict | None = None) -
             state = read_small_json(folder / "state.json") or {}
             status = word(objective.get("status")) or "unknown"
             flow = word(state.get("status"))
+            if status == "open" and isinstance(objective.get("blocked"), dict):
+                flow = "blocked"  # a recorded real blocker is reported as such, not as progress
             items = objective.get("items") if isinstance(objective.get("items"), list) else []
             done = sum(1 for item in items[:96] if isinstance(item, dict) and item.get("done") is True)
             counts["total"] += 1

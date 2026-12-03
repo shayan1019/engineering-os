@@ -63,6 +63,7 @@ class StopReason(unittest.TestCase):
 
 class StopHook(unittest.TestCase):
     def run_stop(self, event, value=None, project="p"):
+        hooks.OBJECTIVE_ERRORS.clear()
         raw = io.BytesIO(json.dumps(event).encode())
         stdin = mock.Mock(buffer=raw)
         out = io.StringIO()
@@ -89,6 +90,110 @@ class StopHook(unittest.TestCase):
 
     def test_other_event_is_ignored(self):
         self.assertEqual(self.run_stop({"hook_event_name": "SessionEnd"}, objective()), "")
+
+
+class Progress(unittest.TestCase):
+    """A continuation repeats only while it makes progress, and never becomes a loop."""
+
+    def setUp(self):
+        import tempfile
+        import work_state as ws
+        self.ws = ws
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        ws.note_objective(self.root, "p", "1. one\n2. two\n3. three", "s1")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def decide(self, active, message="working"):
+        objective = self.ws.open_objective(self.root, "p")
+        event = {"stop_hook_active": active, "last_assistant_message": message}
+        return hooks.gate_decision(self.root, "p", objective, "s1", event)
+
+    def tick(self, number):
+        import argparse
+        self.ws.cmd_objective(argparse.Namespace(
+            workspace=self.root, project="p", action="checkpoint", session="s1", done=[number],
+            add=[], evidence="", next="", reason="", task="", file=[], decision="", json=False))
+
+    def test_stalled_chain_ends_after_two_idle_continuations(self):
+        self.assertEqual(self.decide(False)[1], "block")
+        self.assertEqual(self.decide(True)[1], "block")      # first idle repeat: one more try
+        reason, verdict = self.decide(True, "other words")
+        self.assertEqual(verdict, "stalled")
+        self.assertEqual(reason, "")
+
+    def test_second_block_demands_a_different_approach(self):
+        self.decide(False)
+        reason, verdict = self.decide(True, "x")
+        self.assertEqual(verdict, "block")
+        self.assertIn("No progress since the last continuation", reason)
+        self.assertIn("specialist", reason)
+
+    def test_real_progress_keeps_the_chain_alive(self):
+        self.decide(False)
+        for number in (1, 2):
+            self.tick(number)
+            self.assertEqual(self.decide(True, f"done {number}")[1], "block")
+
+    def test_same_closing_message_counts_as_no_progress(self):
+        self.decide(False, "same")
+        self.tick(1)
+        self.assertEqual(self.decide(True, "same")[1], "block")
+        self.tick(2)
+        self.assertEqual(self.decide(True, "same")[1], "stalled")
+
+    def test_a_new_user_turn_resets_the_stall_count(self):
+        self.decide(False)
+        self.decide(True)
+        self.assertEqual(self.decide(False)[1], "block")
+
+
+class Resilience(unittest.TestCase):
+    def test_broken_record_is_reported_not_silent(self):
+        import tempfile
+        import work_state as ws
+        with tempfile.TemporaryDirectory() as root:
+            ws.note_objective(root, "p", "1. a\n2. b", "s1")
+            path = Path(ws.objective_path(root, "p"))
+            path.write_bytes(path.read_bytes().replace(b'"a"', b'"tampered"'))
+            self.assertEqual(hooks.owned_objective(root, "s1"), ("", None))
+            self.assertTrue(hooks.OBJECTIVE_ERRORS)
+
+    def test_unchanged_ledger_is_one_line_and_resume_restores_it(self):
+        import tempfile
+        import work_state as ws
+        with tempfile.TemporaryDirectory() as root:
+            ws.note_objective(root, "p", "1. a\n2. b", "s1")
+            first = hooks.ledger_for_prompt(root, "p", "sess")
+            second = hooks.ledger_for_prompt(root, "p", "sess")
+            self.assertGreater(len(first), 1)
+            self.assertEqual(len(second), 1)
+            self.assertIn("unchanged", second[0])
+            hooks.forget_ledger_seen(root, "p", "sess")
+            self.assertEqual(hooks.ledger_for_prompt(root, "p", "sess"), first)
+
+    def test_script_runs_through_the_launcher_path(self):
+        """The hook as a host runs it: a separate interpreter on the script, JSON on stdin."""
+        import os
+        import subprocess
+        import tempfile
+        import work_state as ws
+        with tempfile.TemporaryDirectory() as root:
+            ws.note_objective(root, "p", "1. a\n2. b", "s1")
+            event = json.dumps({"hook_event_name": "Stop", "session_id": "s1", "cwd": root})
+            env = {**os.environ, "EOS_NEXUS_WORKSPACE": root}
+            result = subprocess.run([sys.executable, "-B", str(Path(hooks.__file__)), "stop", "claude"],
+                                    input=event.encode(), capture_output=True, env=env, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr.decode()[:300])
+            self.assertEqual(json.loads(result.stdout)["decision"], "block")
+            repeat = json.dumps({"hook_event_name": "Stop", "session_id": "s1", "cwd": root,
+                                 "stop_hook_active": True, "last_assistant_message": "m"})
+            for _ in range(2):
+                last = subprocess.run([sys.executable, "-B", str(Path(hooks.__file__)), "stop", "claude"],
+                                      input=repeat.encode(), capture_output=True, env=env, timeout=60)
+            self.assertEqual(last.stdout, b"")
 
 
 class OwnedObjective(unittest.TestCase):
