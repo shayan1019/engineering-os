@@ -588,6 +588,53 @@ fn doctor_product(engine: &Engine, ws: &Path, as_json: bool) -> i32 {
         ));
     }
 
+    // 7b. a workspace mirror must not shadow the active engine: same version, same files
+    {
+        let manifest = ws.join(".agents").join(".eos-install.json");
+        if manifest.is_file() {
+            let mirror_version = fs::read_to_string(&manifest)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(String::from));
+            let active = cfg.active_version.clone().unwrap_or_default();
+            let mut drift: Vec<String> = Vec::new();
+            for (dir, mirror_dir) in [("tools", "tools"), ("router", "router")] {
+                let engine_dir = engine.root.join(dir);
+                let mirror_path = ws.join(".agents").join(mirror_dir);
+                if let Ok(entries) = fs::read_dir(&engine_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let counterpart = mirror_path.join(&name);
+                        if !counterpart.is_file() || !entry.path().is_file() {
+                            continue;
+                        }
+                        match (fs::read(entry.path()), fs::read(&counterpart)) {
+                            (Ok(a), Ok(b)) if a != b => {
+                                drift.push(format!("{dir}/{}", name.to_string_lossy()))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let version_ok = mirror_version.as_deref() == Some(active.as_str());
+            if version_ok && drift.is_empty() {
+                checks.push(("PASS".into(), "workspace mirror".into(),
+                    format!("{} matches the active engine {active}", ws.join(".agents").display())));
+            } else {
+                failures += 1;
+                let shown = drift.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+                checks.push(("FAIL".into(), "workspace mirror".into(), format!(
+                    "mirror is {} but the active engine is {active}; {} file(s) differ{}.                      Run: eos install --local .agents --force",
+                    mirror_version.unwrap_or_else(|| "unversioned".into()), drift.len(),
+                    if shown.is_empty() { String::new() } else { format!(" ({shown})") })));
+            }
+        } else {
+            checks.push(("PASS".into(), "workspace mirror".into(),
+                "no workspace mirror; the active engine is the only EOS source".into()));
+        }
+    }
+
     // 8. install location is independent of user data
     let install_dir = cfg
         .versions
