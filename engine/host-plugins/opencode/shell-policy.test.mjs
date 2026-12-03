@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { classifyShell } from "./eos-guard.js"
+import { homedir } from "node:os"
+import { classifyShell, guardedShell } from "./eos-guard.js"
 
 const ws = process.cwd()
 const effect = (command) => classifyShell(command, ws).effect
@@ -190,4 +191,14 @@ test("a comment after a separator hides what follows just the same", () => {
 test("an escaped delimiter or a comment after a closing bracket is not plain", () => {
   assert.notEqual(effect("sed 's/a\/b/c/' a.txt"), "allow")
   assert.notEqual(effect("(true)# it's\nrm y\n(true)# can't"), "allow")
+})
+
+test("inline code beside a plain read of the mirror is judged per part, writes still stop", () => {
+  const mirror = "~/.eos/versions/1.0.10-rc.12/engine/tools/host_guard.py"
+  const inline = 'python -c "import glob\nprint(len(glob.glob(\'*.json\')))"'
+  const verdict = (command) => guardedShell(command, ws, `${homedir().split("\\").join("/")}/.eos`).effect
+  assert.equal(verdict(`cd ~/.eos/nexus/archive && ${inline}; wc -l ${mirror}; grep -nE "Bash|shell" ${mirror} | head -60`), "")
+  assert.equal(verdict(`${inline}; echo x > ~/.eos/state/trust.json`), "deny")
+  assert.equal(verdict(`${inline}; rm -rf ~/.eos/versions`), "deny")
+  assert.equal(verdict(`python -c "open('~/.eos/state/trust.json','w').write('x')"; wc -l ${mirror}`), "ask")
 })

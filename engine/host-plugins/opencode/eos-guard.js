@@ -1778,9 +1778,15 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
   // Inline code and other opaque forms that name EOS state cannot be inspected.
   // A commit message or a search pattern that merely mentions it is not that.
   if (readOnlyPython(text, state)) return { effect: "", reason: "" }
-  if (!/^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/.test(text)
-      && /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust|\.claude[\\/]settings|\.codex[\\/](hooks|config)|registry[\\/](gates|project_profiles)\.json/i.test(unquoted)
-      && classifyShell(text, workspace).effect !== "allow") {
+  // Judged per command part: an inline script that does not itself name EOS state is
+  // no more opaque beside a plain read of the mirror than it is on its own.
+  const NAMES_STATE = /trust\.json|gate\.key|\.eos-install\.json|[\\/]\.eos[\\/](state|versions|config\.json)|workspace_trust|\.claude[\\/]settings|\.codex[\\/](hooks|config)|registry[\\/](gates|project_profiles)\.json/i
+  const SEARCH_ONLY = /^\s*(git\s+(commit|log|grep|tag|notes)|rg|grep)\b/
+  if (!SEARCH_ONLY.test(text)
+      && NAMES_STATE.test(unquoted)
+      && splitShell(text).some((part) => NAMES_STATE.test(part.replace(/["'`]/g, ""))
+        && !SEARCH_ONLY.test(part)
+        && classifyShell(part, workspace).effect !== "allow")) {
     return { effect: "ask", reason: "this command names EOS state and cannot be fully inspected" }
   }
   return { effect: "", reason: "" }
