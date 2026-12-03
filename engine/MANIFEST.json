@@ -145,8 +145,8 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "C50C8A6E31A27F3EB21C426BC8BC9A1F6CD4AE8D024E4E555E66B335337FBD54",
-      "bytes": 36771
+      "sha256": "D5A94146FBC63425B953A8F07037313E90813C3C1F485BBBEAD43AAB9A475168",
+      "bytes": 38494
     },
     {
       "source": ".agents/router/route_tests.py",

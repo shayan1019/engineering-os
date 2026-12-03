@@ -1379,18 +1379,22 @@ namespace Eos.Nexus
             }
             SetText(discipline, sb.ToString());
             var rows = new StringBuilder();
-            rows.AppendLine("  EOS Unified Discipline  " + status);
-            rows.AppendLine("  " + L("Installed policy", "Kurulu politika") + "  " + (availability == "available" ? Wire.String(installed, "version") : Inventory.Unknown));
+            bool accepted = hostState == "INJECTED" && hostHash.Length > 0 && hostHash == installedHash;
+            rows.AppendLine("  EOS UNIFIED ENGINEERING DISCIPLINE  " + (availability == "available" ? Wire.String(installed, "version") : Inventory.Unknown));
             foreach (var entry in Wire.Array(installed, "components"))
             {
                 var component = Wire.Map(entry);
-                string state = hostHash.Length > 0 && hostHash == installedHash ? "VERIFIED" : hostState.Length > 0 ? hostState : "AVAILABLE";
-                rows.AppendLine("  " + Wire.String(component, "name") + " " + L("methodology", "metodoloji") + "  " + Wire.String(component, "version") + " · " + state);
+                string core = Wire.String(component, "name");
+                rows.AppendLine("  " + core.ToUpperInvariant() + "  " + (hostState.Length > 0 ? hostState : "AVAILABLE"));
+                rows.AppendLine("    " + L("Core engineering methodology", "Çekirdek mühendislik metodolojisi") + "  " + Wire.String(component, "version"));
+                rows.AppendLine("    " + L("Bootstrap", "Başlangıç") + "  MANDATORY");
+                rows.AppendLine("    " + L("Host acceptance", "Host kabulü") + "  " + (accepted ? "VERIFIED" : "UNVERIFIED"));
             }
             rows.AppendLine("  " + L("Host receipt", "Host makbuzu") + "  " + (hostState.Length > 0 ? hostState : L("none in this scope", "bu kapsamda yok")));
             if (installedHash.Length > 0) rows.AppendLine("  SHA-256  " + installedHash.Substring(0, Math.Min(16, installedHash.Length)) + "…");
-            if (hostHash.Length > 0) rows.AppendLine("  " + L("Receipt matches installed", "Makbuz kurulu ile eşleşir") + "  " + (hostHash == installedHash ? "VERIFIED YES" : "NO"));
+            if (hostHash.Length > 0) rows.AppendLine("  " + L("Receipt matches installed", "Makbuz kurulu ile eşleşir") + "  " + (hostHash == installedHash ? "YES" : "NO"));
             if (evidence != null) rows.AppendLine("  " + L("Context mechanism", "Bağlam mekanizması") + "  " + evidence.Read("mechanism"));
+            rows.AppendLine("  " + L("MODEL INDEPENDENT · ALWAYS-ON CORE · SESSION SCOPED", "MODELDEN BAĞIMSIZ · HER ZAMAN AÇIK ÇEKİRDEK · OTURUM KAPSAMLI"));
             SetText(disciplineLower, rows.ToString());
         }
 
