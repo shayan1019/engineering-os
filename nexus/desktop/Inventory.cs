@@ -243,11 +243,10 @@ namespace Eos.Nexus
             var counters = Wire.Map(Wire.Get(skillIndex, "counters"));
             if (catalogKnown && counters != null && Wire.Count(counters, "entries") != null)
             {
-                skills.Add("WSP", t("workspace catalog", "çalışma alanı kataloğu"), Number(Wire.Count(counters, "workspace")));
-                skills.Add("CAT", t("global catalog", "genel katalog"), Number(Wire.Count(counters, "global")));
-                skills.Add("CAT", t("unique skills", "benzersiz beceri"), Number(Wire.Count(counters, "unique")));
-                skills.Add("CAT", t("name collisions", "ad çakışması"), Number(Wire.Count(counters, "collisions")));
-                skills.Add("HST", t("host-loadable (unverified)", "host'ta yüklenebilir (doğrulanmadı)"), Unknown);
+                // One row (the card has five lines): each number is labelled by its scope. Collisions and the
+                // host-loadable state are in the detail panel.
+                skills.Add("CAT", t("catalog ws / global / unique", "katalog çalışma/genel/benzersiz"),
+                    Number(Wire.Count(counters, "workspace")) + " / " + Number(Wire.Count(counters, "global")) + " / " + Number(Wire.Count(counters, "unique")));
             }
             else
                 skills.Add("CAT", t("catalog total", "katalog toplam"), catalogKnown ? Number(snapshot.Items("SKILL_INDEX").Count()) : Unknown);
@@ -422,6 +421,16 @@ namespace Eos.Nexus
             var sb = new StringBuilder(Header(card, scope, t));
             sb.AppendLine(t("Selected is a router/host choice. LOADED, IN_USE and COMPLETED require host evidence.",
                 "SELECTED yönlendirici/host seçimidir. LOADED, IN_USE ve COMPLETED host kanıtı gerektirir."));
+            var counters = Wire.Map(Wire.Get(Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX")), "counters"));
+            if (counters != null && Wire.Count(counters, "entries") != null)
+            {
+                sb.AppendLine(t("Workspace catalog (project skills)", "Çalışma alanı kataloğu (proje becerileri)") + ": " + Number(Wire.Count(counters, "workspace")));
+                sb.AppendLine(t("Global catalog (user-level roots)", "Genel katalog (kullanıcı kökleri)") + ": " + Number(Wire.Count(counters, "global")));
+                sb.AppendLine(t("Unique skill names", "Benzersiz beceri adı") + ": " + Number(Wire.Count(counters, "unique"))
+                    + " (" + t("entries", "kayıt") + " " + Number(Wire.Count(counters, "entries")) + ")");
+                sb.AppendLine(t("Name collisions", "Ad çakışmaları") + ": " + Number(Wire.Count(counters, "collisions")));
+                sb.AppendLine(t("Host-loadable", "Host'ta yüklenebilir") + ": " + Unknown + " — " + (Wire.String(counters, "hostLoadableReason") ?? ""));
+            }
             sb.AppendLine(t("Open the Skills tab for the searchable list and per-skill evidence.",
                 "Aranabilir liste ve beceri başına kanıt için Beceriler sekmesini açın."));
             return sb.ToString();

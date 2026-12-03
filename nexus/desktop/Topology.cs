@@ -100,7 +100,7 @@ namespace Eos.Nexus
                 coreSmall = new Font("Segoe UI Semibold", 9.5f * r);
                 coreCaption = new Font("Segoe UI Semibold", 9.75f * r);
             }
-            clock = new Timer { Interval = 16 };
+            clock = new Timer { Interval = 15 };
             clock.Tick += (sender, args) => NextFrame();
             VisibleChanged += (sender, args) => UpdateClock();
         }
@@ -125,7 +125,7 @@ namespace Eos.Nexus
 
         private void UpdateClock()
         {
-            int interval = lowResource ? 50 : 16;
+            int interval = lowResource ? 50 : 15;
             if (clock.Interval != interval) clock.Interval = interval;
             bool enable = motion && active && Visible;
             if (enable != clock.Enabled)

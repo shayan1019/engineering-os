@@ -226,8 +226,8 @@ $expected = @(
 )
 foreach ($row in $expected) { Assert-Card $m $row[0] $row[1] $row[2] }
 foreach ($key in 'skills', 'agents') {
-    $catalogTotal = Get-CardValue $m $key ($(if ($key -eq 'skills') { 'catalog total' } else { 'registered' }))
-    if ($catalogTotal -eq 'UNKNOWN' -or [int]($catalogTotal -replace ',', '') -lt 1) { throw "Registry catalog for $key was not read." }
+    $catalogTotal = Get-CardValue $m $key ($(if ($key -eq 'skills') { 'catalog ws / global / unique' } else { 'registered' }))
+    if ($catalogTotal -eq 'UNKNOWN' -or [int](($catalogTotal -split ' / ')[0] -replace ',', '') + [int](($catalogTotal -split ' / ')[-1] -replace ',', '') -lt 1) { throw "Registry catalog for $key was not read." }
 }
 $liveHist = (Get-CardValue $m 'events' 'live / hist') -split ' / '
 if (([int]($liveHist[0] -replace ',', '') + [int]($liveHist[1] -replace ',', '')) -lt $hostEvents.Count) { throw 'Event counters lag the receipts written.' }
@@ -241,7 +241,8 @@ if ($m.skillTop[0] -notmatch '^LOADED\s+EOS Unified Engineering Discipline' -or 
 }
 if ($m.skillProbe.searchRows -ne 1) { throw 'Skill search did not narrow the list.' }
 if ($m.skillEmpty -ne '') { throw 'Skill empty state shown despite pinned skills.' }
-if ($m.discipline -notmatch '(?m)^VERIFIED?$') { throw 'Discipline digest from the host did not verify against the installed policy.' }
+if ($m.discipline -notmatch '(?m)^VERIFIED
+?$') { throw 'Discipline digest from the host did not verify against the installed policy.' }
 if ($m.discipline -notmatch '#fable-52' -or $m.discipline -notmatch '#gpt-62-astra') { throw 'Core discipline sources are missing.' }
 if ($m.coreStatus -ne 'COORDINATING') { throw "Core status should follow a started agent, was $($m.coreStatus)." }
 if (@($m.agents | Where-Object { $_ -match 'reviewer\s+·\s+STARTED' }).Count -ne 1 -or
