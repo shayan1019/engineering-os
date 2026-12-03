@@ -825,8 +825,7 @@ async function serveV1(input, output, cwd) {
 // `session.idle` and accepts a follow-up prompt, so the same bounded, progress-aware decision the
 // Claude Code and Codex Stop hook makes is asked of the engine and, only when it says "block",
 // sent back as a new prompt. A user abort, the stall limit and the per-session cap all end it.
-const continuation = { aborted: new Set(), sent: new Map(), total: new Map() }
-const CONTINUE_WINDOW_MS = 180000
+const continuation = { aborted: new Set(), active: new Set(), pending: new Set(), busy: new Set(), total: new Map() }
 const CONTINUE_SESSION_CAP = 12
 
 function continuationEnabled() {
@@ -892,20 +891,47 @@ async function onSessionEvent(client, cwd, event) {
     if (name === "MessageAbortedError" || name === "AbortError") continuation.aborted.add(session)
     return
   }
-  if (type !== "session.idle" || !continuationEnabled() || continuation.aborted.has(session)) return
-  if ((continuation.total.get(session) || 0) >= CONTINUE_SESSION_CAP) return
-  const sentAt = continuation.sent.get(session) || 0
-  const active = Date.now() - sentAt < CONTINUE_WINDOW_MS
-  const reason = await stopVerdict(cwd, session, active, "")
-  if (!reason || continuation.aborted.has(session)) return
-  continuation.sent.set(session, Date.now())
-  continuation.total.set(session, (continuation.total.get(session) || 0) + 1)
-  try {
-    await client.session.promptAsync({ path: { id: session }, body: { parts: [{ type: "text", text: reason }] } })
-    nexusEvent(cwd, String(session), "completion.continued")
-  } catch (error) {
-    debug(error)
+  if (type === "session.deleted") {
+    forgetContinuation(session)
+    return
   }
+  if (type !== "session.idle" || !continuationEnabled() || continuation.aborted.has(session)) return
+  // One decision at a time per session: duplicate idle events must not send two prompts.
+  if (continuation.busy.has(session)) return
+  if ((continuation.total.get(session) || 0) >= CONTINUE_SESSION_CAP) return
+  continuation.busy.add(session)
+  try {
+    // "Continuing" means a continuation of ours is still the latest thing in this session; only
+    // a user message clears it. Time does not: a slow turn is still the same chain.
+    const reason = await stopVerdict(cwd, session, continuation.active.has(session), "")
+    if (!reason || continuation.aborted.has(session)) return
+    continuation.active.add(session)
+    continuation.pending.add(session)
+    continuation.total.set(session, (continuation.total.get(session) || 0) + 1)
+    try {
+      await client.session.promptAsync({ path: { id: session }, body: { parts: [{ type: "text", text: reason }] } })
+      nexusEvent(cwd, String(session), "completion.continued")
+    } catch (error) {
+      continuation.pending.delete(session)
+      debug(error)
+    }
+  } finally {
+    continuation.busy.delete(session)
+  }
+}
+
+function forgetContinuation(session) {
+  for (const set of [continuation.aborted, continuation.active, continuation.pending, continuation.busy]) set.delete(session)
+  continuation.total.delete(session)
+}
+
+// The prompt the plugin sends itself arrives at chat.params like any other. It must not be mistaken
+// for the user: only a message the plugin did not send clears the chain, the abort and the budget.
+function onUserTurn(session) {
+  if (continuation.pending.delete(session)) return
+  continuation.aborted.delete(session)
+  continuation.active.delete(session)
+  continuation.total.delete(session)
 }
 
 export default {
@@ -930,7 +956,7 @@ export default {
     return {
       "chat.params": (input, output) => {
         // A new user message ends any earlier abort: the user is driving again.
-        continuation.aborted.delete(sessionKey(input))
+        onUserTurn(sessionKey(input))
         return serveV1(input, output, cwd)
       },
       ...(client && client.session && typeof client.session.promptAsync === "function"

@@ -202,7 +202,14 @@ def owned_objective(root, session):
                 if attempt == 0:
                     time.sleep(0.05)
                     continue
-                OBJECTIVE_ERRORS.append(f"{name}: {_line(str(exc), 80)}")
+                # Only a broken record that names this session is this session's problem; another
+                # project's damage must not warn every unrelated session.
+                try:
+                    raw = (base / name / "objective.json").read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    raw = ""
+                if str(session or "") and str(session) in raw:
+                    OBJECTIVE_ERRORS.append(f"{name}: {_line(str(exc), 80)}")
         if value and work_state.same_session(value, session):
             return name, value
     return "", None
@@ -275,6 +282,7 @@ def ledger_for_prompt(root, project, session):
             seen = {}
         if seen.get(session) == fingerprint:
             return [_line(lines[0], 160) + " (ledger unchanged since the last prompt)"]
+        seen.pop(session, None)  # re-insert last: eviction drops the least recently used session
         seen = dict(list(seen.items())[-7:])
         seen[session] = fingerprint
         tmp = f"{path}.{os.getpid()}.tmp"
@@ -464,13 +472,18 @@ def read_gate(root, project):
 
 def write_gate(root, project, value):
     path = gate_path(root, project)
+    tmp = f"{path}.{os.getpid()}.tmp"
     try:
-        tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
             json.dump(value, handle)
         os.replace(tmp, path)
+        return True
     except OSError:
-        pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
 def gate_decision(root, project, objective, session, event, last_prompt=""):
@@ -482,18 +495,22 @@ def gate_decision(root, project, objective, session, event, last_prompt=""):
         return "", "allow"
     state = read_gate(root, project)
     signature = progress_signature(objective)
-    message = hashlib.sha256(str(event.get("last_assistant_message") or "").strip().encode("utf-8", "replace")).hexdigest()[:16]
+    spoken = str(event.get("last_assistant_message") or "").strip()
+    # An absent message is "unknown", never "the same message again".
+    message = hashlib.sha256(spoken.encode("utf-8", "replace")).hexdigest()[:16] if spoken else ""
     continuing = bool(event.get("stop_hook_active"))
     stalls = int(state.get("stalls") or 0) if continuing and state.get("session") == str(session) else 0
     if continuing:
-        repeated = bool(state.get("message")) and state.get("message") == message
+        repeated = bool(message) and state.get("message") == message
         stalls = stalls + 1 if (state.get("signature") == signature or repeated) else 0
     if stalls >= GATE_MAX_STALLS:
-        write_gate(root, project, {"session": str(session), "signature": signature, "stalls": 0,
-                                   "message": message, "stalled_at": datetime_now()})
-        return "", "stalled"
-    write_gate(root, project, {"session": str(session), "signature": signature, "stalls": stalls,
-                               "message": message})
+        saved = write_gate(root, project, {"session": str(session), "signature": signature, "stalls": 0,
+                                           "message": message, "stalled_at": datetime_now()})
+        return "", ("stalled" if saved else "unavailable")
+    if not write_gate(root, project, {"session": str(session), "signature": signature, "stalls": stalls,
+                                      "message": message}):
+        # Without a persisted counter the stall bound would silently vanish: do not keep blocking.
+        return "", "unavailable"
     if stalls:
         base += ("\nNo progress since the last continuation (no item ticked, file written or decision "
                  "recorded). Do not repeat the same analysis: change the approach, delegate to a fitting "
@@ -542,6 +559,8 @@ def stop(host):
     session = nexus_event.opaque(event.get("session_id"))
     if verdict == "stalled" and session:
         nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_stalled")
+    if verdict == "unavailable" and session:
+        nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_unavailable")
     if verdict != "block":
         return
     print(json.dumps({"decision": "block", "reason": reason}), flush=True)

@@ -359,9 +359,15 @@ async function main() {
       JSON.stringify({ schema: 1, workspaces: { [key]: { dev_engine: true } } }))
     delete process.env.EOS_ACTIVATE_COMMAND
     const sent = []
-    const client = { session: { promptAsync: async (request) => { sent.push(request) } } }
+    let hooksRef = null
+    // The host delivers the plugin's own prompt to chat.params like any other message.
+    const client = { session: { promptAsync: async (request) => {
+      sent.push(request)
+      if (hooksRef) await hooksRef["chat.params"]({ sessionID: request.path.id, message: { parts: request.body.parts } }, { system: [] })
+    } } }
     const plugin = await loadPlugin()
     const hooks = await plugin.server({ directory: dir, worktree: dir, client })
+    hooksRef = hooks
     const idle = (id) => hooks.event({ event: { type: "session.idle", properties: { sessionID: id } } })
 
     delete process.env.EOS_OPENCODE_CONTINUE
@@ -384,6 +390,16 @@ async function main() {
     await hooks["chat.params"]({ sessionID: "ses_a", message: { parts: [{ type: "text", text: "go on please" }] } }, { system: [] })
     await idle("ses_a")
     check("a new user message ends the abort", sent.length === 3)
+
+    // duplicate idle events in flight send one prompt, not two
+    const before = sent.length
+    await Promise.all([idle("ses_c"), idle("ses_c")])
+    check("concurrent idle events send a single continuation", sent.length === before + 1)
+    // a real user message ends the chain: the next round starts as a fresh one (active=False)
+    await hooks["chat.params"]({ sessionID: "ses_c", message: { parts: [{ type: "text", text: "new task" }] } }, { system: [] })
+    await idle("ses_c")
+    check("a user message resets the chain", sent[sent.length - 1].body.parts[0].text.includes("active=False"))
+    await hooks.event({ event: { type: "session.deleted", properties: { sessionID: "ses_c" } } })
 
     for (let n = 0; n < 20; n++) await idle("ses_b")
     check("a session is continued at most 12 times", sent.filter((s) => s.path.id === "ses_b").length === 12)

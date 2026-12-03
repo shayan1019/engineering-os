@@ -71,6 +71,8 @@ class StopHook(unittest.TestCase):
                 mock.patch.object(hooks.nexus_event, "hook_workspace", return_value=Path(".")), \
                 mock.patch.object(hooks, "owned_objective",
                                   return_value=(project, value if project else None)), \
+                mock.patch.object(hooks, "write_gate", return_value=True), \
+                mock.patch.object(hooks, "read_gate", return_value={}), \
                 mock.patch.object(hooks.nexus_event, "emit"), \
                 redirect_stdout(out):
             hooks.stop("claude")
@@ -144,6 +146,16 @@ class Progress(unittest.TestCase):
         self.tick(2)
         self.assertEqual(self.decide(True, "same")[1], "stalled")
 
+    def test_an_absent_message_is_not_a_repeat(self):
+        self.decide(False, "")
+        for number in (1, 2):
+            self.tick(number)
+            self.assertEqual(self.decide(True, "")[1], "block")
+
+    def test_unwritable_gate_state_stops_blocking(self):
+        with mock.patch.object(hooks, "write_gate", return_value=False):
+            self.assertEqual(self.decide(False)[1], "unavailable")
+
     def test_a_new_user_turn_resets_the_stall_count(self):
         self.decide(False)
         self.decide(True)
@@ -160,6 +172,17 @@ class Resilience(unittest.TestCase):
             path.write_bytes(path.read_bytes().replace(b'"a"', b'"tampered"'))
             self.assertEqual(hooks.owned_objective(root, "s1"), ("", None))
             self.assertTrue(hooks.OBJECTIVE_ERRORS)
+
+    def test_another_projects_broken_record_does_not_warn_this_session(self):
+        import tempfile
+        import work_state as ws
+        with tempfile.TemporaryDirectory() as root:
+            ws.note_objective(root, "other", "1. a\n2. b", "s9")
+            ws.note_objective(root, "mine", "1. c\n2. d", "s1")
+            path = Path(ws.objective_path(root, "other"))
+            path.write_bytes(path.read_bytes().replace(b'"a"', b'"tampered"'))
+            self.assertEqual(hooks.owned_objective(root, "s1")[0], "mine")
+            self.assertEqual(hooks.OBJECTIVE_ERRORS, [])
 
     def test_unchanged_ledger_is_one_line_and_resume_restores_it(self):
         import tempfile

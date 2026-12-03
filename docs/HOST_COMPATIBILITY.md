@@ -72,11 +72,17 @@ catalog is asked first and a skill that already covers the task is never downloa
 public repository listings locally (`anthropics/skills`, `obra/superpowers`, `vercel-labs/skills`,
 `openai/plugins`), so no task text or project detail leaves the machine. A candidate is pinned to one
 commit SHA, staged, hashed per file and vetted (license, frontmatter, size, binaries, scripts and
-dependency files, prompt-injection and EOS-override wording, secrets). `PASS` installs by itself;
+dependency files, hidden or UTF-16 text, prompt-injection and EOS-override wording, secrets). The
+fetch record is written beside the staged tree, not inside it, and pins the file hashes: a skill cannot
+vouch for itself, files changed after fetch or after vetting are rejected, and `.eos-*` files shipped by
+a skill are rejected. `PASS` installs by itself;
 scripts, an unverified license or an unlisted source need the user's approval; anything else is
 rejected. Existing skills are never overwritten, and `remove` only rolls back skills it installed. The
 installed skill lands in `.agents/skills` with a provenance record; the host loads it from there and may
 need a new session if it caches its skill list.
+
+`PASS` means the checks found nothing; it does not mean the content is safe. The checks are pattern
+based and a skill is text the model will follow, so third-party skills stay a trust decision.
 
 ## OpenCode
 - Activation: `engine/host-plugins/opencode/eos-activation.js`
