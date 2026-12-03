@@ -682,6 +682,9 @@ const SAFE_PS_VERBS = new Set([
   "test-path", "measure-object", "resolve-path", "split-path", "join-path",
   "format-table", "format-list", "format-hex", "out-string", "sort-object",
   "write-output", "write-host", "start-sleep", "test-connection",
+  // Pure parsers and shapers: they read the pipeline and write the pipeline.
+  "convertfrom-json", "convertto-json", "convertfrom-csv", "convertto-csv", "group-object",
+  "compare-object", "get-unique", "format-wide", "format-custom",
 ])
 
 const WRITE_VERBS = new Set([
