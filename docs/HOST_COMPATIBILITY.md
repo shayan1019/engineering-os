@@ -19,6 +19,25 @@ Live, end-to-end verification is recorded per release in the release evidence, a
 - **Codex** is documented to support skills and MCP; subagent support varies by version.
 - **Gemini CLI** is documented to support `activate_skill` and subagent delegation.
 
+## Known limits of the shell write guard (Claude Code, Codex)
+
+Ownership of a work task is enforced for Edit/Write and, since 1.0.10-rc.13, for shell
+commands. The shell part reads the command text; it is not a sandbox.
+
+| Case | Result |
+| --- | --- |
+| Command names a file in an owned workspace (redirect, cp, mv, tee, sed -i, Copy-Item) | questioned (Codex: denied) |
+| Effects cannot be named (inline code, scripts, git checkout, curl -o, robocopy, here-documents) | questioned when the working directory or the text names an owned workspace |
+| Script writes into the workspace without the cwd or text naming it | not seen |
+| Build/test runners writing where their flags say | not seen |
+| Run-time built paths, environment variables, 8.3 names, junctions | not resolved |
+| Session sharing the owner's id (sub-agents) | treated as the owner |
+| Owner idle longer than the stale limit | no longer blocks shell writes (recovery path) |
+| Node.js missing | only a single plain read command passes unquestioned |
+| Unreadable work-state record | counts as owned |
+
+The prompt shows only the start of the owning session id.
+
 ## OpenCode
 - Activation: `engine/host-plugins/opencode/eos-activation.js`
 - Agents: `.opencode/agents/` (project) or `~/.config/opencode/agents/` (global)

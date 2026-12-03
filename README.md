@@ -188,6 +188,14 @@ macOS packages, and verifies the published hashes before upload.
 uses it for artifact names. A release tag or a manually supplied version must
 match it. Manual dispatch defaults to a dry run.
 
+## Known limits
+
+EOS narrows what a host can do; it does not sandbox the host or the model. The shell
+write guard is static analysis of command text, host permission enforcement differs per
+host, unrecorded acceptance evidence stays `UNVERIFIED`, and NEXUS frame rate is not
+guaranteed under heavy load. The exact list is in [SECURITY.md](SECURITY.md) and
+[docs/HOST_COMPATIBILITY.md](docs/HOST_COMPATIBILITY.md).
+
 ## Security
 
 EOS treats a repository as untrusted input and treats an agent as a potentially
