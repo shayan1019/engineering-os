@@ -58,6 +58,8 @@ jobs:
           python -m unittest discover -s nexus -v
       - name: No generated or machine-local files are tracked
         run: python release/check_generated.py
+      - name: Graph freshness resolves general projects
+        run: python -m unittest discover -s engine/tools -p test_graph_freshness_projects.py -v
       - name: Secret scan over the engine
         run: python engine/tools/secret_scan.py engine --include-tests
 
