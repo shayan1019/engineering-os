@@ -33,11 +33,28 @@ def quote(value, shell):
     return shlex.quote(value.replace("\\", "/") if os.name == "nt" else value)
 
 
+def stable_launcher():
+    """The installed `eos` launcher, when this engine runs from an EOS home that has one."""
+    home = Path(os.environ.get("EOS_HOME") or Path.home() / ".eos")
+    launcher = home / "bin" / ("eos.exe" if os.name == "nt" else "eos")
+    try:
+        engine = Path(__file__).resolve().parent
+        inside = home.resolve() in engine.parents
+    except OSError:
+        return None
+    return launcher if inside and launcher.is_file() else None
+
+
 def config(host, shell):
     here = Path(__file__).resolve().parent
 
+    launcher = stable_launcher()
+
     def command(script, *args):
-        parts = [sys.executable, "-B", str(here / script), *args]
+        # Preferred: the stable `eos hook` launcher. Its text never names a version directory, so host
+        # trust records (Codex keeps one per hook text) survive updates. Fallback: the pinned interpreter.
+        parts = ([str(launcher), "hook", script, *args] if launcher
+                 else [sys.executable, "-B", str(here / script), *args])
         return ("& " if shell == "powershell" else "") + " ".join(quote(part, shell) for part in parts)
 
     hooks = {
