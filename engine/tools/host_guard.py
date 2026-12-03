@@ -9,9 +9,14 @@ What it covers
   * file-edit tools: EOS state and the engine mirror are refused; a file inside a
     registered workspace goes through the same write gate and decision records as
     the OpenCode guard.
-  * shell tools: only writes that reach EOS state or the mirror, and commands
-    that change the installed product or its approvals. Other shell writes are
-    NOT gated here; the host's permission system governs them.
+  * shell tools: writes that reach EOS state or the mirror, and commands that change the
+    installed product or its approvals. Beyond that, a shell write meets the same objective
+    ownership as Edit/Write: a file the command is seen to write, inside a registered workspace
+    whose open work task another live session holds, is questioned. A command whose file effects
+    cannot be named (inline code, scripts, git checkout, curl -o, robocopy) is questioned by that
+    same ownership alone. Read-only commands are never questioned. This is static analysis of the
+    command text, not a sandbox: it narrows the common alternative paths, it does not make
+    shell writes impossible. The host's own permission system and sandbox still govern the rest.
 
 Host limits (from the hosts' hook documentation)
   * Codex does not implement `ask`; it would run the call. EOS answers `deny`.
@@ -231,6 +236,69 @@ def shell(command: str, workspace: str, kind: str = "") -> None:
         raise Verdict("ask", "Node.js is not available, so EOS cannot inspect a command naming its own state")
 
 
+READ_ONLY_HEAD = re.compile(
+    r"^\s*(?:ls|dir|cat|type|head|tail|wc|pwd|echo|grep|rg|diff|cmp|stat|file|which|where|"
+    r"git\s+(?:status|diff|log|show|branch|rev-parse|ls-files|blame)|"
+    r"python3?\s+-c\s+[\"']?print)")
+
+
+def foreign_owner(workspace: str, session: str) -> dict:
+    return run_tool(workspace, "write_gate.py", "owner", "--workspace", workspace, "--session", session)
+
+
+def classify_shell(command: str, workspace: str) -> dict | None:
+    node = nexus_node(workspace)
+    if not node:
+        return None
+    try:
+        result = subprocess.run([node, os.path.join(TOOLS, "shell_surface.mjs")],
+                                input=json.dumps({"command": command, "workspace": workspace, "mode": "classify"}),
+                                capture_output=True, text=True, encoding="utf-8",
+                                timeout=min(30, remaining()), cwd=TOOLS)
+        value = json.loads(result.stdout)
+    except (subprocess.TimeoutExpired, ValueError, OSError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def shell_ownership(command: str, cwd: str, session: str) -> None:
+    """Hold a shell write to the objective ownership Edit/Write already honour."""
+    here = nexus_event.hook_workspace({"cwd": cwd})
+    verdict = classify_shell(command, str(here) if here else cwd)
+    if verdict is not None and verdict.get("effect") == "allow" and not verdict.get("targets"):
+        return  # reads only: never a prompt
+    if verdict is None and READ_ONLY_HEAD.match(command) and not re.search(r"(?<![-=2&])>", command):
+        return
+    named, skip = [], False
+    for item in (verdict or {}).get("targets") or []:
+        if skip:
+            skip = False
+        elif item == "<":
+            skip = True
+        elif item and not item.startswith("<"):
+            named.append(item)
+    if named:
+        for item in named:
+            full = absolute(item, cwd)
+            folder = os.path.dirname(full)
+            while folder and not os.path.isdir(folder) and os.path.dirname(folder) != folder:
+                folder = os.path.dirname(folder)
+            owner = nexus_event.hook_workspace({"cwd": folder}) if folder else None
+            if not owner or not under(full, owner):
+                continue  # not an EOS workspace: the host decides
+            held = foreign_owner(str(owner), session)
+            if held.get("owned"):
+                raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; "
+                                     f"this shell command writes {item}, which Edit/Write would also refuse")
+        return
+    if here is None:
+        return
+    held = foreign_owner(str(here), session)
+    if held.get("owned"):
+        raise Verdict("ask", f"EOS write gate: work task is owned by session {held.get('owner')}; this command's "
+                             f"file effects cannot be determined, so it is held like an Edit/Write would be")
+
+
 def nexus_node(workspace: str = "") -> str:
     """Node from PATH only: never one that sits in the repository being worked on."""
     configured = os.environ.get("EOS_NODE", "")
@@ -281,6 +349,7 @@ def judge(host: str, payload: dict) -> None:
             if not resource.strip():
                 raise Verdict("deny", "EOS cannot see which command this call runs")
             shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""))
+            shell_ownership(resource, cwd, session)
             decision = ""
             if re.search(r"\bapply_patch\b", resource):
                 # A patch handed to the shell edits files like the patch tool does.

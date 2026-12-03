@@ -330,6 +330,30 @@ def selftest() -> int:
     return 0 if failed == 0 else 1
 
 
+def foreign_owner(workspace: str, session: str) -> dict:
+    """The open work task another live session holds in this workspace, if any.
+
+    A shell command whose file effects cannot be named is judged by this alone: it is stopped
+    only while somebody else owns the work. A closed task, the caller's own task and an owner that
+    has left (stale) never block, so takeover and recovery keep working."""
+    base = os.path.join(os.path.realpath(workspace), ".agents", "evidence", "work")
+    try:
+        projects = sorted(os.listdir(base))
+    except OSError:
+        return {"owned": False}
+    for project in projects:
+        try:
+            state = ws.load_state(workspace, project)
+        except (SystemExit, ValueError, OSError):
+            continue
+        if not state or state.get("status") == "closed":
+            continue
+        owner = str(state.get("session_id") or "")
+        if owner and owner != str(session or "") and not ws.is_stale(state):
+            return {"owned": True, "project": project, "owner": owner}
+    return {"owned": False}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="write_gate.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -340,10 +364,19 @@ def main() -> int:
     p.add_argument("--session", default="")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=lambda args: _cmd_check(args))
+    p = sub.add_parser("owner")
+    p.add_argument("--workspace")
+    p.add_argument("--session", default="")
+    p.set_defaults(func=lambda args: _cmd_owner(args))
     p = sub.add_parser("selftest")
     p.set_defaults(func=lambda _args: selftest())
     args = parser.parse_args()
     return int(args.func(args))
+
+
+def _cmd_owner(args) -> int:
+    print(json.dumps(foreign_owner(ep.resolve_workspace(args.workspace), args.session), ensure_ascii=True))
+    return 0
 
 
 def _cmd_check(args) -> int:
