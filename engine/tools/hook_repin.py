@@ -92,6 +92,10 @@ def to_launcher(command: str, home: Path) -> str:
     def swap(match):
         py, script = unquote(match.group("py")), unquote(match.group("script"))
         norm_py, norm_script = re.split(r"[\\/]", py), re.split(r"[\\/]", script)
+        versions = os.path.normcase(str(home / "versions")).replace("\\", "/").rstrip("/") + "/"
+        if not (os.path.normcase(py).replace("\\", "/").startswith(versions)
+                and os.path.normcase(script).replace("\\", "/").startswith(versions)):
+            return match.group(0)
         if (norm_py[-3:] != ["runtime", "python", "python.exe"] or ".eos" not in norm_py or "versions" not in norm_py
                 or norm_script[-3:-1] != ["engine", "tools"] or norm_script[-1] not in HOOK_SCRIPTS
                 or ".eos" not in norm_script or "versions" not in norm_script):
@@ -99,6 +103,8 @@ def to_launcher(command: str, home: Path) -> str:
         quote = match.group("py")[0] if match.group("py")[0] in "'\"" else ""
         slash = "/" if "/" in py and "\\" not in py else "\\"
         text = str(launcher).replace("\\", "/") if slash == "/" else str(launcher)
+        if quote == "'":
+            text = text.replace("'", "''")
         return f"{quote}{text}{quote} {quote}hook{quote} {quote}{norm_script[-1]}{quote}"
 
     return PINNED_INVOCATION.sub(swap, command)
@@ -122,6 +128,9 @@ def rewrite_command(command: str, home: Path, version: str) -> tuple[str, list[s
             return match.group(0)
         return match.group("head") + version + tail
 
+    if not any(unquote(m.group("script")).replace("\\", "/").rsplit("/", 1)[-1] in HOOK_SCRIPTS
+               for m in PINNED_INVOCATION.finditer(command)):
+        return command, problems
     return PINNED.sub(swap, command), problems
 
 
@@ -161,9 +170,12 @@ def process(path: Path, home: Path, version: str, apply: bool) -> dict:
     try:
         json.loads(body)
         backup = path.with_name(path.name + ".eos-repin.bak")
+        temp = path.with_name(path.name + ".eos-repin.tmp")
+        if path.is_symlink() or backup.is_symlink() or temp.is_symlink():
+            report["problems"].append("not written: refusing to follow a link")
+            return report
         if not backup.exists():
             shutil.copy2(path, backup)
-        temp = path.with_name(path.name + ".eos-repin.tmp")
         temp.write_text(body, encoding="utf-8", newline="")
         os.replace(temp, path)
         report["written"] = True
@@ -212,7 +224,7 @@ def selftest() -> int:
         broken = Path(tmp) / "broken.json"
         broken.write_text("{not json", encoding="utf-8")
         assert run(True, str(home), "", [str(broken)]) == 1 and broken.read_text(encoding="utf-8") == "{not json"
-        missing = {"hooks": {"Stop": [{"hooks": [{"command": f"python {home}/versions/1.0.10-rc.5/engine/tools/gone.py"}]}]}}
+        missing = {"hooks": {"Stop": [{"hooks": [{"command": f"python -B {home}/versions/1.0.10-rc.5/engine/tools/nexus_event.py"}]}]}}
         keep = Path(tmp) / "keep.json"
         keep.write_text(json.dumps(missing), encoding="utf-8")
         assert run(True, str(home), "", [str(keep)]) == 1 and "rc.5" in keep.read_text(encoding="utf-8")
@@ -232,9 +244,16 @@ def selftest() -> int:
         fixed, _ = rewrite_command(bash, home, "1.0.10-rc.6")
         assert fixed == f"{launcher.replace(chr(92), '/')} hook host_guard.py claude", fixed
         assert rewrite_command(fixed, home, "1.0.10-rc.6")[0] == fixed, "idempotent"
-        other = f"'{py}' '-B' 'C:\elsewhere\evil.py' 'x'"
+        other = f"'{py}' '-B' " + r"'C:\elsewhere\evil.py' 'x'"
         kept = rewrite_command(other, home, "1.0.10-rc.6")[0]
-        assert "evil.py" in kept and " hook " not in kept and "bin" not in kept, "foreign scripts are not converted"
+        assert "evil.py" in kept and " hook " not in kept and launcher not in kept, "foreign scripts are not converted"
+        foreign = Path(tmp) / "other" / ".eos"
+        (foreign / "bin").mkdir(parents=True)
+        (foreign / "bin" / ("eos.exe" if os.name == "nt" else "eos")).write_text("x")
+        alien = f"'{foreign / 'versions' / '1.0.0' / 'runtime' / 'python' / 'python.exe'}' '-B' " \
+                f"'{foreign / 'versions' / '1.0.0' / 'engine' / 'tools' / 'host_guard.py'}' 'codex'"
+        assert " hook " not in rewrite_command(alien, home, "1.0.10-rc.6")[0], "another install is not rewritten"
+        assert rewrite_command("mytool --cfg " + gd, home, "1.0.10-rc.6")[0] == "mytool --cfg " + gd, "non-hook commands untouched"
     print("hook_repin selftest: PASS")
     return 0
 

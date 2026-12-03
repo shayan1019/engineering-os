@@ -102,6 +102,49 @@ _PREFIX_PROHIBITION = re.compile(
 _SENTENCE_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+|\s+(?:but|however|instead|ama|fakat|ancak)\s+", re.IGNORECASE)
 
 
+# Need -> (request patterns, candidate skills in preference order). Candidates are only used when the
+# host can load them, so a machine without a skill simply never gets it suggested.
+TASK_NEEDS = [
+    ("debug", r"\b(bug|bugs|error|errors|exception|traceback|crash|crashes|crashing|fails?|failing|failure|broken|hata|çalışmıyor|calismiyor|düzelt|duzelt)\b|\bfix(?:es|ed|ing)?\s+(?:a\s+|an\s+|the\s+|this\s+|that\s+|my\s+)?(?:\w+\s+){0,2}?(?:bug|error|crash|exception|failure|issue|problem|regression)|keyerror|typeerror|nullpointer",
+     ["debugging-and-error-recovery", "systematic-debugging", "diagnosing-bugs", "fix-bug"]),
+    ("ui", r"\b(ui|ux|frontend|front-end|dashboard|component|components|layout|responsive|css|accessibility|a11y|arayüz|arayuz|tasarım|tasarim|landing page)\b",
+     ["frontend-ui-engineering", "frontend-design", "ui-ux-pro-max", "ui-styling", "visual-design"]),
+    ("api", r"\b(api|apis|endpoint|endpoints|restful|graphql|openapi|grpc|interface|sdk)\b|\brest\s+(?:api|endpoint|service)|\bapi\s+contract",
+     ["api-and-interface-design", "design-an-interface"]),
+    ("database", r"\b(database|db|sql|postgres|postgresql|mysql|sqlite|schema|migration|migrations|indexes|query|queries|orm|veritabanı|veritabani)\b",
+     ["deprecation-and-migration", "domain-modeling", "api-and-interface-design"]),
+    ("security", r"\b(security|secure|vulnerability|vulnerabilities|injection|xss|csrf|secrets|authentication|authentication|authorization|credential|credentials|security audit|güvenlik|guvenlik|owasp|threat)\b",
+     ["security-and-hardening", "security-review"]),
+    ("docs", r"\b(docs|documentation|document|readme|adr|runbook|changelog|guide|dokümantasyon|dokumantasyon|belge)\b",
+     ["documentation-and-adrs", "docs", "doc-coauthoring"]),
+    ("testing", r"\b(test|tests|testing|unit\s+tests?|e2e|coverage|tdd|pytest|jest|regression\s+tests?|test yaz)\b",
+     ["test-driven-development", "tdd", "e2e-testing", "qa"]),
+    ("refactor", r"\b(refactor|refactoring|cleanup|simplify|restructure|deduplicate|tech debt|debt|yeniden düzenle)\b",
+     ["code-simplification", "request-refactor-plan", "codebase-design"]),
+    ("review", r"\b(review|reviewer|pull request|code review|incele|inceleme)\b",
+     ["code-review-and-quality", "code-review"]),
+    ("performance", r"\b(performance|slow|latency|optimi[sz]e|optimization|profiling|profiler|benchmark|memory leak|fps|hız|hiz)\b",
+     ["performance-optimization"]),
+    ("planning", r"\b(plan|planning|roadmap|breakdown|spec|specification|design doc|architecture|mimari)\b",
+     ["planning-and-task-breakdown", "spec-driven-development", "writing-plans"]),
+    ("delivery", r"\b(ci/cd|ci pipeline|cd pipeline|pipeline|deploy|deployment|github actions|rebase|merge conflict)\b",
+     ["ci-cd-and-automation", "git-workflow-and-versioning", "shipping-and-launch"]),
+    ("continuation", r"\b(continue the (?:plan|task|work|objective)|resume the (?:plan|task|work|objective)|durable objective|work ledger|devam et|sürdür|surdur|hedef)\b",
+     ["executing-plans", "incremental-implementation"]),
+]
+
+
+def task_needs(text):
+    """Needs the request names, in order of appearance strength (number of distinct pattern hits)."""
+    found = []
+    for need, pattern, candidates in TASK_NEEDS:
+        hits = {m.group(0).lower() for m in re.finditer(pattern, text, re.IGNORECASE)}
+        if hits:
+            found.append((len(hits), need, candidates))
+    found.sort(key=lambda row: -row[0])
+    return [(need, candidates) for _count, need, candidates in found[:3]]
+
+
 def strip_negated(task):
     """Drop the part of a sentence that only says what must NOT be touched.
 
@@ -703,7 +746,9 @@ def main():
             intent = re.sub(rf"(?<!\w){re.escape(str(label).lower())}(?!\w)", " ", intent)
     ranked_all = _eos_skill_ranking(intent, prof["id"] if prof else None, 8)
     task_words = set(re.findall(r"[^\W\d_]{3,}|\w*\d\w*", intent))
-    generic = {"developer", "uzmani", "management", "skill", "data", "market", "and", "the", "tools"}
+    generic = {"developer", "uzmani", "management", "skill", "data", "market", "and", "the", "tools",
+               "design", "build", "code", "review", "quality", "error", "recovery", "interface", "engineering", "testing",
+               "development", "driven", "docs", "project", "system", "service"}
 
     def named_in_task(skill):
         # "mt5-trading" is relevant to "MT5 EA lot hesabini duzelt": a stem of its own name appears.
@@ -721,6 +766,21 @@ def main():
             continue
         primary.append(p)
         selection_reasons[p] = "shared-methodology" if shared else "project-preference"
+    # What the request NEEDS, independent of project names and of the exact words a skill is named by:
+    # "fix a KeyError" needs debugging, "orders API" needs interface design. The first skill the host
+    # can actually load for each need joins the route (at most three needs, four task skills overall).
+    suppressed = set(map_suppressed)
+    for need, candidates in task_needs(intent):
+        # One task slot stays free for a skill whose own name matches the request.
+        if len([x for x in primary if x != "fable-5-1"]) >= 3 or len(primary) >= 8:
+            break
+        if any(name in primary for name in candidates):
+            continue
+        pick = next((name for name in candidates if name not in suppressed
+                     and (name in loadable if loadable else name in installed)), "")
+        if pick:
+            primary.append(pick)
+            selection_reasons[pick] = "task-need:" + need
     # Relevance beyond the project and the phrase map: a loadable skill whose own name is a
     # distinctive part of the request is a fit for THIS task. At most two, and never a skill the
     # routing map suppressed or one no host can load.
@@ -733,6 +793,10 @@ def main():
             continue
         hits = [str(reason) for reason in row.get("reasons") or [] if str(reason).startswith("name match:")]
         if not hits:
+            continue
+        # A long compound name ("alpaca-broker-trading-orders") matching on one common word is a coincidence.
+        matched = hits[0].split(":", 1)[1].replace(",", " ").split()
+        if len([part for part in re.split(r"[-_]", name) if part]) >= 3 and len(set(matched)) < 2:
             continue
         distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
                        if len(word) >= 5 and word not in generic]

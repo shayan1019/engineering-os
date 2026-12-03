@@ -56,6 +56,8 @@ jobs:
         run: |
           python -m unittest discover -s engine/tools -p test_eos_nexus_activation.py -v
           python -m unittest discover -s nexus -v
+      - name: No generated or machine-local files are tracked
+        run: python release/check_generated.py
       - name: Secret scan over the engine
         run: python engine/tools/secret_scan.py engine --include-tests
 
