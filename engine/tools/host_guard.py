@@ -209,13 +209,13 @@ def gate(workspace: str, path: str, session: str) -> str:
 
 
 # ------------------------------------------------------------------------ shell
-def shell(command: str, workspace: str) -> None:
+def shell(command: str, workspace: str, kind: str = "") -> None:
     node = nexus_node(workspace)
     script = os.path.join(TOOLS, "shell_surface.mjs")
     if node:
         try:
             result = subprocess.run([node, script], input=json.dumps({"command": command, "workspace": workspace,
-                                                                     "home": ep.EOS_HOME}),
+                                                                     "home": ep.EOS_HOME, "shell": kind}),
                                     capture_output=True, text=True, encoding="utf-8", timeout=min(30, remaining()),
                                     cwd=TOOLS)
         except subprocess.TimeoutExpired:
@@ -280,7 +280,7 @@ def judge(host: str, payload: dict) -> None:
             resource = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
             if not resource.strip():
                 raise Verdict("deny", "EOS cannot see which command this call runs")
-            shell(resource, workspace or cwd)
+            shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""))
             decision = ""
             if re.search(r"\bapply_patch\b", resource):
                 # A patch handed to the shell edits files like the patch tool does.

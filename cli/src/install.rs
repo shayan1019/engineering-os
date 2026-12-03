@@ -375,6 +375,7 @@ fn build_and_activate(
     // `eos gate run` works on a machine that has no workspace at all.
     write_engine_baseline(final_dir, version, &engine_entries)
         .map_err(|e| format!("version {version} is active and verified, but its gate baseline failed: {e}"))?;
+    repin_hooks(final_dir, version);
     Ok(InstallReport {
         version: version.to_string(),
         version_dir: final_dir.display().to_string(),
@@ -386,6 +387,32 @@ fn build_and_activate(
         switched_from: previous,
         total_bytes,
     })
+}
+
+/// Move EOS-owned host hook commands (user and registered workspaces) to the version that was
+/// just activated. Best effort and idempotent: a failure is reported and never fails the install,
+/// because the previous pin still runs a complete engine.
+fn repin_hooks(version_dir: &Path, version: &str) {
+    let python = if cfg!(windows) {
+        version_dir.join("runtime").join("python").join("python.exe")
+    } else {
+        version_dir.join("runtime").join("python").join("bin").join("python3")
+    };
+    let script = version_dir.join("engine").join("tools").join("hook_repin.py");
+    if !python.is_file() || !script.is_file() {
+        return;
+    }
+    let result = std::process::Command::new(&python)
+        .arg("-I")
+        .arg(&script)
+        .args(["apply", "--version", version, "--home"])
+        .arg(paths::eos_home())
+        .output();
+    match result {
+        Ok(out) if out.status.success() => eprintln!("hooks: pinned to {version}"),
+        Ok(out) => eprintln!("hooks: not all repinned ({})", String::from_utf8_lossy(&out.stdout).chars().take(300).collect::<String>()),
+        Err(error) => eprintln!("hooks: repin could not run: {error}"),
+    }
 }
 
 /// Verify every file in the install manifest. Returns (ok, missing, changed).

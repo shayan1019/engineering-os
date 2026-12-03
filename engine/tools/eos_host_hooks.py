@@ -124,6 +124,47 @@ def _line(value, limit=200):
     return "".join(ch for ch in value if ch.isprintable()).strip()[:limit]
 
 
+FOLLOW_UP_WORDS = 4
+CONTINUE_WORDS = {"continue", "resume", "devam", "devam et", "go on", "keep going"}
+
+
+def routing_text(task, previous, root, event):
+    """What the router reads. A new request is routed on its own words, so a changed task changes
+    the selection. Only a short follow-up ("do it", "devam et") borrows the request it refers to,
+    and "continue" also borrows the open objective's pending items."""
+    text = task.strip()[:8000]
+    if len(text.split()) >= FOLLOW_UP_WORDS and text.casefold().rstrip(".!?") not in CONTINUE_WORDS:
+        return text
+    parts = [text]
+    if previous:
+        parts.insert(0, previous.strip()[:4000])
+    if text.casefold().rstrip(".!?") in CONTINUE_WORDS:
+        try:
+            import work_state  # noqa: PLC0415
+            project = (route_project(root, event) or "")
+            objective = work_state.open_objective(str(root), project) if project else None
+            if objective:
+                parts.insert(0, " ".join(item for _, item in work_state.pending_items(objective)[:6]))
+        except (OSError, ValueError, SystemExit, ImportError):
+            pass
+    return " . ".join(part for part in parts if part)[:8000]
+
+
+def route_project(root, event):
+    routed = route("project", root, event.get("cwd"))
+    return nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id")) or ""
+
+
+def depth_of(routed):
+    return [name for name in (routed.get("skills") or {}).get("primary") or [] if name == "fable-5-1"]
+
+
+def caps(task, risk):
+    """Simple work gets few skills and no panel of specialists; complex or high-risk work gets more."""
+    simple = len(task.split()) <= 14 and risk not in {"high", "critical"}
+    return (3, 2) if simple else (5, 4)
+
+
 def prompt(host):
     raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
     if len(raw) > nexus_event.MAX_HOOK_BYTES:
@@ -141,12 +182,15 @@ def prompt(host):
         return
     discipline = eos_discipline.describe(ep.ENGINE_ROOT)
     core_context = eos_discipline.render(discipline)
+    session_key = str(event.get("session_id") or "")
+    previous = ""
     try:
         import host_guard  # noqa: PLC0415
-        host_guard.remember_task(str(event.get("session_id") or ""), task)
+        previous = host_guard.task_for(session_key)
+        host_guard.remember_task(session_key, task)
     except OSError:
         pass  # without it the guard asks instead of opening a record itself
-    routed = route(task.strip()[:8000], root, event.get("cwd"))
+    routed = route(routing_text(task, previous, root, event), root, event.get("cwd"))
     if routed is None:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                 "additionalContext": core_context}}), flush=True)
@@ -156,9 +200,13 @@ def prompt(host):
     risk = nexus_event.identifier((routed.get("risk") or {}).get("level")) or "unknown"
     skills = routed.get("skills") or {}
     reasons = skills.get("selection_reasons") or {}
-    names = [name for name in (skills.get("primary") or [])[:6] if nexus_event.identifier(name)]
-    specialists = [name for name in ((routed.get("agents") or {}).get("specialists") or [])[:6]
-                   if nexus_event.identifier(name)]
+    skill_cap, specialist_cap = caps(task, risk)
+    # fable-5-1 is the methodology-depth mechanism, not a task skill; Fable 5.2 and GPT-6.2 Astra
+    # are the mandatory core and are never part of this selection.
+    names = [name for name in (skills.get("primary") or []) if nexus_event.identifier(name)
+             and name != "fable-5-1"][:skill_cap]
+    specialists = [name for name in ((routed.get("agents") or {}).get("specialists") or [])
+                   if nexus_event.identifier(name)][:specialist_cap]
     lines = ["<eos-route>", f"project: {project or 'unresolved'} | risk: {risk}"]
     # One contract: the risk gate, policy, graph and discipline signals the workspace route hook
     # used to inject separately now ride in this single block, so a prompt is routed once.
@@ -173,11 +221,11 @@ def prompt(host):
         lines.append("kg_required: true")
     signal = routed.get("fable_5_1_signal") or {}
     if signal.get("active"):
-        lines.append("fable-5-1: active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
+        lines.append("methodology depth: fable-5-1 active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
     if names:
-        lines.append("skills selected (load only what the task needs): " + ", ".join(names))
+        lines.append("task skills (invoke the Skill tool for each one the work needs; a skill counts as loaded only after that call): " + ", ".join(names))
     if specialists:
-        lines.append("specialists selected (delegate when the benefit warrants it): " + ", ".join(specialists))
+        lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
     if project and task.strip().casefold().rstrip(".!?") in {"continue", "resume", "devam", "devam et"}:
         try:
             import work_state
@@ -198,6 +246,8 @@ def prompt(host):
     nexus_event.emit(root, stream, host, "query.routed")
     if project:
         nexus_event.emit(root, stream, host, "context.resolved")
+    if depth_of(routed) and signal.get("active"):
+        nexus_event.emit(root, stream, host, "skill.selected", skill="fable-5-1", reason="methodology-depth")
     for name in names:
         nexus_event.emit(root, stream, host, "skill.selected", skill=name, reason=reasons.get(name))
     for name in specialists:

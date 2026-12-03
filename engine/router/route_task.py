@@ -722,6 +722,24 @@ def main():
             continue
         primary.append(p)
         selection_reasons[p] = "shared-methodology" if shared else "project-preference"
+    # Relevance beyond the project and the phrase map: a loadable skill whose own name is a
+    # distinctive part of the request is a fit for THIS task. At most two, and never a skill the
+    # routing map suppressed or one no host can load.
+    suppressed = set(map_suppressed)
+    for row in ranked_all:
+        name = row.get("name") or ""
+        if len([x for x in primary if x != "fable-5-1"]) >= 4 or len(primary) >= 8:
+            break
+        if not name or name in primary or name in suppressed or (loadable and name not in loadable):
+            continue
+        hits = [str(reason) for reason in row.get("reasons") or [] if str(reason).startswith("name match:")]
+        if not hits:
+            continue
+        distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
+                       if len(word) >= 5 and word not in generic]
+        if distinctive:
+            primary.append(name)
+            selection_reasons[name] = "task-relevance"
     skills["primary"] = primary[:8]
     skills["selection_reasons"] = {name: selection_reasons[name] for name in skills["primary"]}
     skills["suppressed"] = map_suppressed
