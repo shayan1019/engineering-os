@@ -17,10 +17,51 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep
+
+HEAVY_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv", "venv", "target", "dist",
+                        "build", ".eos", ".opencode", ".claude", ".mypy_cache", ".pytest_cache",
+                        ".tox", ".gradle", ".idea", ".next", "backups", "_quarantine"})
+HASH_CHUNK = 1024 * 1024
+MAX_HASH_FILE_BYTES = 256 * 1024 * 1024
+DEFAULT_MAX_FILES = 20000
+DEFAULT_MAX_SECONDS = 20.0
+_WALK_CACHE: dict = {}
+
+
+def walk_bounded(workspace: str, max_files: int = DEFAULT_MAX_FILES,
+                 max_seconds: float = DEFAULT_MAX_SECONDS) -> tuple[list[str], bool]:
+    """Deterministic, budgeted file walk. Returns (relative paths, truncated).
+
+    Symlinked directories are not followed, heavy directories are skipped, and the walk stops
+    at the file or time budget so a large workspace can never stall a status call."""
+    key = (workspace, max_files, max_seconds)
+    cached = _WALK_CACHE.get(key)
+    if cached is not None and time.monotonic() - cached[2] < 30:
+        return list(cached[0]), cached[1]
+    result = _walk_uncached(workspace, max_files, max_seconds)
+    _WALK_CACHE[key] = (result[0], result[1], time.monotonic())
+    return list(result[0]), result[1]
+
+
+def _walk_uncached(workspace: str, max_files: int, max_seconds: float) -> tuple[list[str], bool]:
+    deadline = time.monotonic() + max_seconds
+    found: list[str] = []
+    for root, dirs, filenames in os.walk(workspace, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in HEAVY_DIRS
+                         and not os.path.islink(os.path.join(root, d)))
+        for fn in sorted(filenames):
+            if len(found) >= max_files or time.monotonic() >= deadline:
+                return found, True
+            found.append(os.path.relpath(os.path.join(root, fn), workspace))
+        if time.monotonic() >= deadline:
+            return found, True
+    return found, False
+
 
 
 def _git_info(workspace: str) -> dict:
@@ -63,26 +104,17 @@ def _file_inventory(workspace: str, max_files: int = 5000) -> dict:
         ".toml": "TOML", ".sql": "SQL", ".sh": "Shell", ".ps1": "PowerShell",
         ".html": "HTML", ".css": "CSS", ".scss": "SCSS",
     }
-    skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "target",
-                 "dist", "build", ".eos", ".opencode", ".claude"}
     languages = {}
     files = []
-    total = 0
-    for root, dirs, filenames in os.walk(workspace):
-        dirs[:] = [d for d in dirs if d not in skip_dirs]
-        for fn in filenames:
-            total += 1
-            if total > max_files:
-                break
-            ext = os.path.splitext(fn)[1].lower()
-            lang = extensions.get(ext)
-            if lang:
-                languages[lang] = languages.get(lang, 0) + 1
-                rel = os.path.relpath(os.path.join(root, fn), workspace)
-                files.append({"path": rel, "language": lang, "ext": ext})
-        if total > max_files:
-            break
-    return {"languages": languages, "file_count": len(files), "files": files[:200]}
+    paths, truncated = walk_bounded(workspace, max_files=max_files)
+    for rel in paths:
+        ext = os.path.splitext(rel)[1].lower()
+        lang = extensions.get(ext)
+        if lang:
+            languages[lang] = languages.get(lang, 0) + 1
+            files.append({"path": rel, "language": lang, "ext": ext})
+    return {"languages": languages, "file_count": len(files), "files": files[:200],
+            "truncated": truncated}
 
 
 def _find_entry_points(workspace: str, inventory: dict) -> list[str]:
@@ -105,15 +137,13 @@ def _find_entry_points(workspace: str, inventory: dict) -> list[str]:
 def _find_tests(workspace: str) -> list[str]:
     """Find test files."""
     tests = []
-    for root, dirs, filenames in os.walk(workspace):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", "target"}]
-        for fn in filenames:
-            lower = fn.lower()
-            if ("test" in lower or lower.startswith("test_") or lower.endswith("_test.py")
-                    or lower.endswith(".test.js") or lower.endswith(".test.ts")
-                    or lower.endswith("_test.go")):
-                rel = os.path.relpath(os.path.join(root, fn), workspace)
-                tests.append(rel)
+    paths, _ = walk_bounded(workspace)
+    for rel in paths:
+        lower = os.path.basename(rel).lower()
+        if ("test" in lower or lower.startswith("test_") or lower.endswith("_test.py")
+                or lower.endswith(".test.js") or lower.endswith(".test.ts")
+                or lower.endswith("_test.go")):
+            tests.append(rel)
     return tests[:50]
 
 
@@ -132,20 +162,32 @@ def _find_configs(workspace: str) -> list[str]:
 
 
 def _sha256_workspace(workspace: str) -> str:
-    """Compute a fingerprint of the workspace (sorted file hashes)."""
+    """Fingerprint of the workspace: sorted relative paths plus streamed content hashes.
+
+    Files are hashed in chunks, so memory stays flat; files above the size cap contribute their
+    size and mtime instead of their content."""
     h = hashlib.sha256()
-    files = []
-    for root, dirs, filenames in os.walk(workspace):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", "target", ".eos"}]
-        for fn in filenames:
-            fp = os.path.join(root, fn)
-            rel = os.path.relpath(fp, workspace)
-            try:
-                with open(fp, "rb") as fh:
-                    h.update(rel.encode())
-                    h.update(hashlib.sha256(fh.read()).hexdigest().encode())
-            except OSError:
-                pass
+    paths, truncated = walk_bounded(workspace)
+    for rel in paths:
+        full = os.path.join(workspace, rel)
+        try:
+            size = os.path.getsize(full)
+            h.update(rel.encode("utf-8", "replace"))
+            if size > MAX_HASH_FILE_BYTES:
+                h.update(f"size:{size}:{int(os.path.getmtime(full))}".encode())
+                continue
+            digest = hashlib.sha256()
+            with open(full, "rb") as fh:
+                while True:
+                    chunk = fh.read(HASH_CHUNK)
+                    if not chunk:
+                        break
+                    digest.update(chunk)
+            h.update(digest.hexdigest().encode())
+        except OSError:
+            pass
+    if truncated:
+        h.update(b"truncated")
     return h.hexdigest()
 
 

@@ -14,11 +14,14 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep
 import guardian_scan
+
+CONTENT_SCAN_SECONDS = 15.0
 
 
 def audit(workspace: str, snapshot: dict | None = None) -> list[dict]:
@@ -42,11 +45,9 @@ def audit(workspace: str, snapshot: dict | None = None) -> list[dict]:
         })
 
     files = snapshot.get("sample_files", [])
-    all_files = []
-    for root, dirs, filenames in os.walk(workspace):
-        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", "__pycache__", "target", ".eos"}]
-        for fn in filenames:
-            all_files.append(os.path.relpath(os.path.join(root, fn), workspace))
+    all_files, walk_truncated = guardian_scan.walk_bounded(workspace)
+    content_deadline = time.monotonic() + CONTENT_SCAN_SECONDS
+    content_truncated = False
 
     # Check 1: Source files without corresponding tests
     src_files = [f for f in all_files if f.endswith((".py", ".rs", ".js", ".ts")) and "test" not in f.lower()]
@@ -65,10 +66,15 @@ def audit(workspace: str, snapshot: dict | None = None) -> list[dict]:
         (r"token\s*=\s*['\"][^'\"]{20,}['\"]", "hardcoded token"),
     ]
     for f in all_files:
+        if time.monotonic() >= content_deadline:
+            content_truncated = True
+            break
         if f.endswith((".py", ".js", ".ts", ".rs", ".json", ".yaml", ".yml", ".toml")):
             try:
+                if os.path.getsize(os.path.join(workspace, f)) > 2 * 1024 * 1024:
+                    continue
                 with open(os.path.join(workspace, f), encoding="utf-8", errors="replace") as fh:
-                    content = fh.read()
+                    content = fh.read(2 * 1024 * 1024)
                 for pattern, desc in secret_patterns:
                     if re.search(pattern, content, re.IGNORECASE):
                         add("HIGH", "security", f"Potential {desc}",
@@ -80,8 +86,13 @@ def audit(workspace: str, snapshot: dict | None = None) -> list[dict]:
     # Check 3: TODO/FIXME/HACK comments
     todo_count = 0
     for f in all_files:
+        if time.monotonic() >= content_deadline:
+            content_truncated = True
+            break
         if f.endswith((".py", ".rs", ".js", ".ts", ".go", ".java")):
             try:
+                if os.path.getsize(os.path.join(workspace, f)) > 2 * 1024 * 1024:
+                    continue
                 with open(os.path.join(workspace, f), encoding="utf-8", errors="replace") as fh:
                     for i, line in enumerate(fh, 1):
                         if re.search(r"\b(TODO|FIXME|HACK|XXX)\b", line):
@@ -94,6 +105,12 @@ def audit(workspace: str, snapshot: dict | None = None) -> list[dict]:
     if todo_count > 10:
         add("INFO", "maintenance", f"{todo_count} TODO/FIXME comments total",
             "Consider addressing accumulated technical debt.", evidence_level="OBSERVED")
+
+    if walk_truncated or content_truncated:
+        add("INFO", "coverage", "Audit coverage is partial",
+            "The file walk or content scan reached its time or file budget; findings cover the "
+            "files reached first. Narrow the workspace or raise the budget to scan the rest.",
+            evidence_level="OBSERVED")
 
     # Check 4: Missing README
     if not os.path.isfile(os.path.join(workspace, "README.md")):
