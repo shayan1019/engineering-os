@@ -93,7 +93,42 @@ def norm(p):
     return os.path.normcase(os.path.normpath(p))
 
 
+_POSTFIX_PROHIBITION = re.compile(
+    r"(?<!\w)(?:dokunma\w*|degistirme\w*|değiştirme\w*|karistirma\w*|karıştırma\w*|yapma\w*|"
+    r"istemiyorum|yok|olmasin|olmasın)(?!\w)", re.IGNORECASE)
+_PREFIX_PROHIBITION = re.compile(
+    r"(?<!\w)(?:do\s+not|don't|dont|never|without|except|excluding|exclude|leave\s+alone|"
+    r"hariç|haric|dışında|disinda|asla)(?!\w)", re.IGNORECASE)
+_SENTENCE_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+|\s+(?:but|however|instead|ama|fakat|ancak)\s+", re.IGNORECASE)
+
+
+def strip_negated(task):
+    """Drop the part of a sentence that only says what must NOT be touched.
+
+    "BigHeroAI, MT5 ve trading süreçlerine dokunma" names a project and a domain precisely to
+    exclude them; matching those words as intent selected the trading project and its skills for
+    an unrelated UI task. Turkish prohibitions are verb-final (drop everything up to the verb),
+    English ones are verb-initial (drop from the marker on). Risk classification, agent selection
+    and the fable signal keep the full text, so this only narrows project/skill intent."""
+    kept = []
+    for sentence in _SENTENCE_SPLIT.split(task):
+        if not sentence:
+            continue
+        last = None
+        for match in _POSTFIX_PROHIBITION.finditer(sentence):
+            last = match
+        if last is not None:
+            sentence = sentence[last.end():]
+        prefix = _PREFIX_PROHIBITION.search(sentence)
+        if prefix is not None:
+            sentence = sentence[:prefix.start()]
+        if sentence.strip(" ,:-"):
+            kept.append(sentence)
+    return " . ".join(kept) if kept else task
+
+
 def resolve_project(task, cwd, root):
+    task = strip_negated(task)
     profiles = load_json(registry_file(root, "PROJECT_PROFILES.json"))["profiles"]
     task_l = task.lower()
     for prof in profiles:
@@ -616,6 +651,8 @@ def main():
     prof, src = resolve_project(task, cwd or root, root)
     kg, kg_reason = kg_required(task)
     risk, risk_kw = risk_level(task)
+    full_task = task
+    task = strip_negated(task)
 
     domains = []
     skills = {"preferred": [], "catalog": [], "excluded": []}
@@ -627,7 +664,7 @@ def main():
 
     catalog_entries = catalog_skills(root)
     catalog_names = {e.get("name", "") for e in catalog_entries}
-    fable_active, fable_reason = fable_5_1_signal(task, kg, risk)
+    fable_active, fable_reason = fable_5_1_signal(full_task, kg, risk)
     if fable_active and "fable-5-1" in catalog_names:
         # Stage 7 canonical path: fable-5-1 owns methodology-depth work, including
         # KG-required work (it internalizes Knowledge/Evidence Graph natively) — this
@@ -688,7 +725,7 @@ def main():
     skills["selection_reasons"] = {name: selection_reasons[name] for name in skills["primary"]}
     skills["suppressed"] = map_suppressed
     skills["ranked"] = ranked_all[:3]
-    agents = _select_agents(task, domains, risk, kg,
+    agents = _select_agents(full_task, domains, risk, kg,
                             (prof or {}).get("tech") if prof else [])
 
     # One source of truth: delegation is a view of the selected specialists.
@@ -709,7 +746,7 @@ def main():
         actions.append(risk_policy["action"])
 
     out = {
-        "task": task,
+        "task": full_task,
         "resolved": {
             "project_id": prof["id"] if prof else None,
             "path": prof["path"] if prof else None,

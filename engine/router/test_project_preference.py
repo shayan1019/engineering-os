@@ -61,5 +61,28 @@ class ProjectPreferenceIsNotRelevance(unittest.TestCase):
         self.assertIn("qc-audit", route(self.root, "tradingapp qc-audit calistir"))
 
 
+class NegatedMentionsAreNotIntent(unittest.TestCase):
+    """"do not touch <project>/<domain>" must not select that project's skills."""
+
+    def test_prohibition_clause_does_not_route(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("route_task_under_test", ROUTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        task = "Finish the NEXUS panel. BigHeroAI, MT5, VPS veya trading sureclerine dokunma. Do not run a backtest."
+        stripped = module.strip_negated(task).lower()
+        self.assertIn("nexus", stripped)
+        for word in ("bighero", "mt5", "backtest", "trading"):
+            self.assertNotIn(word, stripped)
+
+    def test_positive_mentions_survive(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("route_task_under_test2", ROUTER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertIn("mt5", module.strip_negated("Fix the MT5 EA lot calculation").lower())
+        self.assertIn("fix y", module.strip_negated("Do not touch X, fix Y").lower())
+
+
 if __name__ == "__main__":
     unittest.main()
