@@ -434,6 +434,14 @@ def tokens(text: str):
     return raw | mapped
 
 
+# Function words are not evidence that a skill fits a task; "and, the, with" used to score 0.5 each.
+FILLER_WORDS = frozenset(
+    "and the for with that this from into when then than your you are was were not any all can use used using "
+    "has have had its our out per via who how what why where which while will would should could may might "
+    "about over under also only each more most such other some one two new set get make makes made work works "
+    "task tasks file files user users like need needs report reports want".split())
+
+
 def score(entry, task_tokens, project_domains, preferred, name_dupes):
     reasons = []
     s = 0.0
@@ -452,7 +460,7 @@ def score(entry, task_tokens, project_domains, preferred, name_dupes):
     if name_hits:
         s += 2.0 * len(name_hits)
         reasons.append(f"name match: {', '.join(sorted(name_hits))}")
-    desc_hits = [t for t in tokens(entry["description"]) if t in task_tokens]
+    desc_hits = [t for t in tokens(entry["description"]) if t in task_tokens and t not in FILLER_WORDS]
     if desc_hits:
         s += 0.5 * min(3, len(desc_hits))
         reasons.append(f"description match: {', '.join(sorted(desc_hits)[:3])}")

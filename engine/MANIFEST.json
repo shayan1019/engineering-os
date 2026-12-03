@@ -145,8 +145,8 @@
     {
       "source": ".agents/router/route_task.py",
       "path": "engine/router/route_task.py",
-      "sha256": "597675CE090B3C4A54B0B5CF25E02909D2789799C388D4AFCD0429841FBCEBD8",
-      "bytes": 38549
+      "sha256": "8CDF84E42D55F54CD7673F4B78DDF5FE6812CF6EAA8175DF5F95AB85E0179B49",
+      "bytes": 39537
     },
     {
       "source": ".agents/router/route_tests.py",
@@ -295,8 +295,8 @@
     {
       "source": ".agents/tools/skill_index.py",
       "path": "engine/tools/skill_index.py",
-      "sha256": "57DE0409C99D2769AD8635B70A23E2625CB0732D799D311FCB23DD847A3C38D8",
-      "bytes": 34719
+      "sha256": "BE8E205305A62EE91E0844CA14974BA620BFEE361761147C4F1114AE3D852792",
+      "bytes": 35291
     },
     {
       "source": ".agents/tools/snapshot.py",
