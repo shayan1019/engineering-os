@@ -66,6 +66,14 @@ docs/control-plane.md
 5. **Nothing personal is published.** No databases, logs, broker data, `.env`,
    credentials, compiled MQL artifacts or skill bodies.
 
+## Known limits
+
+EOS narrows what a host can do; it does not sandbox the host or the model. The shell
+write guard is static analysis of command text, host permission enforcement differs per
+host, unrecorded acceptance evidence stays `UNVERIFIED`, and NEXUS frame rate is not
+guaranteed under heavy load. The exact list is in [SECURITY.md](SECURITY.md) and
+[docs/HOST_COMPATIBILITY.md](docs/HOST_COMPATIBILITY.md).
+
 ## Release evidence
 
 - `docs/ACCEPTANCE_2026-10-22.md` - A-G and P0-P4 rows with the command output behind each done claim.

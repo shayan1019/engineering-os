@@ -53,6 +53,27 @@ EOS is built around a few explicit boundaries:
   A provider that is `ADAPTER_ONLY` is not executed.
 - The secret scanner is a heuristic. It does not replace a real secret manager
   or a repository history audit.
+- **Shell write ownership is static analysis, not a sandbox.** While another live
+  session owns an open work task, a shell command that names a file in that workspace,
+  or whose effects cannot be named and whose working directory or text points at it, is
+  questioned (Codex: denied). It does not see: a script that writes into the workspace
+  when neither the working directory nor the command text names it; build and test
+  runners that write where their flags say; paths built at run time, environment
+  variables, 8.3 short names or junction spellings; a second session that shares the
+  owner's session id (for example sub-agents). Without Node.js only a single plain
+  read command passes unquestioned. An owner idle past the stale limit (4 hours by
+  default) no longer blocks shell writes; that is the designed recovery path.
+- **Host permission enforcement is only as strong as the host.** Claude Code
+  permission enforcement is reported `UNVERIFIED`; Codex has no `ask`, so EOS answers
+  `deny`. Hooks that cannot start or time out let the host run the call unless the
+  hook entry sets `onFailure: block`.
+- **Acceptance evidence that is not recorded stays `UNVERIFIED`.** The Codex hook
+  trust approval and some OpenCode acceptance tasks need a person; EOS does not
+  bypass or simulate them, and a missing receipt is never shown as PASS.
+- **NEXUS performance is measured, not guaranteed.** On an idle machine the desktop
+  stays near 60 fps. Under heavy CPU load, or when the window is minimized, NEXUS
+  pauses observation by design and may show `STALE` or `DISCONNECTED`; occasional
+  single-frame stalls of 60-170 ms were measured with real evidence data.
 
 ## Dependency and supply-chain posture
 
