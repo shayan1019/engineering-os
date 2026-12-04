@@ -370,11 +370,11 @@ async function main() {
     hooksRef = hooks
     const idle = (id) => hooks.event({ event: { type: "session.idle", properties: { sessionID: id } } })
 
-    delete process.env.EOS_OPENCODE_CONTINUE
+    process.env.EOS_OPENCODE_CONTINUE = "0"
     await idle("ses_a")
-    check("continuation is off unless enabled", sent.length === 0)
+    check("continuation can be switched off with 0", sent.length === 0)
 
-    process.env.EOS_OPENCODE_CONTINUE = "1"
+    delete process.env.EOS_OPENCODE_CONTINUE
     await idle("ses_a")
     check("an idle session with an open objective is continued",
       sent.length === 1 && sent[0].body.parts[0].text.includes("continue item 2 active=False"),

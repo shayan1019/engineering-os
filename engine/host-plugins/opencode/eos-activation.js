@@ -725,6 +725,14 @@ async function observeV2(ctx, cwd) {
           types: ["session.created", "session.deleted", "session.step.started", "session.step.ended", "session.skill.activated",
             "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.replied"] })) {
           observeRuntime(cwd, event, children, steps, activeAgents)
+          const turn = v2Event(event)
+          const place = event?.location?.directory || (event?.data || {}).location?.directory
+          const here = (path) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path)
+          const mine = !place || here(place) === here(cwd)
+          // Only a primary session this plugin is observing is continued: never a subagent's.
+          if (turn && mine && !children.has(turn.properties.sessionID) && nexusSinks.get(cwd)?.sessions.has(turn.properties.sessionID) !== false) {
+            onSessionEvent((id, text) => ctx.session.prompt({ sessionID: id, text }), cwd, turn).catch(debug)
+          }
         }
       } catch (error) { debug(error) }
     })()
@@ -767,6 +775,8 @@ async function install(ctx) {
   await ctx.session.hook("prompt", (event) => {
     try {
       const key = sessionKey(event)
+      // A message the plugin did not send is the user driving again; one it sent itself is not.
+      onUserTurn(key)
       const task = taskText(event && event.prompt && event.prompt.text)
       // A turn without a resolvable task must not inherit the previous turn's
       // activation, so the entry is dropped instead of left behind.
@@ -828,8 +838,10 @@ async function serveV1(input, output, cwd) {
 const continuation = { aborted: new Set(), active: new Set(), pending: new Set(), busy: new Set(), total: new Map() }
 const CONTINUE_SESSION_CAP = 12
 
+// On by default: the decision is bounded (two idle rounds without progress, twelve continuations a
+// session, never after a user abort) and was exercised against a real OpenCode server. `0` switches it off.
 function continuationEnabled() {
-  return process.env.EOS_OPENCODE_CONTINUE === "1"
+  return process.env.EOS_OPENCODE_CONTINUE !== "0"
 }
 
 function stopVerdict(cwd, session, active, lastMessage) {
@@ -881,7 +893,21 @@ function stopVerdict(cwd, session, active, lastMessage) {
   })
 }
 
-async function onSessionEvent(client, cwd, event) {
+// V2 reports the end of a turn as an execution event. The same decision applies: success is an idle
+// session, an interrupt is the user's stop, and a failure never continues.
+function v2Event(event) {
+  const data = event?.data || event?.properties || {}
+  const session = data.sessionID
+  if (!session) return null
+  if (event.type === "session.execution.succeeded") return { type: "session.idle", properties: { sessionID: session } }
+  if (event.type === "session.execution.interrupted") {
+    return { type: "session.error", properties: { sessionID: session, error: { name: "MessageAbortedError" } } }
+  }
+  if (event.type === "session.deleted") return { type: "session.deleted", properties: { sessionID: session } }
+  return null
+}
+
+async function onSessionEvent(send, cwd, event) {
   const type = event?.type
   const session = event?.properties?.sessionID || event?.properties?.info?.id
   if (!session) return
@@ -909,7 +935,7 @@ async function onSessionEvent(client, cwd, event) {
     continuation.pending.add(session)
     continuation.total.set(session, (continuation.total.get(session) || 0) + 1)
     try {
-      await client.session.promptAsync({ path: { id: session }, body: { parts: [{ type: "text", text: reason }] } })
+      await send(session, reason)
       nexusEvent(cwd, String(session), "completion.continued")
     } catch (error) {
       continuation.pending.delete(session)
@@ -960,7 +986,9 @@ export default {
         return serveV1(input, output, cwd)
       },
       ...(client && client.session && typeof client.session.promptAsync === "function"
-        ? { event: ({ event }) => onSessionEvent(client, cwd, event).catch(debug) } : {}),
+        ? { event: ({ event }) => onSessionEvent(
+          (id, text) => client.session.promptAsync({ path: { id }, body: { parts: [{ type: "text", text }] } }),
+          cwd, event).catch(debug) } : {}),
     }
   },
 }

@@ -570,8 +570,13 @@ def events_file(root, host, session):
     digest = nexus_event.workspace_digest(root)
     stream = nexus_event.opaque(str(session or ""))
     if not stream:
-        return ""
-    return str(Path(ep.EOS_HOME) / "evidence" / "nexus" / digest / f"{host}-{stream}.jsonl")
+        return []
+    folder = Path(ep.EOS_HOME) / "evidence" / "nexus" / digest
+    found = [str(folder / f"{host}-{stream}.jsonl")]
+    # OpenCode's own plugin writes its subagent events to a stream named by the session id.
+    if nexus_event.identifier(str(session)):
+        found.append(str(folder / f"{session}.jsonl"))
+    return found
 
 
 def gate_decision(root, project, objective, session, event, last_prompt="", host="claude"):
@@ -609,7 +614,9 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     note = ""
     if delegation and not delegation.get("ran"):
         events = events_file(root, host, session)
-        if events and ceo.delegation_ran(events, delegation.get("specialist", ""), str(delegation.get("since", ""))):
+        events = [events] if isinstance(events, str) else events
+        if any(ceo.delegation_ran(path, delegation.get("specialist", ""), str(delegation.get("since", "")))
+               for path in events if path):
             delegation["ran"] = True
             LAST_DECISION["delegation"] = "ran"
             note = (f"CEO: {delegation['specialist']} ran; merge its finding now instead of analysing again.")
