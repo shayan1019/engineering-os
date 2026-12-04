@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Safe cleanup of old EOS state under the user's EOS home. Dry run unless --apply.
+
+Removed: installed versions beyond the newest KEEP (the active and previous version are never removed, nor is
+a version a running process still uses), the install logs of removed versions, and finished skill-acquire
+jobs older than JOB_DAYS. config.json is backed up before its version list is rewritten. Nothing outside the
+EOS home is touched, and a version directory is removed only when it is a direct child of versions/.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+KEEP_DEFAULT = 3
+JOB_DAYS = 14
+
+
+def eos_home(value: str = "") -> Path:
+    return Path(value or os.environ.get("EOS_HOME") or Path.home() / ".eos")
+
+
+def version_key(name: str):
+    import re  # noqa: PLC0415
+    return [int(part) if part.isdigit() else part for part in re.split(r"[.\-]", name)]
+
+
+def busy_versions(home: Path, names: list) -> set:
+    """Versions whose files a running process has open, found by executable path (Windows) or by command line."""
+    found = set()
+    root = str(home / "versions").lower().replace("/", "\\")
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath + ' ' + $_.CommandLine }"],
+                                 capture_output=True, text=True, timeout=30).stdout
+        else:
+            out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set(names)  # cannot tell: treat everything as busy rather than guess
+    text = out.lower().replace("/", "\\")
+    for name in names:
+        if f"{root}\\{name.lower()}\\" in text:
+            found.add(name)
+    return found
+
+
+def plan(home: Path, keep: int) -> dict:
+    config_path = home / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+    protected = {config.get("active_version"), config.get("previous_version")} - {None}
+    versions_dir = home / "versions"
+    names = sorted((p.name for p in versions_dir.iterdir() if p.is_dir()), key=version_key) if versions_dir.is_dir() else []
+    newest = set(names[-keep:]) if keep > 0 else set()
+    candidates = [n for n in names if n not in protected and n not in newest]
+    busy = busy_versions(home, candidates) if candidates else set()
+    remove = [n for n in candidates if n not in busy]
+    jobs = []
+    jobs_dir = home / "state" / "skill-acquire" / "jobs"
+    if jobs_dir.is_dir():
+        limit = time.time() - JOB_DAYS * 86400
+        jobs = [str(p) for p in jobs_dir.iterdir() if p.is_file() and p.stat().st_mtime < limit]
+    return {"remove_versions": remove, "kept_busy": sorted(busy), "protected": sorted(protected),
+            "old_jobs": jobs, "config": config}
+
+
+def apply(home: Path, result: dict) -> None:
+    versions_dir = (home / "versions").resolve()
+    for name in result["remove_versions"]:
+        target = (versions_dir / name).resolve()
+        if target.parent != versions_dir or not target.is_dir():
+            continue
+        shutil.rmtree(target)
+        log = home / "state" / f"install-{name}.log"
+        if log.is_file():
+            log.unlink()
+    for job in result["old_jobs"]:
+        try:
+            Path(job).unlink()
+        except OSError:
+            pass
+    config_path = home / "config.json"
+    config = result["config"]
+    if result["remove_versions"] and isinstance(config.get("versions"), list):
+        shutil.copy2(config_path, config_path.with_name("config.json.pre-prune.bak"))
+        gone = set(result["remove_versions"])
+        config["versions"] = [v for v in config["versions"] if v.get("version") not in gone]
+        config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--home", default="")
+    parser.add_argument("--keep", type=int, default=KEEP_DEFAULT)
+    parser.add_argument("--apply", action="store_true")
+    args = parser.parse_args(argv)
+    home = eos_home(args.home)
+    result = plan(home, args.keep)
+    print(f"protected: {', '.join(result['protected']) or 'none'}")
+    print(f"busy (kept): {', '.join(result['kept_busy']) or 'none'}")
+    print(f"versions to remove: {len(result['remove_versions'])}  old skill jobs: {len(result['old_jobs'])}")
+    for name in result["remove_versions"]:
+        print(f"  - {name}")
+    if not args.apply:
+        print("DRY RUN: nothing removed; pass --apply to clean")
+        return 0
+    apply(home, result)
+    print("PASS: cleaned")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

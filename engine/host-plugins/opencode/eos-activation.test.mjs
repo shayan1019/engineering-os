@@ -346,7 +346,7 @@ async function main() {
       "import json, sys",
       "payload = json.load(sys.stdin)",
       "assert payload['hook_event_name'] == 'Stop' and sys.argv[1:] == ['stop', 'opencode']",
-      "print(json.dumps({'decision': 'block', 'reason': 'continue item 2 active=%s' % payload['stop_hook_active']}))",
+      "print(json.dumps({'decision': 'block', 'reason': 'continue item 2 active=%s said=%s' % (payload['stop_hook_active'], payload['last_assistant_message'])}))",
     ].join("\n") + "\n", "utf8")
     const saved = { py: process.env.EOS_PYTHON, home: process.env.EOS_HOME, cmd: process.env.EOS_ACTIVATE_COMMAND,
       on: process.env.EOS_OPENCODE_CONTINUE }
@@ -390,6 +390,17 @@ async function main() {
     await hooks["chat.params"]({ sessionID: "ses_a", message: { parts: [{ type: "text", text: "go on please" }] } }, { system: [] })
     await idle("ses_a")
     check("a new user message ends the abort", sent.length === 3)
+
+    // the assistant's own latest words reach the gate, so a repeated message can be told from progress
+    await hooks.event({ event: { type: "message.updated", properties: { info: { id: "m_u", role: "user", sessionID: "ses_d" } } } })
+    await hooks.event({ event: { type: "message.updated", properties: { info: { id: "m_a", role: "assistant", sessionID: "ses_d" } } } })
+    await hooks.event({ event: { type: "message.part.updated", properties: { part: { type: "text", messageID: "m_u", sessionID: "ses_d", text: "user words" } } } })
+    await hooks.event({ event: { type: "message.part.updated", properties: { part: { type: "text", messageID: "m_a", sessionID: "ses_d", text: "assistant words" } } } })
+    const beforeSaid = sent.length
+    await idle("ses_d")
+    check("the gate receives the assistant's last message, never the user's",
+      sent.length === beforeSaid + 1 && sent[beforeSaid].body.parts[0].text.includes("said=assistant words") &&
+      !sent[beforeSaid].body.parts[0].text.includes("user words"), JSON.stringify(sent[beforeSaid]))
 
     // duplicate idle events in flight send one prompt, not two
     const before = sent.length

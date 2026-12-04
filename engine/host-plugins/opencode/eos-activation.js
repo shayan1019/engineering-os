@@ -836,6 +836,26 @@ async function serveV1(input, output, cwd) {
 // Claude Code and Codex Stop hook makes is asked of the engine and, only when it says "block",
 // sent back as a new prompt. A user abort, the stall limit and the per-session cap all end it.
 const continuation = { aborted: new Set(), active: new Set(), pending: new Set(), busy: new Set(), total: new Map() }
+// The assistant's latest words per session, so the gate can tell a repeated message from progress. Bounded:
+// one text per session, one role per message, both dropped with the session.
+const spoken = { roles: new Map(), text: new Map() }
+const SPOKEN_ROLE_CAP = 400
+
+function noteSpoken(event) {
+  const type = event?.type
+  const props = event?.properties || {}
+  if (type === "message.updated") {
+    const info = props.info || {}
+    if (info.id && typeof info.role === "string") {
+      if (spoken.roles.size >= SPOKEN_ROLE_CAP) spoken.roles.delete(spoken.roles.keys().next().value)
+      spoken.roles.set(info.id, info.role)
+    }
+  } else if (type === "message.part.updated") {
+    const part = props.part || {}
+    if (part.type === "text" && typeof part.text === "string" && part.sessionID &&
+        spoken.roles.get(part.messageID) === "assistant") spoken.text.set(String(part.sessionID), part.text.slice(0, 4000))
+  }
+}
 const CONTINUE_SESSION_CAP = 12
 
 // On by default: the decision is bounded (two idle rounds without progress, twelve continuations a
@@ -909,6 +929,7 @@ function v2Event(event) {
 
 async function onSessionEvent(send, cwd, event) {
   const type = event?.type
+  noteSpoken(event)
   const session = event?.properties?.sessionID || event?.properties?.info?.id
   if (!session) return
   if (type === "session.error") {
@@ -929,7 +950,7 @@ async function onSessionEvent(send, cwd, event) {
   try {
     // "Continuing" means a continuation of ours is still the latest thing in this session; only
     // a user message clears it. Time does not: a slow turn is still the same chain.
-    const reason = await stopVerdict(cwd, session, continuation.active.has(session), "")
+    const reason = await stopVerdict(cwd, session, continuation.active.has(session), spoken.text.get(String(session)) || "")
     if (!reason || continuation.aborted.has(session)) return
     continuation.active.add(session)
     continuation.pending.add(session)
@@ -949,6 +970,7 @@ async function onSessionEvent(send, cwd, event) {
 function forgetContinuation(session) {
   for (const set of [continuation.aborted, continuation.active, continuation.pending, continuation.busy]) set.delete(session)
   continuation.total.delete(session)
+  spoken.text.delete(String(session))
 }
 
 // The prompt the plugin sends itself arrives at chat.params like any other. It must not be mistaken

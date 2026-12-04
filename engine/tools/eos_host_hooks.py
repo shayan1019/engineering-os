@@ -297,6 +297,26 @@ WORK_VERBS = re.compile(r"\b(implement|build|create|fix|add|refactor|write|devel
                         r"geli[sş]tir|d[uü]zelt|ekle|yaz|olu[sş]tur|uygula|implementasyon|hata)(?:s|ed|ing|me|n|yi|in)?\b", re.I)
 
 
+PASTE_RE = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.S | re.I)
+REPORT_MARKERS = re.compile(
+    r"(^\s*\**\s*(result|report|summary|sonuç|rapor)\b|\|\s*-{3,}\s*\||güven\s*(puanı)?\s*[:0-9]|confidence\s*[:0-9]|"
+    r"\b(partial|plan modu|doğruladım|düzelttim|yeniden ürettim|verified|reproduced)\b)", re.I | re.M)
+
+
+def request_text(task):
+    """What the user asked, apart from what they pasted. Pasted text is transferred information or an earlier
+    result: the words around it are the request; a paste with no words of their own opens an objective only
+    when it reads as a request, never when it reads as a finished report."""
+    task = task or ""
+    own = PASTE_RE.sub(" ", task).strip()
+    if own:
+        return own
+    blocks = [m.strip() for m in PASTE_RE.findall(task)]
+    if not blocks:
+        return task
+    return "" if all(len(REPORT_MARKERS.findall(b)) >= 2 for b in blocks) else " ".join(blocks)
+
+
 def objective_wanted(task):
     """A numbered multi-step request, or a long request that asks for engineering work. A question or
     a short instruction is not an objective: the gate must not hold a conversation open."""
@@ -334,6 +354,7 @@ def open_objective_for_prompt(root, project, task, session):
         return
     try:
         import work_state  # noqa: PLC0415
+        task = request_text(task)
         kind = objective_wanted(task)
         if not kind:
             return

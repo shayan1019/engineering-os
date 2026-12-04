@@ -642,6 +642,41 @@ def approval_granted(manifest: str) -> bool:
         return False
 
 
+AUTO_INSTALLS_PER_DAY = 3
+
+
+def auto_install_log() -> Path:
+    return state_dir("auto-installs") / "installs.jsonl"
+
+
+def auto_installs_today(workspace: str) -> int:
+    """Skills installed without a user's yes in the last day for this workspace. A compromised upstream can
+    pass every static check, so unattended installs are rationed and the rest wait for the user."""
+    key = hashlib.sha256(os.path.realpath(workspace).lower().encode("utf-8")).hexdigest()[:16]
+    count = 0
+    try:
+        with auto_install_log().open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if row.get("workspace") == key and time.time() - float(row.get("at") or 0) < 86400:
+                    count += 1
+    except OSError:
+        pass
+    return count
+
+
+def note_auto_install(workspace: str, name: str) -> None:
+    key = hashlib.sha256(os.path.realpath(workspace).lower().encode("utf-8")).hexdigest()[:16]
+    try:
+        with auto_install_log().open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"workspace": key, "skill": name, "at": time.time()}) + chr(10))
+    except OSError:
+        pass
+
+
 def cmd_install(args) -> int:
     staged = Path(args.staged)
     report = vet_directory(staged, existing_names=installed_names(args.workspace))
@@ -662,6 +697,14 @@ def cmd_install(args) -> int:
                                    "then rerun with --approved")}))
         emit(args.workspace, session, "skill.rejected", skill=name,
              reason="approval-missing" if blocked else "needs-approval")
+        return 4
+    unattended = report["verdict"] == "PASS" and not args.approved
+    if unattended and auto_installs_today(args.workspace) >= AUTO_INSTALLS_PER_DAY:
+        print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL",
+                          "reasons": [f"{AUTO_INSTALLS_PER_DAY} skills were already installed without approval today"],
+                          "manifest": manifest,
+                          "next": "ask the user; their yes is recorded by the prompt hook, then rerun with --approved"}))
+        emit(args.workspace, session, "skill.rejected", skill=name, reason="auto-install-budget")
         return 4
     destination = skills_root(args.workspace) / name
     if not stays_inside(skills_root(args.workspace), args.workspace):
@@ -694,6 +737,8 @@ def cmd_install(args) -> int:
         os.replace(installed, destination)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
+    if unattended:
+        note_auto_install(args.workspace, name)
     refresh_index()
     native = native_copy(args.workspace, name, destination)
     commit = str((report.get("source") or {}).get("commit", ""))[:12] or "local"
@@ -860,6 +905,16 @@ def selftest() -> int:
               (installed / ".eos-provenance.json").is_file() and (installed / ".eos-verified").is_file())
         check("the verified badge matches SKILL.md", _badge_ok(installed))
         check("the fetch record is not copied into the skill", not (installed / ".eos-source.json").exists())
+        check("an unattended install is counted", auto_installs_today(str(workspace)) == 1)
+        for _ in range(AUTO_INSTALLS_PER_DAY):
+            note_auto_install(str(workspace), "filler")
+        budget_dir = _fixture(root / "budget", name="budget-skill", license_text=MIT, source=PINNED)
+        ns_budget = argparse.Namespace(staged=str(budget_dir), workspace=str(workspace), approved=False, session="")
+        with mock_quiet():
+            rc_budget = cmd_install(ns_budget)
+        check("past the daily budget an unattended PASS waits for the user",
+              rc_budget == 4 and not (workspace / ".agents" / "skills" / "budget-skill").exists())
+        auto_install_log().unlink()
         ns2 = argparse.Namespace(staged=str(script), workspace=str(workspace), approved=False, session="")
         with mock_quiet():
             rc = cmd_install(ns2)

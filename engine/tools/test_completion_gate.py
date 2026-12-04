@@ -268,6 +268,17 @@ class Ledger(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
+    def test_pasted_report_is_not_a_request_but_pasted_request_is(self):
+        nl = chr(10)
+        report = nl.join(['<pasted_content id=' + chr(34) + 'a1' + chr(34) + '>', '**Five defects fixed.**', '| Defect | Effect |', '|---|---|', '| one | two |', 'confidence 0.99 verified and reproduced', '</pasted_content id=' + chr(34) + 'a1' + chr(34) + '>'])
+        self.assertEqual(hooks.request_text(report), '')
+        self.assertEqual(hooks.objective_wanted(hooks.request_text(report)), '')
+        asked = nl.join(['<pasted_content id=' + chr(34) + 'b2' + chr(34) + '>', '1. Close the old process', '2. Fix the installer build', '</pasted_content id=' + chr(34) + 'b2' + chr(34) + '>'])
+        self.assertIn('Fix the installer build', hooks.request_text(asked))
+        self.assertEqual(hooks.objective_wanted(hooks.request_text(asked)), 'multi')
+        mixed = 'check this against the code and report' + nl + report
+        self.assertEqual(hooks.request_text(mixed), 'check this against the code and report')
+
     def test_stop_gate_is_first_stop_hook_on_both_hosts(self):
         for host in ("claude", "codex"):
             stop = hooks.config(host, "bash")["hooks"]["Stop"][0]["hooks"]

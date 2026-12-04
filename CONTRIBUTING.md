@@ -67,3 +67,15 @@ By contributing, you agree that your contribution is licensed under the Apache
 License 2.0 and that you have the right to submit it. Do not paste code, text,
 or assets from a project whose license does not allow redistribution. If you
 want to cite an idea, cite it; do not copy the expression.
+
+## Several developers, one machine
+
+- `eos install` takes `~/.eos/install.lock`. A second installer is refused while the first runs; a lock older
+  than 15 minutes belongs to a dead process and is replaced. Every install needs a version id that is not yet
+  installed (the CLI refuses a reinstall without `--force`, and a release never reuses an id for new content).
+- Push to your own branch and never force-push a shared one. A push that is not a fast-forward is rejected, so
+  fetch and read `git log origin/<branch>` before bumping the version: another writer may already have taken it.
+  `engine/tools/test_version_consistency.py` fails CI when VERSION, `cli/Cargo.toml`, `cli/Cargo.lock` and the
+  NEXUS product version disagree.
+- Clean old installs with `python engine/tools/state_prune.py` (dry run) and `--apply`. It keeps the active and
+  previous version and the newest three, and never removes a version a running process uses.
