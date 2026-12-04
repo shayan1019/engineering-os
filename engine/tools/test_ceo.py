@@ -1,5 +1,6 @@
 """CEO coordination: decisions from evidence, specialist rotation, delegation checked against host events."""
 import argparse
+from datetime import datetime, timedelta, timezone
 import json
 import sys
 import tempfile
@@ -581,6 +582,30 @@ class UserAuthority(unittest.TestCase):
     def test_the_prompt_hook_records_the_users_request_as_authority(self):
         hooks.open_objective_for_prompt(self.root, 'p', self.TASK, 's1')
         self.assertTrue(ws.authorised(ws.open_objective(self.root, 'p')))
+
+    def test_a_short_instruction_carries_the_users_authority_without_opening_an_objective(self):
+        import auto_decision  # noqa: PLC0415
+        hooks.open_objective_for_prompt(self.root, 'p', 'fix the TTL bug in the order engine', 's1')
+        self.assertIsNone(ws.open_objective(self.root, 'p'))
+        self.assertTrue(auto_decision.user_authorized(self.root, 'p', 's1'))
+        hooks.open_objective_for_prompt(self.root, 'q', 'what does the order engine do?', 's1')
+        hooks.open_objective_for_prompt(self.root, 'q', 'tamam, hepsi bu kadar', 's1')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'q', 's1'))
+        hooks.open_objective_for_prompt(self.root, 'r', 'stop fix the order engine', 's1')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'r', 's1'))
+
+    def test_the_short_grant_expires_and_cannot_be_forged(self):
+        import auto_decision  # noqa: PLC0415
+        self.assertTrue(ws.record_prompt_authority(self.root, 'p', 'fix the TTL bug', 's1'))
+        path = Path(ws.prompt_authority_path(self.root, 'p'))
+        record = json.loads(path.read_text(encoding='utf-8'))
+        self.assertTrue(auto_decision.user_authorized(self.root, 'p'))
+        old = dict(record, at=(datetime.now(timezone.utc) - timedelta(hours=7)).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        path.write_text(json.dumps(old), encoding='utf-8')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'p'))
+        forged = dict(record, mac='0' * 64)
+        path.write_text(json.dumps(forged), encoding='utf-8')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'p'))
 
     def test_a_risk_class_or_the_real_demo_split_is_not_a_blocker(self):
         self.assertTrue(ws.block_problem('trading project is high risk, REAL account exists', ''))

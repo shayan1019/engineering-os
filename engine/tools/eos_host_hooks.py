@@ -361,6 +361,9 @@ def open_objective_for_prompt(root, project, task, session):
     try:
         import work_state  # noqa: PLC0415
         task = request_text(task)
+        if (task and not task.rstrip().endswith("?") and WORK_VERBS.search(task) and not stop_requested(task)
+                and len(task) <= 8000):
+            work_state.record_prompt_authority(str(root), project, task, session)  # short or long: it is their request
         kind = objective_wanted(task)
         if not kind:
             return

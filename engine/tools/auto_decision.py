@@ -116,7 +116,8 @@ def user_authorized(workspace: str, project: str, session: str = "") -> bool:
         return False
     try:
         import work_state  # noqa: PLC0415
-        return work_state.authorised(work_state.open_objective(workspace, project))
+        return (work_state.authorised(work_state.open_objective(workspace, project))
+                or work_state.prompt_authority_valid(workspace, project))
     except (SystemExit, OSError, ValueError, ImportError, AttributeError):
         return False
 

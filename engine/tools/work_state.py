@@ -436,6 +436,50 @@ AUTHORITY_LINE = ("  authorised by the user for this objective: edits, implement
                   "financial obligations. A risk class or the REAL/DEMO split is not a blocker.")
 
 
+PROMPT_AUTHORITY_HOURS = 6.0
+
+
+def prompt_authority_path(workspace: str, project: str) -> str:
+    return os.path.join(os.path.dirname(objective_path(workspace, project)), "authority.json")
+
+
+def record_prompt_authority(workspace: str, project: str, task: str, session: str) -> bool:
+    """A short engineering instruction from the user ("fix the TTL bug") opens no objective, so nothing holds the
+    turn, but it is still the user's own request. The grant is signed like an objective's and lasts hours, not
+    sessions: the next short instruction renews it."""
+    try:
+        at = utc_now()
+        record = {"by": "user_prompt", "at": at, "session": session, "task_sha256": hashlib.sha256(
+            (task or "").encode("utf-8")).hexdigest(), "mac": _authority_mac(project, task, at)}
+        path = prompt_authority_path(workspace, project)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+        os.replace(tmp, path)
+        return True
+    except Exception:  # noqa: BLE001 - no key or no disk means no grant
+        return False
+
+
+def prompt_authority_valid(workspace: str, project: str) -> bool:
+    try:
+        import hmac  # noqa: PLC0415
+        with open(prompt_authority_path(workspace, project), encoding="utf-8") as handle:
+            record = json.load(handle)
+        # the MAC covers the task text, which is stored only as a hash: recompute it from the recorded hash
+        at = str(record.get("at") or "")
+        import quality_gate  # noqa: PLC0415
+        data = "|".join([project, str(record.get("task_sha256") or ""), at]).encode("utf-8")
+        good = hmac.new(quality_gate.gate_key(), data, hashlib.sha256).hexdigest()
+        if not (record.get("by") == "user_prompt" and hmac.compare_digest(str(record.get("mac") or ""), good)):
+            return False
+        started = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - started).total_seconds() < PROMPT_AUTHORITY_HOURS * 3600
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def objective_lines(value: dict, limit: int = 12) -> list:
     items = value.get("items") or []
     pending = pending_items(value)
