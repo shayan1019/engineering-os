@@ -147,5 +147,21 @@ class GateCoordination(unittest.TestCase):
         self.assertTrue(since)
 
 
+class Identity(unittest.TestCase):
+    def test_workspace_identity_is_the_project_and_opens_an_objective_from_the_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".eos").mkdir()
+            (Path(tmp) / ".eos" / "project.json").write_text(json.dumps({"id": "11111111-2222-3333-4444-555555555555"}))
+            self.assertEqual(hooks.identity_project(tmp, tmp), "11111111-2222-3333-4444-555555555555")
+            sub = Path(tmp) / "src"
+            sub.mkdir()
+            self.assertEqual(hooks.identity_project(tmp, str(sub)), "11111111-2222-3333-4444-555555555555")
+            self.assertEqual(hooks.identity_project(tmp, str(Path(tmp).parent)), "")
+            hooks.open_objective_for_prompt(tmp, "p", "1. build it\n2. test it", "s1")
+            self.assertIsNotNone(ws.open_objective(tmp, "p"))
+            hooks.open_objective_for_prompt(tmp, "q", "what time is it", "s1")
+            self.assertIsNone(ws.open_objective(tmp, "q"))
+
+
 if __name__ == "__main__":
     unittest.main()

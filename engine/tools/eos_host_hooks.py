@@ -218,9 +218,31 @@ def owned_objective(root, session):
 OBJECTIVE_ERRORS = []
 
 
+def identity_project(root, cwd):
+    """The project id a registered workspace carries in .eos/project.json (nearest to cwd, inside root)."""
+    try:
+        top = Path(root).resolve()
+        here = Path(cwd or root).resolve()
+        for folder in [here, *here.parents]:
+            if folder != top and top not in folder.parents:
+                break
+            record = folder / ".eos" / "project.json"
+            if record.is_file() and record.stat().st_size <= 65536:
+                value = json.loads(record.read_text(encoding="utf-8"))
+                found = nexus_event.identifier(value.get("id")) if isinstance(value, dict) else None
+                if found:
+                    return found
+            if folder == top:
+                break
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def route_project(root, event):
     routed = route("project", root, event.get("cwd"))
-    return nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id")) or ""
+    found = nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id"))
+    return found or identity_project(root, event.get("cwd"))
 
 
 def ledger_lines(root, project, closed=2, session=""):
@@ -373,7 +395,8 @@ def prompt(host):
                                                 "additionalContext": core_context}}), flush=True)
         record_context(host, root, event, discipline, "native-prompt-context")
         return
-    project = nexus_event.identifier((routed.get("resolved") or {}).get("project_id"))
+    project = (nexus_event.identifier((routed.get("resolved") or {}).get("project_id"))
+               or identity_project(root, event.get("cwd")))
     risk = nexus_event.identifier((routed.get("risk") or {}).get("level")) or "unknown"
     skills = routed.get("skills") or {}
     reasons = skills.get("selection_reasons") or {}
