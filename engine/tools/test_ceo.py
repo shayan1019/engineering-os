@@ -123,6 +123,21 @@ class GateCoordination(unittest.TestCase):
             event["transcript_path"] = path
         return hooks.gate_decision(self.root, "p", objective, "s1", event)
 
+    def test_ticking_items_with_evidence_alone_keeps_the_chain_alive(self):
+        def tick(number, proof):
+            ws.cmd_objective(argparse.Namespace(
+                workspace=self.root, project="p", action="checkpoint", session="s1", done=[number], add=[],
+                evidence=proof, next="", reason="", task="", file=[], decision="", json=False))
+        self.decide()
+        tick(1, "build it: parser_build.log shows 12 checks green")
+        reason, verdict = self.decide(active=True, message="finished the first item, measurements are in the log")
+        self.assertEqual(verdict, "block")
+        self.assertNotIn("No progress since the last continuation", reason)
+        tick(2, "test it: suite_run.log shows 31 checks green")
+        reason, verdict = self.decide(active=True, message="finished the second item with a full run recorded")
+        self.assertEqual(verdict, "block")
+        self.assertNotIn("No progress since the last continuation", reason)
+
     def test_a_stalled_chain_is_not_rearmed_by_a_new_turn_with_nothing_changed(self):
         self.decide()
         self.decide(active=True, message="first thought about the failing parser module")
@@ -132,7 +147,7 @@ class GateCoordination(unittest.TestCase):
         self.assertEqual((reason, verdict), ("", "stalled"))
         ws.open_objective(self.root, "p")["items"][0]["done"] = True  # real progress would change the signature
         ws.cmd_objective(argparse.Namespace(
-            workspace=self.root, project="p", action="checkpoint", session="s1", done=[1], add=[], evidence="build it: tests passed",
+            workspace=self.root, project="p", action="checkpoint", session="s1", done=[1], add=[], evidence="build it: parser_build.log shows 12 checks green",
             next="", reason="", task="", file=[], decision="fixed parser", json=False))
         self.assertEqual(self.decide(active=False, message="next step")[1], "block")
 
@@ -174,7 +189,7 @@ class GateCoordination(unittest.TestCase):
         self.decide(message="first")
         self.code.write_text("x = 2\n", encoding="utf-8")
         ws.cmd_objective(argparse.Namespace(workspace=self.root, project="p", action="checkpoint", session="s1",
-                                            done=[1], add=[], evidence="build it: tests passed", next="", reason="", task="", file=[],
+                                            done=[1], add=[], evidence="build it: parser_build.log shows 12 checks green", next="", reason="", task="", file=[],
                                             decision="", json=False))
         reason, verdict = self.decide(active=True, message="changed the value")
         self.assertEqual(verdict, "block")
@@ -212,7 +227,7 @@ class GateCoordination(unittest.TestCase):
         row = {"kind": "agent.started", "agent": state["delegation"]["specialist"], "ts": "2999-01-01T00:00:00.000Z"}
         self.events.write_text(json.dumps(row) + "\n", encoding="utf-8")
         ws.cmd_objective(argparse.Namespace(workspace=self.root, project="p", action="checkpoint", session="s1",
-                                            done=[1], add=[], evidence="build it: tests passed", next="", reason="", task="", file=[],
+                                            done=[1], add=[], evidence="build it: parser_build.log shows 12 checks green", next="", reason="", task="", file=[],
                                             decision="", json=False))
         reason, verdict = self.decide(active=True, message="merged the finding and fixed item one")
         self.assertEqual(verdict, "block")
@@ -398,6 +413,61 @@ class ObjectiveScope(unittest.TestCase):
         self.assertEqual(code, 1)
         code, _ = self.call("done", evidence="both items proven: G4_CRYPTO measured, 7.43 USD exception checked")
         self.assertEqual(code, 0)
+
+    def test_done_cannot_ride_on_block_unblock_or_abandon(self):
+        for action in ("block", "unblock", "abandon"):
+            code, _ = self.call(action, done=[1, 2], reason="x", evidence="")
+            self.assertEqual(code, 1, action)
+        self.assertEqual([i.get("done") for i in ws.open_objective(self.root, "trade")["items"]], [False, False])
+
+    def test_a_write_by_another_session_does_not_steal_a_live_objective(self):
+        self.call("checkpoint", session="intruder", evidence="x")  # no ticks, only a state touch
+        self.assertEqual(ws.open_objective(self.root, "trade")["session_id"], "owner-session")
+        self.assertEqual(self.call("block", session="intruder", reason="x")[0], 1)
+        self.assertEqual(self.call("abandon", session="intruder", reason="x")[0], 1)
+        code, _ = self.call("reopen", session="reviewer", done=[1], reason="check")
+        self.assertEqual(ws.open_objective(self.root, "trade")["session_id"], "owner-session")
+
+    def test_a_resumed_session_takes_over_explicitly_and_the_old_owner_is_recorded(self):
+        self.assertEqual(self.call("claim", session="resumed")[0], 1)  # a reason is required
+        self.assertEqual(self.call("claim", session="resumed", reason="host session restarted")[0], 0)
+        value = ws.open_objective(self.root, "trade")
+        self.assertEqual(value["session_id"], "resumed")
+        self.assertEqual(value["reopened"][-1]["was"]["owner"], "owner-session")
+        code, _ = self.call("checkpoint", session="resumed", done=[1], evidence="G4_CRYPTO group limit measured: effect.csv")
+        self.assertEqual(code, 0)
+
+    def test_closing_always_needs_evidence_about_the_task(self):
+        self.call("checkpoint", done=[1], evidence="G4_CRYPTO group limit measured: effect on trading performance table.csv")
+        self.call("checkpoint", done=[2], evidence="forced min lot 7.43 USD risk exception checked in policy.json")
+        self.assertEqual(self.call("done", evidence="ok")[0], 1)
+        self.assertEqual(self.call("done", evidence="see above for the details of everything")[0], 1)
+        self.assertEqual(self.call("done", evidence="both items proven: G4_CRYPTO measured, 7.43 USD exception checked")[0], 0)
+
+    def test_pasting_the_item_text_is_not_evidence(self):
+        item = "measure the G4_CRYPTO group limit effect on trading performance"
+        code, text = self.call("checkpoint", done=[1], evidence=item)
+        self.assertEqual(code, 1)
+        self.assertIn("only repeats", text)
+
+    def test_product_evidence_variants_are_still_product_evidence(self):
+        for proof in ("PRODUCT_READY after G4_CRYPTO group limit effect measured", "eos_doctor G4_CRYPTO group limit effect measured",
+                      "selftest PASS: G4_CRYPTO group limit effect measured"):
+            self.assertEqual(self.call("checkpoint", done=[1], evidence=proof)[0], 1, proof)
+
+    def test_items_in_other_scripts_or_made_of_filler_words_can_still_be_ticked(self):
+        ws.note_objective(self.root, "other", "1. run all tests\n2. اندازه گیری محدودیت گروه کریپتو", "s9")
+        import io
+        import contextlib
+
+        def tick(number, proof):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return ws.cmd_objective(argparse.Namespace(
+                    workspace=self.root, project="other", action="checkpoint", session="s9", done=[number], add=[],
+                    evidence=proof, next="", reason="", task="", file=[], decision="", json=False))
+        self.assertEqual(tick(1, "pytest -q printed 12 passed in suite_report.txt"), 0)
+        self.assertEqual(tick(2, "محدودیت گروه کریپتو اندازه گیری شد: نتیجه در report.csv"), 0)
+        self.assertEqual(tick(1, "ok"), 1)  # a bare "ok" proves nothing, whatever the script
 
     def test_a_wrong_closure_is_reopened_with_its_history_kept(self):
         self.call("checkpoint", done=[1], evidence="G4_CRYPTO group limit measured: effect on trading performance")

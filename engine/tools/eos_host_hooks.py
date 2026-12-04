@@ -383,8 +383,8 @@ def skill_job_lines(result, root):
     return []
 
 
-AFFIRMATIVE = re.compile(r"^\W*(?:yes|yep|yeah|evet|olur|tamam|onay(?:l[ıi]yorum)?|ok(?:ay)?|kur|kurabilirsin|"
-                         r"install(?: it)?|go ahead|devam)\W*(?:please|l[uü]tfen)?\W*$", re.I)
+AFFIRMATIVE = re.compile(r"^\W*(?:yes|yep|yeah|evet|olur|onay(?:l[ıi]yorum)?|kur|kurabilirsin|"
+                         r"install(?: it)?|go ahead)\W*(?:please|l[uü]tfen)?\W*$", re.I)
 
 
 def record_user_approval(root, task, session):
@@ -769,7 +769,7 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     earlier = [str(x) for x in (state.get("recent") or [])][-3:] if mine else []
     repeated = bool(spoken) and any(ceo.similarity(spoken, old) >= 0.8 for old in earlier)
     base_progress = progress_signature(objective)
-    prev_progress = state.get("progress_key") or state.get("signature") or base_progress
+    prev_progress = (state.get("progress_key") or state.get("signature") or base_progress) if mine else base_progress
     delegation = dict(state.get("delegation") or {}) if mine else {}
     specialist_ran_now = False
     if delegation and not delegation.get("ran"):
@@ -781,7 +781,9 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     test_passed = bool(state.get("tests") == "failing" and tests == "passing")
     decision_added = bool(len(objective.get("decisions") or []) > int(state.get("decision_count") or 0))
     specialist_ran = bool(specialist_ran_now)
-    activity = bool((base_progress != prev_progress) and (file_changed or test_passed or decision_added or specialist_ran))
+    # An item ticked with evidence that belongs to it is progress by itself (work_state refuses evidence that does
+    # not); files, tests, research or decisions alone are activity around the objective, never progress.
+    activity = bool(mine and len(base_progress) > 1 and len(prev_progress) > 1 and base_progress[0] > prev_progress[0])
     progress_key = base_progress if activity else (state.get("progress_key") or base_progress)
     signature = progress_key
     continuing = bool(event.get("stop_hook_active"))

@@ -119,7 +119,7 @@ class Progress(unittest.TestCase):
         return hooks.gate_decision(self.root, "p", objective, "s1", event)
 
     def proof(self, number):
-        return {1: "parser module: check output", 2: "lexer module: check output", 3: "renderer module: check output"}.get(number, "output")
+        return {1: "parser module: parser_check.log", 2: "lexer module: lexer_check.log", 3: "renderer module: renderer_check.log"}.get(number, "output")
 
     def tick(self, number):
         import argparse
