@@ -68,15 +68,16 @@ def classify_normal(workspace: str, scope: list) -> tuple:
 DEPLOY_SURFACE = ("deploy", "production", "dockerfile", "docker-compose")
 
 
-def user_authorized(workspace: str, project: str, session: str) -> bool:
-    """The user's own request for this work is on record: an open objective of this project, owned by this session
-    and not stale. It authorises routine engineering inside its scope; it does not authorise acting on the world."""
-    if not (project and (session or "").strip()):
+def user_authorized(workspace: str, project: str, session: str = "") -> bool:
+    """The user's own request for this work is on record: an open objective of this project that was created from
+    their message. The authority is the objective's, so it holds in a resumed or compacted session and after a new
+    session id; an objective an agent made for itself carries none. It authorises routine engineering inside
+    its scope; it does not authorise acting on the world."""
+    if not project:
         return False
     try:
         import work_state  # noqa: PLC0415
-        objective = work_state.open_objective(workspace, project)
-        return bool(objective and work_state.same_session(objective, session) and not work_state.is_stale(objective))
+        return work_state.authorised(work_state.open_objective(workspace, project))
     except (SystemExit, OSError, ValueError, ImportError, AttributeError):
         return False
 
@@ -394,11 +395,16 @@ def selftest() -> int:
         assert before["risk"] == "CRITICAL" and not before["approved"], before  # no objective on record: strict as before
         work_state.note_objective(root, "eos", "1. improve the adaptive trading order TTL" + chr(10) + "2. test it on the demo account",
                                   "ses_auto", explicit=False)
+        open(os.path.join(root, "agent.mq5"), "w").write("x")
+        made = prepare(root, "eos", task, ["agent.mq5"], approve=True, use_impact=False, session="ses_auto")
+        assert made["risk"] == "CRITICAL", made  # an objective the agent made for itself carries no authority
+        work_state.note_objective(root, "eos", "1. improve the adaptive trading order TTL" + chr(10) + "2. test it on the demo account",
+                                  "ses_auto", explicit=False, authority=True)
         after = prepare(root, "eos", task, ["strategy.mq5"], approve=True, use_impact=False, session="ses_auto")
         assert after["risk"] == "ATOMIC" and after["approved"] and not after["human_approval_required"], after
         open(os.path.join(root, "other.mq5"), "w").write("x")
         other = prepare(root, "eos", task, ["other.mq5"], approve=True, use_impact=False, session="ses_other")
-        assert other["risk"] == "CRITICAL", other  # another session's objective authorises nothing
+        assert other["risk"] == "ATOMIC" and other["approved"], other  # the authority is the objective's: a resumed session keeps it
         for gated in (["Dockerfile"], [".env"]):
             held = prepare(root, "eos", task, gated, approve=True, use_impact=False, session="ses_auto")
             assert held["risk"] == "CRITICAL" and not held["approved"], held

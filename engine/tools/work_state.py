@@ -354,7 +354,7 @@ def save_objective(workspace: str, project: str, value: dict, action: str) -> No
 
 def note_objective(workspace: str, project: str, task: str, session: str,
                    files: list | None = None, decision: str = "",
-                   explicit: bool = False) -> dict | None:
+                   explicit: bool = False, authority: bool = False) -> dict | None:
     """Create or advance the objective. Caller holds the work-state lock.
 
     A multi-step request opens one. A short follow-up ("continue") keeps the open
@@ -379,18 +379,35 @@ def note_objective(workspace: str, project: str, task: str, session: str,
             "items": [{"text": text, "done": False} for text in new_items],
             "carried": carried, "files": [], "decisions": [], "next_action": "",
         }
+        if authority:
+            # The user's own request is the authority for this scope. It lives in the ledger, so it survives a new
+            # session, a compaction and a resume; an agent-made objective never carries it.
+            current["authority"] = {"by": "user_prompt", "at": utc_now()}
         previous = recent_closed(workspace, project, 1)
         if previous:
             # A later request links to what it follows instead of starting from nothing.
             current["follows"] = previous[0]
     if not current:
         return None
+    if authority and not current.get("authority") and current.get("task") == task:
+        current["authority"] = {"by": "user_prompt", "at": utc_now()}  # the user's own message repeats this request
     current["session_id"] = session or current.get("session_id", "")
     current["files"] = sorted(set(current.get("files") or []) | set(files or []))
     if decision:
         current["decisions"] = (current.get("decisions") or [])[-200:] + [decision]
     save_objective(workspace, project, current, "step" if files else "open")
     return current
+
+
+def authorised(value: dict | None) -> bool:
+    """The open objective was created from the user's own message."""
+    authority = (value or {}).get("authority")
+    return bool((value or {}).get("status") == "open" and isinstance(authority, dict) and authority.get("by") == "user_prompt")
+
+
+AUTHORITY_LINE = ("  authorised by the user for this objective: edits, implementation, tests, debugging and DEMO checks inside its "
+                  "scope proceed without asking again, in any session; ask only for out-of-scope, irreversible or new "
+                  "financial obligations. A risk class or the REAL/DEMO split is not a blocker.")
 
 
 def objective_lines(value: dict, limit: int = 12) -> list:
@@ -400,12 +417,37 @@ def objective_lines(value: dict, limit: int = 12) -> list:
              f"next: {derived_next(value)}"]
     if value.get("blocked"):
         lines.append(f"  BLOCKED: {value['blocked'].get('reason', '')}")
+    if authorised(value):
+        lines.append(AUTHORITY_LINE)
     lines += [f"  [ ] {n}. {text}" for n, text in pending[:limit]]
     if len(pending) > limit:
         lines.append(f"  ... {len(pending) - limit} more")
     if value.get("carried"):
         lines.append(f"  carried from an interrupted request: {len(value['carried'])} item(s)")
     return lines
+
+
+CLASSIFICATION_REASON = re.compile(
+    r"(risk (?:class|level|tier)|high.risk|critical|classif|sınıflandır|siniflandir|real account|gerçek hesap|gercek hesap|"
+    r"\breal\b|\bdemo\b|trading|finans|production|approval|onay|permission|izin|policy|politika)", re.I)
+CONCRETE_EVIDENCE = re.compile(
+    r"(denied|refused|forbidden|unauthori[sz]ed|not found|no such|timed? ?out|quota|rate.?limit|exit code [1-9]|"
+    r"\b(?:401|403|404|429|500)\b|traceback|error|failed|cannot|can't|unavailable|missing|does not exist|"
+    r"reddedildi|bulunamad|zaman aşımı|kota|hata|eksik|yok)", re.I)
+
+
+def block_problem(reason: str, evidence: str) -> str:
+    """A blocker is a concrete obstacle with output that shows it. A risk class, the project's domain, the
+    REAL/DEMO split or a wish for approval is not one: the user's authority already covers the objective."""
+    reason, evidence = (reason or "").strip(), (evidence or "").strip()
+    if len(evidence.split()) < 3:
+        return ("block requires --evidence: the command, error or limit that actually stops the work. A risk class, "
+                "the REAL/DEMO split or a request for approval is not a blocker; do the authorised work and keep "
+                "the other items going")
+    if CLASSIFICATION_REASON.search(reason) and not CONCRETE_EVIDENCE.search(evidence):
+        return ("the reason names a classification or an approval, and the evidence shows no concrete failure. The "
+                "user's request authorises this objective; continue with the applicable items")
+    return ""
 
 
 def cmd_objective(args) -> int:
@@ -631,7 +673,12 @@ def _objective(args, workspace: str) -> int:
             print("BLOCKED: block requires --reason (the real blocker: a person's approval, a security boundary, "
                   "a quota or an external dependency); other independent items stay open for work")
             return 1
-        value["blocked"] = {"reason": args.reason.strip()[:300], "at": utc_now(), "by": args.session}
+        problem = block_problem(args.reason, args.evidence)
+        if problem:
+            print("BLOCKED: " + problem)
+            return 1
+        value["blocked"] = {"reason": args.reason.strip()[:300], "evidence": (args.evidence or "").strip()[:300],
+                            "at": utc_now(), "by": args.session}
     elif args.action == "unblock":
         value.pop("blocked", None)
     save_objective(workspace, args.project, value, args.action)

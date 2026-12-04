@@ -32,6 +32,10 @@ SPECIALIST = {
                       "test them with the smallest runs, and name the one cause with evidence."),
     "repeated_diagnosis": ("architect", "The same diagnosis keeps coming back without a fix. Propose one materially "
                            "different approach (not a variation), its blast radius and how to verify it."),
+    "asking_permission": ("implementer", "The user authorised this objective in their own request. Do not ask for "
+                          "permission again: take the next open item, implement it, test it and record the result. Stop "
+                          "only for an out-of-scope, irreversible or new-financial-obligation step, or a concrete "
+                          "failure you can show; the other items continue meanwhile."),
     "off_objective": ("verifier", "The last message does not address any open objective item. Take each open item, "
                       "name the exact work it asks for (the comparison, measurement or change), check whether that "
                       "work exists in the files or evidence, and return what is still missing per item."),
@@ -43,7 +47,7 @@ SPECIALIST = {
                     "known (APIs, files, constraints) and return the facts, with sources."),
 }
 FALLBACK_ORDER = ("bug-hunter", "architect", "verifier", "reviewer", "researcher")
-CLASS_ORDER = ("failing_tests", "repeated_diagnosis", "off_objective", "claimed_done", "cosmetic_changes", "no_progress")
+CLASS_ORDER = ("failing_tests", "asking_permission", "repeated_diagnosis", "off_objective", "claimed_done", "cosmetic_changes", "no_progress")
 FAIL_MARK = re.compile(r"(?:\bFAILED\b|\b\d+ failed\b|Traceback \(most recent|AssertionError|\bFAIL:|\bERROR:|"
                        r"error TS\d+|npm ERR!|cargo test.*FAILED|exit code [1-9])", re.I)
 PASS_MARK = re.compile(r"(?:\bOK\b\s*$|\b\d+ passed\b|\ball tests passed\b|\b0 failed\b|test result: ok)", re.I | re.M)
@@ -233,10 +237,26 @@ def unaddressed(spoken: str, pending: list) -> list:
     return missing
 
 
+ASKING_PERMISSION = re.compile(
+    r"(shall i (?:proceed|go ahead|continue|apply)|should i (?:proceed|go ahead|continue|apply)|do you (?:want|approve|authori[sz]e)|"
+    r"need your (?:approval|permission|go-ahead|confirmation)|awaiting your (?:approval|permission|decision)|"
+    r"please (?:approve|confirm|authori[sz]e)|let me know (?:if|whether) (?:i should|you want)|"
+    r"devam edeyim mi|uygulayay[ıi]m m[ıi]|onay[ıi]n[ıi]z[ıi]? (?:bekl|gerek)|onay verir misin|izin verir misin|"
+    r"onay (?:gerek|bekl)|sizin onay)", re.I)
+
+
+def asks_permission(spoken: str) -> bool:
+    """The agent's closing words hand a routine decision back to the user. Only the tail counts: a question in
+    the middle of a long report is not a stop."""
+    return bool(ASKING_PERMISSION.search((spoken or "")[-600:]))
+
+
 def classify(signals: dict) -> str:
     """The most specific thing that is wrong, in a fixed priority."""
     if signals.get("tests") == "failing":
         return "failing_tests"
+    if signals.get("asking"):
+        return "asking_permission"
     if signals.get("repeated"):
         return "repeated_diagnosis"
     if signals.get("off_objective"):
@@ -285,6 +305,8 @@ def brief_text(klass: str, specialist: str, brief: str, objective: dict, excerpt
     pending = [item["text"] for item in objective.get("items", []) if isinstance(item, dict) and not item.get("done")]
     items = "; ".join(text[:90] for text in pending[:4])
     evidence = f" Last failing output: {excerpt[:240]}" if excerpt else ""
+    if klass == "asking_permission":
+        evidence += " Your last message handed a routine decision back to the user, who already authorised this work."
     if klass == "off_objective":
         evidence += (" Your last message touched none of the open items: research, edits, tests or a decision that "
                      "is not the requested work (the comparison, measurement or change the item names) is not "

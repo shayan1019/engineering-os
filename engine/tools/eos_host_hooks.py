@@ -366,7 +366,7 @@ def open_objective_for_prompt(root, project, task, session):
             return
         handle, path, token = work_state.acquire_lock(str(root), project, session, session, timeout=3)
         try:
-            work_state.note_objective(str(root), project, task, session, explicit=(kind == "single"))
+            work_state.note_objective(str(root), project, task, session, explicit=(kind == "single"), authority=True)
         finally:
             work_state.release_lock(handle, path, token)
     except (OSError, ValueError, SystemExit):
@@ -847,16 +847,18 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
         saved = write_gate(root, project, new_state)
         return "", ("stalled" if saved else "unavailable")
     klass = ""
+    asking = False
     try:
         import work_state  # noqa: PLC0415
+        asking = bool(work_state.authorised(objective) and ceo.asks_permission(spoken))
         off_items = ceo.unaddressed(spoken, work_state.pending_items(objective))
     except (ImportError, KeyError, TypeError):
         off_items = []
     if tests == "failing":
         klass = "failing_tests"
-    elif stalls >= 1 or repeated or new_state["cosmetic"] or off_items:
+    elif stalls >= 1 or repeated or new_state["cosmetic"] or off_items or asking:
         signals = {"tests": tests, "repeated": repeated, "cosmetic": new_state["cosmetic"],
-                   "off_objective": bool(off_items),
+                   "off_objective": bool(off_items), "asking": asking,
                    "claimed_done": bool(ceo.DONE_WORDS.search(spoken))}
         klass = ceo.classify(signals)
     ignored = dict(delegation) if (delegation and not delegation.get("ran") and stalls) else {}

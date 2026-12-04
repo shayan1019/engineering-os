@@ -530,6 +530,64 @@ class TaskDrift(unittest.TestCase):
         self.assertFalse(ws.open_objective(self.root, "p")["items"][0].get("done"))
 
 
+class UserAuthority(unittest.TestCase):
+    """The user's own request authorises the objective. The authority lives in the ledger and the agent cannot
+    hand the work back, or stop it, on a risk class or a wish for approval. Nothing here names a project."""
+
+    TASK = '1. tune the adaptive order TTL in the trading engine' + chr(10) + '2. test it on the demo account'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self._events = hooks.events_file
+        hooks.events_file = lambda *a: str(Path(self.root) / 'events.jsonl')
+
+    def tearDown(self):
+        hooks.events_file = self._events
+        self.tmp.cleanup()
+
+    def test_only_a_user_prompt_creates_authority_and_it_survives_a_new_session(self):
+        ws.note_objective(self.root, 'agent', self.TASK, 's1')
+        self.assertFalse(ws.authorised(ws.open_objective(self.root, 'agent')))
+        ws.note_objective(self.root, 'p', self.TASK, 's1', authority=True)
+        objective = ws.open_objective(self.root, 'p')
+        self.assertTrue(ws.authorised(objective))
+        self.assertIn('authorised by the user', chr(10).join(ws.objective_lines(objective)))
+        ws.note_objective(self.root, 'p', 'continue', 's2-after-compaction')
+        self.assertTrue(ws.authorised(ws.open_objective(self.root, 'p')))
+
+    def test_the_prompt_hook_records_the_users_request_as_authority(self):
+        hooks.open_objective_for_prompt(self.root, 'p', self.TASK, 's1')
+        self.assertTrue(ws.authorised(ws.open_objective(self.root, 'p')))
+
+    def test_a_risk_class_or_the_real_demo_split_is_not_a_blocker(self):
+        self.assertTrue(ws.block_problem('trading project is high risk, REAL account exists', ''))
+        self.assertTrue(ws.block_problem('needs approval before touching the trading engine', 'high risk classification'))
+        self.assertEqual(ws.block_problem('exchange API unreachable', 'curl exit code 7 connection refused after 3 tries'), '')
+        self.assertEqual(ws.block_problem('risk limit file is read only', 'PermissionError: access is denied on risk.json'), '')
+
+    def test_handing_a_routine_decision_back_is_caught_and_the_work_goes_to_the_implementer(self):
+        ws.note_objective(self.root, 'p', self.TASK, 's1', authority=True)
+        objective = ws.open_objective(self.root, 'p')
+        spoken = 'I analysed the TTL code and found two places to change. Shall I proceed with the implementation?'
+        self.assertTrue(ceo.asks_permission(spoken))
+        self.assertFalse(ceo.asks_permission('Shall I proceed? ' + 'The change is done and tested. ' * 40))
+        reason, verdict = hooks.gate_decision(self.root, 'p', objective, 's1',
+                                              {'stop_hook_active': False, 'last_assistant_message': spoken})
+        self.assertEqual(verdict, 'block')
+        self.assertIn('asking permission', reason)
+        self.assertIn('implementer', reason)
+        self.assertIn('already authorised', reason)
+
+    def test_without_the_users_authority_a_question_is_not_policed(self):
+        ws.note_objective(self.root, 'p', self.TASK, 's1')
+        objective = ws.open_objective(self.root, 'p')
+        spoken = 'I analysed the TTL code and found two places to change. Shall I proceed with the implementation?'
+        reason, verdict = hooks.gate_decision(self.root, 'p', objective, 's1',
+                                              {'stop_hook_active': False, 'last_assistant_message': spoken})
+        self.assertNotIn('asking permission', reason)
+
+
 class Intent(unittest.TestCase):
     def test_a_stop_word_inside_a_work_request_is_not_a_stop(self):
         for text in ("add a stop button to the page", "is that enough tests?", "stop the server and rerun the tests",
