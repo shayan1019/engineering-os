@@ -115,6 +115,12 @@ class GateCoordination(unittest.TestCase):
         self.assertIn("cosmetic changes", reason)
         self.assertIn("No progress", reason)
 
+    def test_every_block_carries_the_literal_recording_commands(self):
+        reason, _ = self.decide(message="first")
+        self.assertIn("objective checkpoint --project p --session s1 --done 1 --done 2", reason)
+        self.assertIn("objective done --project p --session s1 --evidence", reason)
+        self.assertIn("no shell variables", reason)
+
     def test_a_real_edit_is_progress(self):
         self.decide(message="first")
         self.code.write_text("x = 2\n", encoding="utf-8")

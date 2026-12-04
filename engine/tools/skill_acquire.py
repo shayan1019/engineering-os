@@ -197,11 +197,47 @@ def repo_name(value: str) -> str:
     return value
 
 
+HEAD_TTL_SECONDS = 6 * 3600
+
+
+def rate_limit_note(exc) -> str:
+    """Say what a refusal really is: an unauthenticated listing quota, not a missing repository."""
+    headers = getattr(exc, "headers", None)
+    if getattr(exc, "code", 0) in (403, 429) and headers is not None:
+        reset = headers.get("X-RateLimit-Reset")
+        if headers.get("X-RateLimit-Remaining") == "0" and reset and reset.isdigit():
+            return "rate limited until " + datetime.fromtimestamp(int(reset), timezone.utc).strftime("%H:%MZ")
+        return f"refused (HTTP {exc.code})"
+    return type(exc).__name__
+
+
 def head_sha(repo: str) -> tuple:
-    info = api(f"/repos/{repo}")
-    branch = info.get("default_branch") or "main"
-    commit = api(f"/repos/{repo}/commits/{branch}")
-    return branch, str(commit["sha"])
+    """The pinned commit of the default branch. A recent answer is reused, so searching again does not
+    spend the listing quota; when the network refuses, a stale answer is used and said to be stale."""
+    cache = state_dir("head-cache") / (repo.replace("/", "__") + ".json")
+    cached = {}
+    try:
+        cached = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    fresh = isinstance(cached, dict) and time.time() - float(cached.get("at") or 0) < HEAD_TTL_SECONDS
+    if fresh and re.fullmatch(r"[0-9a-f]{40}", str(cached.get("sha", ""))):
+        return str(cached.get("branch") or "main"), str(cached["sha"])
+    try:
+        info = api(f"/repos/{repo}")
+        branch = info.get("default_branch") or "main"
+        commit = api(f"/repos/{repo}/commits/{branch}")
+    except urllib.error.HTTPError as exc:
+        if re.fullmatch(r"[0-9a-f]{40}", str(cached.get("sha", ""))):
+            print(f"# {repo}: {rate_limit_note(exc)}; using the commit pinned earlier", file=sys.stderr)
+            return str(cached.get("branch") or "main"), str(cached["sha"])
+        raise
+    sha = str(commit["sha"])
+    try:
+        cache.write_text(json.dumps({"branch": branch, "sha": sha, "at": time.time()}), encoding="utf-8")
+    except OSError:
+        pass
+    return branch, sha
 
 
 def skill_paths(repo: str, sha: str) -> list:
@@ -228,7 +264,7 @@ def cmd_search(args) -> int:
             _, sha = head_sha(repo)
             paths = skill_paths(repo, sha)
         except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
-            print(f"# {repo}: unavailable ({type(exc).__name__})", file=sys.stderr)
+            print(f"# {repo}: unavailable ({rate_limit_note(exc)})", file=sys.stderr)
             continue
         for path in paths:
             score = len(wanted & words(path))

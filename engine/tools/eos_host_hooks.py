@@ -257,10 +257,12 @@ def ledger_lines(root, project, closed=2, session=""):
             lines.extend(_line(line, 240) for line in work_state.objective_lines(objective)[:12])
             lines.append("next: " + _line(work_state.derived_next(objective), 240))
             tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "work_state.py").replace("\\", "/")
-            lines.append(f"track it: `python {tool} objective checkpoint --project {project} "
-                         f"--session {session or '<session id>'} --done N --next <text>` after each item "
-                         "(`--add <item>` for work you discover); finish with `objective done --evidence <test "
-                         "output or gate artifact>`; a real blocker: `objective block --reason <text>`.")
+            lines.append(f"track it, literal commands only (no shell variables, no cd): `python {tool} objective checkpoint "
+                         f"--project {project} --session {session or '<session id>'} --done N --next \"<text>\"` after each "
+                         "item (`--add \"<item>\"` for work you discover); tick every item, then `python " + tool +
+                         f" objective done --project {project} --session {session or '<session id>'} --evidence \"<test "
+                         "output or gate artifact>\"`; a real blocker: the same tool with `objective block --reason "
+                         "\"<text>\"`.")
         for item in work_state.recent_closed(str(root), project, closed):
             lines.append(_line(f"delivered earlier ({item['status']}, {item['at'][:10]}): {item['task']}"
                                + (f" | evidence: {item['evidence']}" if item["evidence"] else ""), 330))
@@ -551,6 +553,19 @@ def write_gate(root, project, value):
 LAST_DECISION = {}
 
 
+def record_commands(project, session, objective):
+    """The exact commands that record progress. Literal, because a shell variable or a cd makes the command
+    uninspectable and the shell guard refuses it; ticking comes before closing."""
+    import work_state  # noqa: PLC0415
+    tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "work_state.py").replace("\\", "/")
+    pending = [number for number, _ in work_state.pending_items(objective)][:12]
+    ticks = " ".join(f"--done {number}" for number in pending) or "--done N"
+    return (f"Record progress with these literal commands, one per Bash call (no shell variables, no cd, no &&): "
+            f"`python {tool} objective checkpoint --project {project} --session {session} {ticks} --next \"<what is next>\"` "
+            f"(tick only items that are really finished), then `python {tool} objective done --project {project} "
+            f"--session {session} --evidence \"<test output or artifact>\"` once every item is ticked.")
+
+
 def events_file(root, host, session):
     digest = nexus_event.workspace_digest(root)
     stream = nexus_event.opaque(str(session or ""))
@@ -632,6 +647,10 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     if stalls:
         base += ("\nNo progress since the last continuation (no item ticked, no recorded decision, no real change "
                  "to the files, no failing-to-passing test). Do not repeat the same analysis.")
+    try:
+        base += "\n" + record_commands(project, session_text, objective)
+    except (ImportError, OSError, ValueError, SystemExit):
+        pass
     if not write_gate(root, project, new_state):
         # Without a persisted counter the stall bound would silently vanish: do not keep blocking.
         return "", "unavailable"
