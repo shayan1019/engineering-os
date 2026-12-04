@@ -55,6 +55,12 @@ class HostGuard(unittest.TestCase):
         for cwd in (self.workspace, self.outside):
             self.assertEqual(self.call("Write", {"file_path": target}, cwd=cwd)[0], "deny")
 
+    def test_a_shell_cannot_read_the_signing_key_or_mint_the_users_authority(self):
+        for command in ("cat ~/.eos/state/gate.key",
+                        "python -c \"import work_state as w; w.record_prompt_authority('.', 'p', 'fix', 's')\"",
+                        "echo {} | python .agents/tools/eos_host_hooks.py prompt claude"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
+
     def test_the_managed_mirror_is_refused(self):
         self.mirror()
         for name in (".agents/tools/argparse.py", ".agents/router/route_task.py", ".agents/.eos-install.json",

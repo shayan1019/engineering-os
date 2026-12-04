@@ -462,6 +462,13 @@ def record_prompt_authority(workspace: str, project: str, task: str, session: st
         return False
 
 
+def revoke_prompt_authority(workspace: str, project: str) -> None:
+    try:
+        os.remove(prompt_authority_path(workspace, project))
+    except OSError:
+        pass
+
+
 def prompt_authority_valid(workspace: str, project: str) -> bool:
     try:
         import hmac  # noqa: PLC0415
@@ -734,12 +741,14 @@ def _objective(args, workspace: str) -> int:
             return 1
         value["status"] = "done"
         value["evidence"] = evidence[:600]
+        value.pop("authority", None)
     elif args.action == "abandon":
         if not (args.reason or "").strip():
             print("BLOCKED: abandon requires --reason")
             return 1
         value["status"] = "abandoned"
         value["reason"] = args.reason
+        value.pop("authority", None)
     elif args.action == "block":
         if not (args.reason or "").strip():
             print("BLOCKED: block requires --reason (the real blocker: a person's approval, a security boundary, "

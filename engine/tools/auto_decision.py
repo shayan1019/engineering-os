@@ -62,30 +62,47 @@ def plain_name(rel: str) -> str:
     return "/".join(part.rstrip(". ") for part in text.split("/"))
 
 
+TRUNCATED = "<scope too large to inspect>"
+
+
 def expanded(workspace: str, scope: list) -> list:
-    """Every file a scope can touch. A glob or a folder covers the files under it, so the secret and deploy checks
-    must see those names, not the pattern. Bounded and kept inside the workspace."""
-    import glob as globber  # noqa: PLC0415
+    """Every file a scope can touch, hidden files included. A glob or a folder covers the files under it, so the
+    secret and deploy checks must see those names, not the pattern. Fails closed: a scope too large to list adds
+    TRUNCATED, which the classifiers treat as CRITICAL."""
+    import fnmatch  # noqa: PLC0415
     root = os.path.realpath(workspace)
+    skip = (".git", "node_modules", "__pycache__")
     found = []
+
+    def add(path):
+        found.append(os.path.relpath(path, root).replace(os.sep, "/"))
+        return len(found) <= EXPAND_LIMIT
+
     for rel in scope:
         plain = plain_name(rel)
         found.append(plain)
-        absolute = os.path.join(root, plain)
-        matches = globber.glob(absolute, recursive=True) if any(c in plain for c in "*?[") else [absolute]
-        for match in matches[:EXPAND_LIMIT]:
-            real = os.path.realpath(match)
-            if not (real == root or real.startswith(root + os.sep)):
+        literal = plain.strip("/") if not any(c in plain for c in "*?[") else ""
+        if literal or plain in ("", "."):
+            start = os.path.realpath(os.path.join(root, literal))
+            if not (start == root or start.startswith(root + os.sep)):
                 continue
-            if os.path.isdir(real):
-                for base, dirs, files in os.walk(real):
-                    dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__")]
-                    for name in files:
-                        found.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
-                        if len(found) > EXPAND_LIMIT:
+            if not os.path.isdir(start):
+                add(start)
+                continue
+            roots = [(start, None)]
+        else:
+            roots = [(root, plain)]
+        for base_dir, pattern in roots:
+            for base, dirs, files in os.walk(base_dir):
+                dirs[:] = [d for d in dirs if d not in skip]
+                for name in files:
+                    full = os.path.join(base, name)
+                    shown = os.path.relpath(full, root).replace(os.sep, "/")
+                    if pattern is None or fnmatch.fnmatchcase(shown.lower(), pattern.lower()) or (
+                            "**/" in pattern and fnmatch.fnmatchcase(shown.lower(), pattern.lower().replace("**/", ""))):
+                        if not add(full):
+                            found.append(TRUNCATED)
                             return found
-            else:
-                found.append(os.path.relpath(real, root).replace(os.sep, "/"))
     return found
 
 
@@ -94,7 +111,10 @@ def classify_normal(workspace: str, scope: list) -> tuple:
     "order", "password" and "migration" describe ordinary features, and an edit to
     a source file is reversible. Commands that act on the world are judged by the
     shell guard. What an edit can destroy for good is an existing secret."""
-    hit = [rel for rel in expanded(workspace, scope) if SECRET_FILE.search(rel)
+    names = expanded(workspace, scope)
+    if TRUNCATED in names:
+        return "CRITICAL", ["scope is too large to inspect for secrets"]
+    hit = [rel for rel in names if SECRET_FILE.search(rel)
            and os.path.exists(os.path.join(os.path.realpath(workspace), rel))]
     if hit:
         return "CRITICAL", [f"existing secret file: {rel}" for rel in hit[:3]]
@@ -128,6 +148,8 @@ def classify_authorized(workspace: str, scope: list, impact: dict | None, impact
     testing and debugging source is reversible. Still human-gated: an existing secret file, and deploy or
     production configuration. Wider or coupled changes need specialist review, never a human."""
     names = expanded(workspace, scope)
+    if TRUNCATED in names:
+        return "CRITICAL", ["scope is too large to inspect for secrets"]
     hit = [rel for rel in names if SECRET_FILE.search(rel) and os.path.exists(os.path.join(os.path.realpath(workspace), rel))]
     if hit:
         return "CRITICAL", [f"existing secret file: {rel}" for rel in hit[:3]]
@@ -450,7 +472,7 @@ def selftest() -> int:
         for gated in (["Dockerfile"], [".env"], ["cfg"], ["cfg/*"], ["**"], [".env::$DATA"], [".env "]):
             held = prepare(root, "eos", task, gated, approve=True, use_impact=False, session="ses_auto")
             assert not held["approved"] and (held["risk"] == "CRITICAL" or held["verdict"] == "BLOCKED"), held
-        for pattern in (["**"], ["cfg"], ["cfg/*"], [".env::$DATA"], [".env "], ["Dockerfile"]):
+        for pattern in (["*"], ["**/*"], ["**"], ["cfg"], ["cfg/*"], [".env::$DATA"], [".env "], ["Dockerfile"]):
             assert classify_authorized(root, pattern, None)[0] == "CRITICAL", pattern  # judged on the files, not the pattern
         assert classify_authorized(root, ["strategy.mq5"], None)[0] == "ATOMIC"
         return "authorised ATOMIC, secrets and deploy CRITICAL"

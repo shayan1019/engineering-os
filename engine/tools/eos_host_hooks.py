@@ -341,6 +341,7 @@ def abandon_on_stop(root, project, task, session):
     try:
         import argparse as _argparse  # noqa: PLC0415
         import work_state  # noqa: PLC0415
+        work_state.revoke_prompt_authority(str(root), project)  # a stop ends the short-instruction grant too
         objective = work_state.open_objective(str(root), project)
         if not objective or not work_state.same_session(objective, session):
             return

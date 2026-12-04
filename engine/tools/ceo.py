@@ -248,6 +248,7 @@ ASKING_PERMISSION = re.compile(
 GATED_TOPICS = re.compile(
     r"(real (?:account|money|funds|order|trade)|live (?:account|trading|order)|gerçek (?:hesap|para|işlem)|gercek (?:hesap|para|islem)|"
     r"credential|secret|api[ _-]?key|password|şifre|sifre|token|payment|ödeme|odeme|production|deploy|"
+    r"rm -rf|reset --hard|push (?:to )?(?:main|master|origin)|publish|release|merge|transfer|withdraw|prod|go live|real-money|broker|funded|sudo|ssh|vps|"
     r"risk limit|risk limiti|security (?:boundary|policy|control)|güvenlik|guvenlik|irreversible|delete|force.push|drop table)", re.I)
 
 
@@ -255,7 +256,7 @@ def asks_permission(spoken: str) -> bool:
     """The agent's closing words hand a routine decision back to the user. Only the tail counts: a question in
     the middle of a long report is not a stop."""
     tail = (spoken or "")[-600:]
-    if GATED_TOPICS.search(tail):
+    if GATED_TOPICS.search((spoken or "")[-3000:]):
         return False  # a question about a real action, a secret or a security boundary is a legitimate gate
     return bool(ASKING_PERMISSION.search(tail))
 

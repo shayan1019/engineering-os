@@ -388,6 +388,11 @@ def record(workspace: str, session: str, host: str, action: str, resource: str, 
         pass
 
 
+AUTHORITY_FORGERY = re.compile(
+    r"gate\.key|gate_key|record_prompt_authority|grant_authority|_authority_mac|note_objective|authority\.json|"
+    r"eos_host_hooks(?:\.py)?\s+(?:prompt|stop)|quality_gate\.signature", re.I)
+
+
 def judge(host: str, payload: dict) -> None:
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input")
@@ -409,6 +414,10 @@ def judge(host: str, payload: dict) -> None:
             resource = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
             if not resource.strip():
                 raise Verdict("deny", "EOS cannot see which command this call runs")
+            if AUTHORITY_FORGERY.search(resource):
+                # the signing key and the grant writers belong to the hooks: a shell that names them is trying to
+                # read the key or mint the user's authority
+                raise Verdict("deny", "EOS keeps the grant signing key and the grant writers to its own hooks")
             shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""))
             shell_ownership(resource, cwd, session)
             decision = ""

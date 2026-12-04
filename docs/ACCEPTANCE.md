@@ -107,3 +107,12 @@ The user's own prompt authorises the objective it opens. The grant is signed wit
 | `objective block` is a nudge | It needs three words of evidence and refuses a bare risk class, but cannot prove a command ran. The Stop gate releases a blocked objective for a short time only; the agent can still abandon it, which drops the authority. |
 | Permission-seeking is detected from the closing words | A question about a real account, a secret, a deploy or a security boundary is left alone on purpose; wording in other languages may be missed. |
 | A claim moves the grant with the objective | `objective claim` needs a reason and keeps the authority, because the user's request is the same. |
+
+### Authority limits found by the independent re-audit (rc.36)
+
+| Limit | Status |
+| --- | --- |
+| The grant is signed with a key file in the user's EOS home | Claude/Codex shell calls that name the key, the grant writers or the prompt hook are denied (host_guard). The OpenCode plugin shell policy is regex analysis and does not yet carry the same deny; any process running as the same OS user can still read the key. Treat the signature as protection against hand-edited ledger files, not against code the agent runs as the user. |
+| `objective.json` integrity is an unkeyed hash | A shell write to the evidence folder is not stopped by the Edit/Write gate; `done` and `abandon` now remove the grant, so a revived file carries none. |
+| A short instruction grants six hours, per project | Removed by a stop message, `abandon` or `done`. It carries no file scope. |
+| Permission-seeking nudge | Reads the last 3000 characters and stays silent when real accounts, secrets, deploy, merge/push/release, `rm -rf`, VPS or broker words appear. |
