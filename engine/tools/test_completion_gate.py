@@ -291,6 +291,18 @@ class Config(unittest.TestCase):
         hooks.request_text(flood)
         self.assertLess(time.time() - started, 2)
 
+    def test_unclosed_paste_and_long_space_lines_are_harmless(self):
+        import time
+        nl = chr(10)
+        opener = '<pasted_content id=' + chr(34) + 'z' + chr(34) + '>'
+        cut = 'please check this' + nl + opener + '1. do X' + nl + '2. do Y'
+        self.assertEqual(hooks.request_text(cut), 'please check this')
+        self.assertEqual(hooks.request_text(opener + '1. do X' + nl + '2. do Y'), '')
+        wide = opener + ' ' * 50000 + 'x' + '</pasted_content id=' + chr(34) + 'z' + chr(34) + '>'
+        started = time.time()
+        hooks.request_text(wide)
+        self.assertLess(time.time() - started, 1)
+
     def test_stop_gate_is_first_stop_hook_on_both_hosts(self):
         for host in ("claude", "codex"):
             stop = hooks.config(host, "bash")["hooks"]["Stop"][0]["hooks"]

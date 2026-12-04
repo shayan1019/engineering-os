@@ -27,7 +27,7 @@ def eos_home(value: str = "") -> Path:
 
 def version_key(name: str):
     import re  # noqa: PLC0415
-    return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"[.\-]", name)]
+    return [(0, int(part), "") if part.isascii() and part.isdigit() else (1, 0, part) for part in re.split(r"[.\-]", name)]
 
 
 def busy_versions(home: Path, names: list) -> set:

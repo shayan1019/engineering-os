@@ -313,11 +313,13 @@ def request_text(task):
     task = (task or "")[:PASTE_CAP]
     match = PASTE_RE.search(task)
     if not match:
-        return task
+        opened = PASTE_TAG.search(task)
+        # a paste whose closing tag is missing (cut off, or too long) is still a paste: only the words before it count
+        return task[:opened.start()].strip() if opened else task
     own = PASTE_TAG.sub(" ", task[:match.start()] + " " + task[match.end():]).strip()
     if own:
         return own
-    block = match.group(1).strip()
+    block = re.sub(r"[ 	]{2,}", " ", match.group(1)).strip()
     return "" if len(REPORT_MARKERS.findall(block)) >= 2 else block
 
 

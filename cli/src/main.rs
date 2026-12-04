@@ -1139,6 +1139,18 @@ impl Drop for InstallLock {
     }
 }
 
+/// Commands that change the installed versions or config run under the installer's lock, so none of them can
+/// interleave with an install or with `state_prune.py`.
+fn locked(run: impl FnOnce() -> i32) -> i32 {
+    match InstallLock::acquire() {
+        Ok(_lock) => run(),
+        Err(e) => {
+            warn!("BLOCKED: {e}");
+            1
+        }
+    }
+}
+
 fn cmd_install(args: &Args) -> i32 {
     let _lock = match InstallLock::acquire() {
         Ok(lock) => lock,
@@ -1513,11 +1525,11 @@ fn main() -> ExitCode {
         "workspace" => cmd_workspace(&args),
         "hosts" => cmd_hosts(&args),
         "nexus" => cmd_nexus(&args),
-        "uninstall" => cmd_uninstall(&args),
-        "repair" => cmd_repair(&args),
-        "update" => cmd_update(&args),
-        "rollback" => cmd_rollback(),
-        "recover" => cmd_recover(),
+        "uninstall" => locked(|| cmd_uninstall(&args)),
+        "repair" => locked(|| cmd_repair(&args)),
+        "update" => locked(|| cmd_update(&args)),
+        "rollback" => locked(cmd_rollback),
+        "recover" => locked(cmd_recover),
         // Install runs before the engine is required: a machine with no engine
         // is exactly the machine that has to be able to install one.
         "install" => cmd_install(&args),

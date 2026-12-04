@@ -632,11 +632,13 @@ def grant_approval(manifest: str, workspace: str = "") -> bool:
         return False
 
 
-def approval_granted(manifest: str) -> bool:
+def approval_granted(manifest: str, workspace: str = "") -> bool:
     if not re.fullmatch(r"[0-9a-fA-F]{64}", manifest or ""):
         return False
     try:
         record = json.loads(approval_path(manifest).read_text(encoding="utf-8"))
+        if workspace and record.get("workspace") and os.path.realpath(str(record["workspace"])).lower() != os.path.realpath(workspace).lower():
+            return False  # the yes was given for another workspace
         return time.time() - float(record.get("granted_at", 0)) < APPROVAL_SECONDS
     except (OSError, ValueError, TypeError):
         return False
@@ -690,7 +692,7 @@ def reserve_auto_install(workspace: str, name: str) -> bool:
             if auto_installs_today(workspace) >= AUTO_INSTALLS_PER_DAY:
                 return False
             return note_auto_install(workspace, name)
-    except OSError:
+    except Exception:  # noqa: BLE001 - an unreadable or tampered ledger means no room, never a crash
         return False
 
 
@@ -704,10 +706,10 @@ def auto_installs_today(workspace: str) -> int:
             for line in handle:
                 try:
                     row = json.loads(line)
-                except ValueError:
+                    if row.get("workspace") == key and time.time() - float(row.get("at") or 0) < 86400:
+                        count += 1
+                except (ValueError, TypeError, AttributeError):
                     continue
-                if row.get("workspace") == key and time.time() - float(row.get("at") or 0) < 86400:
-                    count += 1
     except OSError:
         pass
     return count
@@ -733,7 +735,7 @@ def cmd_install(args) -> int:
         emit(args.workspace, session, "skill.rejected", skill=name, reason="vet-failed")
         return 1
     manifest = manifest_hash(report["files"])
-    if report["verdict"] == "NEEDS_APPROVAL" and not (args.approved and approval_granted(manifest)):
+    if report["verdict"] == "NEEDS_APPROVAL" and not (args.approved and approval_granted(manifest, args.workspace)):
         blocked = args.approved
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL", "reasons": report["approve"],
                           "manifest": manifest,
@@ -744,7 +746,7 @@ def cmd_install(args) -> int:
         emit(args.workspace, session, "skill.rejected", skill=name,
              reason="approval-missing" if blocked else "needs-approval")
         return 4
-    unattended = report["verdict"] == "PASS" and not (args.approved and approval_granted(manifest))
+    unattended = report["verdict"] == "PASS" and not (args.approved and approval_granted(manifest, args.workspace))
     if unattended and not reserve_auto_install(args.workspace, name):
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL",
                           "reasons": [f"{AUTO_INSTALLS_PER_DAY} skills were already installed without approval today"],
@@ -774,7 +776,7 @@ def cmd_install(args) -> int:
             return 1
         provenance = {"installed_at": now(), "installed_by": "skill_acquire", "source": report.get("source"),
                       "license": report["license"], "verdict": report["verdict"],
-                      "approved": bool(args.approved and approval_granted(manifest)), "files": report["files"]}
+                      "approved": bool(args.approved and approval_granted(manifest, args.workspace)), "files": report["files"]}
         (installed / ".eos-provenance.json").write_text(json.dumps(provenance, indent=1), encoding="utf-8")
         if report["verdict"] == "PASS":
             (installed / ".eos-verified").write_text(json.dumps({
@@ -783,6 +785,11 @@ def cmd_install(args) -> int:
         os.replace(installed, destination)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
+    if args.approved:
+        try:
+            approval_path(manifest).unlink()  # one yes, one install
+        except OSError:
+            pass
     refresh_index()
     native = native_copy(args.workspace, name, destination)
     commit = str((report.get("source") or {}).get("commit", ""))[:12] or "local"
