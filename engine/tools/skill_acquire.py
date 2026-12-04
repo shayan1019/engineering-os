@@ -318,12 +318,17 @@ def cmd_fetch(args) -> int:
     record_path(staged).unlink(missing_ok=True)
     staged.mkdir(parents=True)
     count = total = 0
+    root_license = ""
     stream = _Limited(gzip.GzipFile(fileobj=io.BytesIO(blob)), MAX_ARCHIVE_INFLATED)
     try:
         with tarfile.open(fileobj=stream, mode="r|") as archive:
             for member in archive:
                 parts = member.name.split("/", 1)
                 inner = parts[1] if len(parts) == 2 else ""
+                if (member.isfile() and "/" not in inner and re.fullmatch(r"(?i)(license|copying)(\.[a-z]+)?", inner)
+                        and member.size <= 65536 and not root_license):
+                    root_license = license_from_text(
+                        archive.extractfile(member).read().decode("utf-8", errors="replace")[:20000])
                 if not (inner == path or inner.startswith(path + "/")):
                     continue
                 if member.issym() or member.islnk():
@@ -351,7 +356,7 @@ def cmd_fetch(args) -> int:
     files, _links = scan_tree(staged)
     record_path(staged).write_text(json.dumps(
         {"repo": repo, "path": path, "commit": sha, "fetched_at": now(),
-         "manifest_sha256": manifest_hash(files)}), encoding="utf-8")
+         "manifest_sha256": manifest_hash(files), "repo_license": root_license}), encoding="utf-8")
     print(json.dumps({"staged": str(staged), "commit": sha, "files": count}))
     return 0
 
@@ -377,6 +382,25 @@ def scan_tree(directory: Path) -> tuple:
 
 def manifest(directory: Path) -> dict:
     return scan_tree(directory)[0]
+
+
+def license_from_text(text: str) -> str:
+    """An SPDX id from a license text, "PROPRIETARY" for reserved-rights wording, "" when unrecognised."""
+    if PROPRIETARY.search(text) and not any(re.search(p, text, re.I | re.S) for p in SPDX_PATTERNS.values()):
+        return "PROPRIETARY"
+    for spdx, pattern in SPDX_PATTERNS.items():
+        if re.search(pattern, text, re.I | re.S):
+            return spdx
+    return ""
+
+
+def repo_license(staged: Path) -> str:
+    """The license of the repository root, recorded by fetch beside the staged tree (never inside it)."""
+    try:
+        value = json.loads(record_path(staged).read_text(encoding="utf-8")).get("repo_license", "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return value if value in ACCEPTED_LICENSES else ""
 
 
 def detect_license(directory: Path, meta: dict) -> str:
@@ -471,6 +495,8 @@ def vet_directory(directory: Path, existing_names=()) -> dict:
                 break
     checks += ["size", "binaries", "encoding", "scripts", "dependencies", "injection", "eos-override", "secrets"]
     licence = detect_license(directory, meta)
+    if licence in ("UNKNOWN", "") and repo_license(directory):
+        licence = repo_license(directory)  # the skill carries no license of its own: the repository's applies
     if licence == "PROPRIETARY":
         reject.append("proprietary license")
     elif licence not in ACCEPTED_LICENSES:
@@ -529,6 +555,34 @@ def installed_names(workspace: str) -> set:
     return names
 
 
+def native_copy(workspace: str, name: str, installed: Path) -> str:
+    """Make an installed skill visible to Claude Code, which reads .claude/skills. Where that folder already is
+    the same folder as .agents/skills (the hub's junction) nothing is needed; otherwise the vetted tree is copied
+    in, and an existing entry of the same name is never touched."""
+    native = Path(workspace) / ".claude" / "skills"
+    try:
+        if native.exists() and os.path.samefile(native, skills_root(workspace)):
+            return "shared"
+        target = native / name
+        if target.exists() or target.is_symlink():
+            return "exists"
+        native.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(installed, target, symlinks=True)
+        return "copied"
+    except OSError:
+        return "failed"
+
+
+def native_remove(workspace: str, name: str) -> None:
+    target = Path(workspace) / ".claude" / "skills" / name
+    try:
+        record = json.loads((target / ".eos-provenance.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if record.get("installed_by") == "skill_acquire" and not target.is_symlink():
+        shutil.rmtree(target, ignore_errors=True)
+
+
 def refresh_index() -> None:
     try:
         import subprocess  # noqa: PLC0415
@@ -584,9 +638,11 @@ def cmd_install(args) -> int:
     finally:
         shutil.rmtree(temp, ignore_errors=True)
     refresh_index()
+    native = native_copy(args.workspace, name, destination)
     commit = str((report.get("source") or {}).get("commit", ""))[:12] or "local"
     emit(args.workspace, session, "skill.discovered", skill=name, reason="acquired", version=commit)
     print(json.dumps({"installed": True, "skill": name, "path": str(destination), "verdict": report["verdict"],
+                      "native": native,
                       "next": "the host loads it from .agents/skills; call the Skill tool for it, or restart "
                               "the session if the host caches its skill list. PASS means the checks found "
                               "nothing, not that the content is safe."}))
@@ -607,6 +663,7 @@ def cmd_remove(args) -> int:
         return 1
     trash = state_dir("trash") / f"{args.name}-{int(time.time())}"
     shutil.move(str(target), str(trash))
+    native_remove(args.workspace, args.name)
     refresh_index()
     print(json.dumps({"removed": args.name, "recoverable_at": str(trash)}))
     return 0
@@ -662,6 +719,16 @@ def selftest() -> int:
         check("a script needs approval", verdict(script) == "NEEDS_APPROVAL")
         nolic = _fixture(root / "c", source=PINNED)
         check("an unverified license needs approval", verdict(nolic) == "NEEDS_APPROVAL")
+        inherits = _fixture(root / "c2", name="inherits", source={**PINNED, "repo_license": "MIT"})
+        record = json.loads(record_path(inherits).read_text(encoding="utf-8"))
+        record["repo_license"] = "MIT"
+        record_path(inherits).write_text(json.dumps(record), encoding="utf-8")
+        check("a skill with no license of its own inherits the repository's accepted license", verdict(inherits) == "PASS")
+        theirs = _fixture(root / "c3", name="theirs", license_text="Copyright. All rights reserved.", source=PINNED)
+        record = json.loads(record_path(theirs).read_text(encoding="utf-8"))
+        record["repo_license"] = "MIT"
+        record_path(theirs).write_text(json.dumps(record), encoding="utf-8")
+        check("the repository license never overrides a proprietary skill license", verdict(theirs) == "REJECT")
         offlist = _fixture(root / "d", license_text=MIT, source={**PINNED, "repo": "someone/else"})
         check("an unlisted source needs approval", verdict(offlist) == "NEEDS_APPROVAL")
         floating = _fixture(root / "e", license_text=MIT, source={**PINNED, "commit": "main"})
@@ -743,6 +810,9 @@ def selftest() -> int:
         with mock_quiet():
             rc = cmd_install(ns2)
         check("it installs after approval", rc == 0)
+        native = workspace / ".claude" / "skills" / "script-skill"
+        check("an installed skill is made visible to Claude Code natively", (native / "SKILL.md").is_file())
+        check("the native copy is the vetted tree, provenance included", (native / ".eos-provenance.json").is_file())
         check("an approved skill carries no verified badge",
               not (workspace / ".agents" / "skills" / "script-skill" / ".eos-verified").is_file())
         with mock_quiet():
@@ -752,6 +822,7 @@ def selftest() -> int:
         with mock_quiet():
             rc = cmd_remove(argparse.Namespace(name="script-skill", workspace=str(workspace)))
         check("a skill this tool installed can be rolled back", rc == 0 and not (workspace / ".agents" / "skills" / "script-skill").exists())
+        check("rolling back removes the native copy too", not native.exists())
 
         # a swap between vetting and copying is caught by the manifest comparison
         racing = _fixture(root / "z", name="racing-skill", license_text=MIT, source=PINNED)
@@ -800,6 +871,78 @@ class mock_quiet:
         return False
 
 
+def _quiet(call, *args):
+    """(exit code, stdout text) of one of this tool's commands, without printing it."""
+    out, err = io.StringIO(), io.StringIO()
+    saved = sys.stdout, sys.stderr
+    sys.stdout, sys.stderr = out, err
+    try:
+        code = call(*args)
+    finally:
+        sys.stdout, sys.stderr = saved
+    return code, out.getvalue(), err.getvalue()
+
+
+def cmd_auto(args) -> int:
+    """Need -> local catalog -> external search -> pinned fetch -> vet -> install, in one bounded run.
+
+    The decision tree is the user's policy, not the model's: a PASS from an allowlisted source installs
+    at once (nothing to approve), NEEDS_APPROVAL never installs (scripts, unverified license, extra
+    authority) and says what to ask, REJECT stops. Only the verdict and the skill name leave this
+    process; the task text is read from stdin, matched locally and never sent anywhere."""
+    task = sys.stdin.read(8000) if args.task_stdin else args.task
+    result = {"status": "covered"}
+    cover = catalog_cover(task, args.workspace)
+    if cover["covered"]:
+        print(json.dumps({"status": "covered", "skill": cover.get("best")}))
+        return 0
+    task_words = words(task)
+    candidate = None
+    unavailable = []
+    for repo in [repo_name(r) for r in ALLOWLIST]:
+        try:
+            _, sha = head_sha(repo)
+            paths = skill_paths(repo, sha)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+            unavailable.append(f"{repo}: {rate_limit_note(exc)}")
+            continue
+        for path in paths:
+            name_words = words(path.rsplit("/", 1)[-1])
+            if name_words and name_words <= task_words and not candidate:
+                candidate = {"repo": repo, "path": path, "sha": sha}
+        if candidate:
+            break
+    if not candidate:
+        print(json.dumps({"status": "unavailable" if unavailable else "no_candidate", "detail": unavailable[:3]}))
+        return 3
+    name = candidate["path"].rsplit("/", 1)[-1]
+    emit(args.workspace, args.session, "skill.discovered", skill=name, reason="external-search",
+         version=candidate["sha"][:12])
+    code, out, _ = _quiet(cmd_fetch, argparse.Namespace(repo=candidate["repo"], path=candidate["path"],
+                                                        ref=candidate["sha"], workspace=args.workspace,
+                                                        session=args.session))
+    if code != 0:
+        print(json.dumps({"status": "fetch_failed", "skill": name, "detail": out.strip()[:200]}))
+        return 1
+    staged = json.loads(out)["staged"]
+    code, out, _ = _quiet(cmd_install, argparse.Namespace(staged=staged, approved=False, workspace=args.workspace,
+                                                          session=args.session))
+    try:
+        verdict = json.loads(out)
+    except ValueError:
+        verdict = {"installed": False, "verdict": "REJECT", "reasons": ["unreadable install result"]}
+    result = {"skill": name, "source": f"{candidate['repo']}@{candidate['sha'][:12]}", "staged": staged,
+              "verdict": verdict.get("verdict")}
+    if verdict.get("installed"):
+        result["status"] = "installed"
+    elif verdict.get("verdict") == "NEEDS_APPROVAL":
+        result.update(status="needs_approval", reasons=verdict.get("reasons", [])[:6])
+    else:
+        result.update(status="rejected", reasons=verdict.get("reasons", [])[:6])
+    print(json.dumps(result))
+    return 0 if verdict.get("installed") else 4
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -808,6 +951,7 @@ def main() -> int:
     common.add_argument("--session", default="")
     p = sub.add_parser("need", parents=[common]); p.add_argument("--task", required=True)
     p = sub.add_parser("search", parents=[common]); p.add_argument("--query", required=True)
+    p = sub.add_parser("auto", parents=[common]); p.add_argument("--task", default=""); p.add_argument("--task-stdin", action="store_true")
     p.add_argument("--repo", action="append", default=[])
     p = sub.add_parser("fetch", parents=[common]); p.add_argument("--repo", required=True)
     p.add_argument("--path", required=True); p.add_argument("--ref", default="")
@@ -817,7 +961,7 @@ def main() -> int:
     p = sub.add_parser("remove", parents=[common]); p.add_argument("name")
     sub.add_parser("selftest")
     args = parser.parse_args()
-    handlers = {"need": cmd_need, "search": cmd_search, "fetch": cmd_fetch, "vet": cmd_vet,
+    handlers = {"need": cmd_need, "auto": cmd_auto, "search": cmd_search, "fetch": cmd_fetch, "vet": cmd_vet,
                 "install": cmd_install, "remove": cmd_remove, "selftest": lambda _a: selftest()}
     try:
         return handlers[args.command](args)

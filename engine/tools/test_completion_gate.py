@@ -27,8 +27,13 @@ class StopReason(unittest.TestCase):
         self.assertIn("2 unticked", reason)
         self.assertIn("[ ] 1. item 1", reason)
 
-    def test_all_done_allows(self):
-        self.assertEqual(hooks.stop_reason(objective(done=(True, True)), "s1"), "")
+    def test_all_ticked_but_open_asks_for_the_closing_evidence(self):
+        reason = hooks.stop_reason(objective(done=(True, True)), "s1")
+        self.assertIn("every item is ticked", reason)
+        self.assertIn("objective done --evidence", reason)
+
+    def test_all_ticked_and_blocked_allows(self):
+        self.assertEqual(hooks.stop_reason(objective(done=(True, True), blocked="needs approval"), "s1"), "")
 
     def test_blocked_objective_allows(self):
         self.assertEqual(hooks.stop_reason(objective(blocked="needs approval"), "s1"), "")

@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -325,6 +326,39 @@ def open_objective_for_prompt(root, project, task, session):
         pass
 
 
+def skill_intelligence(root, task, session):
+    """Need -> catalog -> external search -> vet -> install, decided by skill_acquire.py auto under the user's
+    policy. The task text goes to it on stdin and is matched locally; a slow or failing network never holds the
+    prompt (25 s) and says so instead of guessing."""
+    tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "skill_acquire.py")
+    try:
+        done = subprocess.run([sys.executable, "-B", tool, "auto", "--task-stdin", "--workspace", str(root),
+                               "--session", str(session)], input=task[:8000], capture_output=True, text=True,
+                              timeout=25, encoding="utf-8", errors="replace")
+        result = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
+    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
+        return ["skill intelligence: external discovery did not finish; continue without it."]
+    status = result.get("status")
+    skill = _line(result.get("skill") or "", 60)
+    if status == "installed":
+        return [f"skill intelligence: no catalog skill fit; `{skill}` ({_line(result.get('source'), 80)}) was found, vetted "
+                "(PASS, pinned commit) and installed under .agents/skills. Load it with the Skill tool before using it; "
+                "PASS means the checks found nothing, not that the content is safe."]
+    if status == "needs_approval":
+        return [f"skill intelligence: no catalog skill fit; `{skill}` ({_line(result.get('source'), 80)}) needs the user's "
+                f"approval before install: {_line('; '.join(map(str, result.get('reasons', []))), 300)}. Ask the user a "
+                "yes/no question; do not install without a yes. On yes run `python "
+                + tool.replace("\\", "/") + " install " + _line(result.get("staged"), 300).replace("\\", "/")
+                + f" --workspace {str(root).replace(chr(92), '/')} --approved`. Without a yes, deliver without it."]
+    if status == "rejected":
+        return [f"skill intelligence: candidate `{skill}` was rejected ({_line('; '.join(map(str, result.get('reasons', []))), 200)}); "
+                "continue without it."]
+    if status in ("unavailable", "fetch_failed"):
+        return [f"skill intelligence: external discovery unavailable ({_line(' '.join(map(str, result.get('detail') or [])), 160)}); "
+                "continue without it."]
+    return []
+
+
 def ledger_for_prompt(root, project, session):
     """The full ledger once, then one line while it is unchanged: a long session must not
     carry the same few KB on every prompt. Session start and any change re-offer it in full."""
@@ -427,13 +461,7 @@ def prompt(host):
     if names:
         lines.append("task skills (invoke the Skill tool for each one the work needs; a skill counts as loaded only after that call): " + ", ".join(names))
     if not names and len(task.split()) >= 6:
-        # No catalog skill fits. Acquisition is local-first, vetted and pinned; the task text is
-        # never sent out (search matches public repository listings locally).
-        tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "skill_acquire.py").replace("\\", "/")
-        lines.append("no catalog skill fits this task. If the work needs a capability the catalog lacks, run "
-                     f"`python {tool} search --query <capability words>`, then fetch, vet and install; "
-                     "PASS installs, NEEDS_APPROVAL (scripts, unverified license, unlisted source) needs the "
-                     "user's yes first. Never download a skill the catalog already covers.")
+        lines.extend(skill_intelligence(root, task, session_key))
     if specialists:
         lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
     open_objective_for_prompt(root, project, task, session_key)
@@ -490,7 +518,14 @@ def stop_reason(objective, session, last_prompt=""):
         return ""
     pending = work_state.pending_items(objective)
     if not pending:
-        return ""
+        # Every item is ticked but the objective is still open: delivery needs its evidence on record.
+        if _age(objective.get("updated_at")) is None or _age(objective.get("updated_at")) > STOP_FRESH_SECONDS:
+            return ""
+        if objective.get("blocked") or not objective.get("items"):
+            return ""
+        return ("EOS completion gate: every item is ticked but the objective is not closed. Close it with the "
+                "evidence (test output, gate artifact or decision) via `objective done --evidence <proof>`; "
+                "if something is still missing, add it with `objective checkpoint --add <item>` and finish it.")
     blocked = objective.get("blocked")
     if blocked:
         # A self-declared blocker releases the gate, but only for the freshness window.

@@ -153,6 +153,45 @@ class GateCoordination(unittest.TestCase):
         self.assertTrue(since)
 
 
+class SkillIntelligence(unittest.TestCase):
+    def run_with(self, payload, raises=None):
+        original = hooks.subprocess.run
+
+        class Done:
+            stdout = json.dumps(payload) if payload is not None else ""
+
+        def fake(*args, **kwargs):
+            if raises:
+                raise raises
+            self.sent = kwargs.get("input")
+            return Done()
+
+        hooks.subprocess.run = fake
+        try:
+            return hooks.skill_intelligence("C:/ws", "make a docx report of the todo list", "s1")
+        finally:
+            hooks.subprocess.run = original
+
+    def test_pass_installs_and_asks_for_native_loading(self):
+        lines = self.run_with({"status": "installed", "skill": "demo", "source": "o/r@abc"})
+        self.assertIn("installed", lines[0])
+        self.assertIn("Skill tool", lines[0])
+        self.assertIn("make a docx report", self.sent)  # task text goes on stdin, not the command line
+
+    def test_needs_approval_never_installs_and_asks_the_user(self):
+        lines = self.run_with({"status": "needs_approval", "skill": "docx", "source": "o/r@abc",
+                               "reasons": ["script: a.py"], "staged": "C:/x/staging/docx"})
+        self.assertIn("needs the user's approval", lines[0])
+        self.assertIn("do not install without a yes", lines[0])
+        self.assertIn("--approved", lines[0])
+
+    def test_rejected_unavailable_and_failure_continue_without_the_skill(self):
+        self.assertIn("rejected", self.run_with({"status": "rejected", "skill": "x", "reasons": ["secret"]})[0])
+        self.assertIn("unavailable", self.run_with({"status": "unavailable", "detail": ["rate limited"]})[0])
+        self.assertIn("did not finish", self.run_with(None, raises=OSError("boom"))[0])
+        self.assertEqual(self.run_with({"status": "covered"}), [])
+
+
 class Identity(unittest.TestCase):
     def test_workspace_identity_is_the_project_and_opens_an_objective_from_the_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
