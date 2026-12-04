@@ -65,6 +65,44 @@ def classify_normal(workspace: str, scope: list) -> tuple:
     return "STANDARD", [f"{len(scope)} files"]
 
 
+DEPLOY_SURFACE = ("deploy", "production", "dockerfile", "docker-compose")
+
+
+def user_authorized(workspace: str, project: str, session: str) -> bool:
+    """The user's own request for this work is on record: an open objective of this project, owned by this session
+    and not stale. It authorises routine engineering inside its scope; it does not authorise acting on the world."""
+    if not (project and (session or "").strip()):
+        return False
+    try:
+        import work_state  # noqa: PLC0415
+        objective = work_state.open_objective(workspace, project)
+        return bool(objective and work_state.same_session(objective, session) and not work_state.is_stale(objective))
+    except (SystemExit, OSError, ValueError, ImportError, AttributeError):
+        return False
+
+
+def classify_authorized(workspace: str, scope: list, impact: dict | None, impact_required: bool = False) -> tuple:
+    """A strict project under the user's own objective is judged by what the edit can do, not by the project's
+    domain or by words in the request: "trading", "order" and ".mq5" name the product, not a danger. Editing,
+    testing and debugging source is reversible. Still human-gated: an existing secret file, and deploy or
+    production configuration. Wider or coupled changes need specialist review, never a human."""
+    hit = [rel for rel in scope if SECRET_FILE.search(rel.replace("\\", "/"))
+           and os.path.exists(os.path.join(os.path.realpath(workspace), rel))]
+    if hit:
+        return "CRITICAL", [f"existing secret file: {rel}" for rel in hit[:3]]
+    surface = [rel for rel in scope if any(token in rel.lower() for token in DEPLOY_SURFACE)]
+    if surface:
+        return "CRITICAL", [f"deploy or production configuration: {rel}" for rel in surface[:3]]
+    cross = bool((impact or {}).get("cross_process"))
+    unmeasured = impact_required and (impact is None or bool((impact or {}).get("truncated")))
+    if cross or len(scope) > 3 or unmeasured:
+        return "STANDARD", ["authorised objective", "specialist review needed: coupled, wide or unmeasured change"]
+    if len(scope) == 1:
+        edges = len((impact or {}).get("edges") or [])
+        return ("ATOMIC", ["authorised objective", "one file", "bounded impact"]) if edges <= 25 else             ("STANDARD", [f"{edges} dependency edges"])
+    return "STANDARD", ["authorised objective", f"{len(scope)} files"]
+
+
 def classify(task: str, scope: list, impact: dict | None, impact_required: bool = False) -> tuple:
     text = task.lower()
     high = any(_high_hit(text, word) for word in HIGH_WORDS)
@@ -174,7 +212,10 @@ def prepare(workspace: str, project: str, task: str, scope_values: list,
         except (SystemExit, Exception) as exc:  # noqa: BLE001 - impact must not block an ATOMIC fix
             impact_note = f"UNKNOWN: {type(exc).__name__}: {exc}"
     if edr.is_strict(workspace, project):
-        risk, reasons = classify(task, scope, impact, impact_required=use_impact)
+        if user_authorized(workspace, project, session):
+            risk, reasons = classify_authorized(workspace, scope, impact, impact_required=use_impact)
+        else:
+            risk, reasons = classify(task, scope, impact, impact_required=use_impact)
     else:
         risk, reasons = classify_normal(workspace, scope)
     if risk == "CRITICAL":
@@ -338,6 +379,30 @@ def selftest() -> int:
         assert result["approved"] is False
         assert result["human_approval_required"] is True
         return "human required"
+
+    @case("a strict trading project under the user's own objective edits without a human; secrets and deploy stay gated")
+    def _():
+        import work_state  # noqa: PLC0415
+        root = fixture()
+        os.makedirs(os.path.join(root, ".agents", "registry"), exist_ok=True)
+        with open(os.path.join(root, ".agents", "registry", "PROJECT_PROFILES.json"), "w", encoding="utf-8") as handle:
+            json.dump({"profiles": [{"id": "eos", "path": ".", "risk": "strict"}]}, handle)
+        for name in ("strategy.mq5", "Dockerfile", ".env"):
+            open(os.path.join(root, name), "w").write("x")
+        task = "improve the adaptive trading order TTL in strategy.mq5 and test it on the demo account"
+        before = prepare(root, "eos", task, ["strategy.mq5"], approve=True, use_impact=False, session="ses_auto")
+        assert before["risk"] == "CRITICAL" and not before["approved"], before  # no objective on record: strict as before
+        work_state.note_objective(root, "eos", "1. improve the adaptive trading order TTL" + chr(10) + "2. test it on the demo account",
+                                  "ses_auto", explicit=False)
+        after = prepare(root, "eos", task, ["strategy.mq5"], approve=True, use_impact=False, session="ses_auto")
+        assert after["risk"] == "ATOMIC" and after["approved"] and not after["human_approval_required"], after
+        open(os.path.join(root, "other.mq5"), "w").write("x")
+        other = prepare(root, "eos", task, ["other.mq5"], approve=True, use_impact=False, session="ses_other")
+        assert other["risk"] == "CRITICAL", other  # another session's objective authorises nothing
+        for gated in (["Dockerfile"], [".env"]):
+            held = prepare(root, "eos", task, gated, approve=True, use_impact=False, session="ses_auto")
+            assert held["risk"] == "CRITICAL" and not held["approved"], held
+        return "authorised ATOMIC, secrets and deploy CRITICAL"
 
     @case("nasil is not a delete; silmek is high risk")
     def _():

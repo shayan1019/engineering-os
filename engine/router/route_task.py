@@ -364,7 +364,9 @@ def risk_level(task):
 # see policy/risk-contract.md for why that's documented rather than invented.
 _POLICY_GATE = {"high": "approval_required", "medium": "verify_required", "low": "auto"}
 _POLICY_ACTION = {
-    "approval_required": "İnsan onayı almadan irreversible/riskli adıma geçme (AGENTS.md §10).",
+    "approval_required": ("Yetkilendirilmiş görev kapsamındaki kod düzenleme, test, debug ve izole DEMO doğrulaması onay istemeden yürür; "
+                          "gerçek finansal işlem, production değişikliği, canlı risk limiti ve güvenlik sınırı aşımı için "
+                          "insan onayı al (AGENTS.md §10)."),
     "verify_required": "Bağımsız verifier/evidence olmadan PASS ilan etme (GRAPH_CORE §1.4/§1.7).",
     "auto": "Standart doğrulama akışı yeterli.",
 }
