@@ -70,3 +70,15 @@ is available.
   orchestrator execution is claimed.
 - The secret scanner is a heuristic, not a guarantee.
 - No desktop UI is included.
+
+## Long-horizon scenarios
+
+These run in `engine/tools/test_ceo.py` and are part of CI. None names a project.
+
+| Scenario | What must hold |
+| --- | --- |
+| Task drift | An agent repeats earlier research and offers a keep-current decision without the comparison the item asks for. The message touches no open item, so the gate classes it `off_objective` and the CEO delegates; the decision alone cannot tick the item. |
+| Wrong closure | Evidence about the EOS product (install, doctor, manifest) cannot tick or close an objective that is not about EOS. Evidence for one item cannot tick another. A session that does not own the objective cannot tick, close, block or abandon it. |
+| Correction | A wrong tick or closure is undone with `objective reopen --reason`; the earlier evidence, author and time stay in `reopened` and in the append-only log. A resumed session takes over with `objective claim --reason`. |
+| Progress | An item ticked with evidence that belongs to it is progress. Research, edits, test runs and recorded decisions are not progress on their own. |
+| Stop | A short message that starts with a stop word ends the chain and abandons the owner's objective; a stop word inside a work request does not. |
