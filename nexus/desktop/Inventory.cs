@@ -1115,6 +1115,19 @@ namespace Eos.Nexus
                     if (current != null)
                         sb.AppendLine("  " + t("Current", "Güncel") + "  " + Num(current, "done") + "/" + Num(current, "items")
                             + " " + t("items done", "öğe tamam") + " · " + Wire.String(current, "workState"));
+                    var gate = Obj(current, "gate");
+                    if (gate != null)
+                    {
+                        sb.AppendLine("  " + t("Completion gate", "Tamamlama kapısı") + "  " + t("rounds without progress", "ilerlemesiz tur") + " "
+                            + Num(gate, "stalls") + " · " + t("tests", "test") + " " + Wire.String(gate, "tests")
+                            + (Wire.Bool(gate, "ended") ? " · " + t("chain ended", "zincir bitti") : ""));
+                        string specialist = Wire.String(gate, "specialist");
+                        if (specialist.Length > 0)
+                            sb.AppendLine("  " + t("CEO", "CEO") + "  " + specialist + " (" + Wire.String(gate, "reason") + ") · "
+                                + (Wire.String(gate, "delegation") == "ran" ? t("started by the host", "host başlattı") : t("requested, not seen started", "istendi, başladığı görülmedi")));
+                    }
+                    string blocker = Wire.String(current, "blocker");
+                    if (blocker.Length > 0) sb.AppendLine("  " + t("Blocker", "Engel") + "  " + blocker);
                     sb.AppendLine("  " + t("Ledger integrity", "Defter bütünlüğü") + "  " + Wire.String(objectives, "integrity")
                         + " (" + t("not checked by NEXUS", "NEXUS denetlemez") + ")");
                 }

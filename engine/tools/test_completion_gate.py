@@ -131,7 +131,8 @@ class Progress(unittest.TestCase):
         reason, verdict = self.decide(True, "x")
         self.assertEqual(verdict, "block")
         self.assertIn("No progress since the last continuation", reason)
-        self.assertIn("specialist", reason)
+        self.assertIn("CEO", reason)
+        self.assertIn("subagent_type", reason)
 
     def test_real_progress_keeps_the_chain_alive(self):
         self.decide(False)

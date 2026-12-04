@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""EOS CEO: coordination decisions taken from evidence, not from the agent's own account.
+
+The completion gate asks this module one question when a turn tries to end with open work: what is
+actually wrong, and who should look at it? The answer is a class, a specialist from the existing
+agent set and a brief. The host performs the delegation (a hook cannot start an agent); the next round
+checks the host's own subagent events to see whether the specialist really ran, and escalates to a
+different one when it did not help.
+
+Evidence used, all of it observable:
+  * the transcript tail: the last test run and whether it failed, and whether the closing message
+    repeats an earlier one (a repeated diagnosis);
+  * the files the objective touched, compared after whitespace and blank-line normalisation, so a
+    cosmetic edit is not progress;
+  * ticked and added items and recorded decisions;
+  * SubagentStart events in the NEXUS stream for this session.
+
+Classes -> specialist: failing_tests -> bug-hunter, repeated_diagnosis -> architect,
+claimed_done -> verifier, cosmetic_changes -> reviewer, no_progress -> researcher.
+A specialist already tried for this objective is skipped, so the same advice is never repeated.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+
+SPECIALIST = {
+    "failing_tests": ("bug-hunter", "Find why the failing test fails. Give at least three falsifiable hypotheses, "
+                      "test them with the smallest runs, and name the one cause with evidence."),
+    "repeated_diagnosis": ("architect", "The same diagnosis keeps coming back without a fix. Propose one materially "
+                           "different approach (not a variation), its blast radius and how to verify it."),
+    "claimed_done": ("verifier", "The work is claimed finished but open items or evidence are missing. Verify each "
+                     "open item against the files and a real test run and return PASS, FAIL or BLOCKED per item."),
+    "cosmetic_changes": ("reviewer", "Recent edits changed formatting only. Review what is still unimplemented and "
+                         "list the concrete missing change per open item."),
+    "no_progress": ("researcher", "Nothing measurable moved. Establish what the open items need that is not yet "
+                    "known (APIs, files, constraints) and return the facts, with sources."),
+}
+FALLBACK_ORDER = ("bug-hunter", "architect", "verifier", "reviewer", "researcher")
+CLASS_ORDER = ("failing_tests", "repeated_diagnosis", "claimed_done", "cosmetic_changes", "no_progress")
+FAIL_MARK = re.compile(r"(?:\bFAILED\b|\b\d+ failed\b|Traceback \(most recent|AssertionError|\bFAIL:|\bERROR:|"
+                       r"error TS\d+|npm ERR!|cargo test.*FAILED|exit code [1-9])", re.I)
+PASS_MARK = re.compile(r"(?:\bOK\b\s*$|\b\d+ passed\b|\ball tests passed\b|\b0 failed\b|test result: ok)", re.I | re.M)
+DONE_WORDS = re.compile(r"(?:\bdone\b|\bcompleted?\b|\bfinished\b|tamamlad|bitirdi|hepsi ge[cç]ti|\ball (?:items|steps) )", re.I)
+MAX_TRANSCRIPT = 262144
+MAX_FILES = 50
+MAX_FILE_BYTES = 1 << 20
+
+
+def shingles(text: str) -> set:
+    words = re.findall(r"[a-z0-9_]+", text.lower())
+    if len(words) < 3:
+        return {" ".join(words)} if words else set()
+    return {" ".join(words[i:i + 3]) for i in range(len(words) - 2)}
+
+
+def similarity(a: str, b: str) -> float:
+    left, right = shingles(a), shingles(b)
+    if not left or not right:
+        return 0.0
+    return len(left & right) / len(left | right)
+
+
+def tail_entries(path: str) -> list:
+    """The last transcript entries (JSON lines), bounded. Unreadable evidence is an empty list."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - MAX_TRANSCRIPT))
+            rows = handle.read().decode("utf-8", "replace").splitlines()
+    except (OSError, TypeError, ValueError):
+        return []
+    out = []
+    for row in rows[1:] if len(rows) > 1 else rows:
+        try:
+            value = json.loads(row)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            out.append(value)
+    return out[-60:]
+
+
+def tool_results(entries: list) -> list:
+    results = []
+    for entry in entries:
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "tool_result":
+                body = part.get("content")
+                if isinstance(body, list):
+                    body = " ".join(str(x.get("text", "")) for x in body if isinstance(x, dict))
+                results.append(str(body or ""))
+    return results
+
+
+def test_state(entries: list) -> tuple:
+    """("failing" | "passing" | "unknown", excerpt) from the most recent tool result that looks like a test run."""
+    for body in reversed(tool_results(entries)):
+        failed, passed = FAIL_MARK.search(body), PASS_MARK.search(body)
+        if failed and not (passed and passed.start() > failed.start()):
+            return "failing", re.sub(r"\s+", " ", body[-400:]).strip()
+        if passed:
+            return "passing", ""
+    return "unknown", ""
+
+
+def normalised_digest(root: str, files: list) -> str:
+    """One hash of the touched files with whitespace and blank lines removed: formatting is not progress."""
+    digest = hashlib.sha256()
+    for relative in sorted(set(str(f) for f in files))[:MAX_FILES]:
+        path = Path(relative)
+        if not path.is_absolute():
+            path = Path(root) / relative
+        try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        compact = "\n".join(re.sub(r"\s+", " ", line).strip() for line in text.splitlines() if line.strip())
+        digest.update(str(path).encode("utf-8", "replace") + b"\0" + compact.encode("utf-8", "replace") + b"\0")
+    return digest.hexdigest()[:16]
+
+
+def raw_digest(root: str, files: list) -> str:
+    digest = hashlib.sha256()
+    for relative in sorted(set(str(f) for f in files))[:MAX_FILES]:
+        path = Path(relative) if Path(relative).is_absolute() else Path(root) / relative
+        try:
+            digest.update(path.read_bytes()[:MAX_FILE_BYTES])
+        except OSError:
+            continue
+    return digest.hexdigest()[:16]
+
+
+def classify(signals: dict) -> str:
+    """The most specific thing that is wrong, in a fixed priority."""
+    if signals.get("tests") == "failing":
+        return "failing_tests"
+    if signals.get("repeated"):
+        return "repeated_diagnosis"
+    if signals.get("claimed_done"):
+        return "claimed_done"
+    if signals.get("cosmetic"):
+        return "cosmetic_changes"
+    return "no_progress"
+
+
+def choose(klass: str, tried: list) -> tuple:
+    """(class, specialist, brief). A specialist already tried is replaced by the next one in the order."""
+    name, brief = SPECIALIST[klass]
+    if name in tried:
+        for alt_class in CLASS_ORDER:
+            alt, alt_brief = SPECIALIST[alt_class]
+            if alt not in tried:
+                return alt_class, alt, alt_brief
+        return klass, "", ""  # every specialist was tried: nothing new to delegate
+    return klass, name, brief
+
+
+def delegation_ran(events_path: str, specialist: str, since: str) -> bool:
+    """Did the host start this specialist after `since`? Read from the NEXUS stream, not from the agent."""
+    try:
+        with open(events_path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - MAX_TRANSCRIPT))
+            rows = handle.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for row in rows:
+        try:
+            event = json.loads(row)
+        except ValueError:
+            continue
+        if (isinstance(event, dict) and event.get("kind") == "agent.started"
+                and event.get("agent") == specialist and str(event.get("ts", "")) >= since):
+            return True
+    return False
+
+
+def brief_text(klass: str, specialist: str, brief: str, objective: dict, excerpt: str) -> str:
+    pending = [item["text"] for item in objective.get("items", []) if isinstance(item, dict) and not item.get("done")]
+    items = "; ".join(text[:90] for text in pending[:4])
+    evidence = f" Last failing output: {excerpt[:240]}" if excerpt else ""
+    return (f"CEO ({klass.replace('_', ' ')}): delegate now with the Agent tool, subagent_type \"{specialist}\". "
+            f"Brief: {brief} Open items: {items}.{evidence} Merge the result into this objective: act on its "
+            "finding, then record progress with `objective checkpoint` (tick, `--add` newly found work, or "
+            "`--next`). Do not repeat your earlier analysis.")

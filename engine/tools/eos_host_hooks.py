@@ -101,7 +101,7 @@ def context(host):
     routes = "Use `eos route` for task-level project, skill and specialist selection when needed."
     # Start, resume, compaction and model switch all arrive here: the ledger is re-offered each time.
     project = owned_objective(root, event.get("session_id"))[0] or route_project(root, event)
-    ledger = ledger_lines(root, project, closed=3)
+    ledger = ledger_lines(root, project, closed=3, session=str(event.get("session_id") or ""))
     forget_ledger_seen(root, project, str(event.get("session_id") or ""))
     if ledger:
         routes += "\n<eos-ledger>\n" + "\n".join(ledger) + "\n</eos-ledger>"
@@ -223,7 +223,7 @@ def route_project(root, event):
     return nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id")) or ""
 
 
-def ledger_lines(root, project, closed=2):
+def ledger_lines(root, project, closed=2, session=""):
     """The project's durable state: the open objective and what was recently delivered."""
     if not project:
         return []
@@ -234,6 +234,11 @@ def ledger_lines(root, project, closed=2):
         if objective:
             lines.extend(_line(line, 240) for line in work_state.objective_lines(objective)[:12])
             lines.append("next: " + _line(work_state.derived_next(objective), 240))
+            tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "work_state.py").replace("\\", "/")
+            lines.append(f"track it: `python {tool} objective checkpoint --project {project} "
+                         f"--session {session or '<session id>'} --done N --next <text>` after each item "
+                         "(`--add <item>` for work you discover); finish with `objective done --evidence <test "
+                         "output or gate artifact>`; a real blocker: `objective block --reason <text>`.")
         for item in work_state.recent_closed(str(root), project, closed):
             lines.append(_line(f"delivered earlier ({item['status']}, {item['at'][:10]}): {item['task']}"
                                + (f" | evidence: {item['evidence']}" if item["evidence"] else ""), 330))
@@ -263,10 +268,43 @@ def forget_ledger_seen(root, project, session):
         pass
 
 
+WORK_VERBS = re.compile(r"\b(implement|build|create|fix|add|refactor|write|develop|migrate|deploy|debug|test|"
+                        r"geli[sş]tir|d[uü]zelt|ekle|yaz|olu[sş]tur|uygula|implementasyon|hata)\w*", re.I)
+
+
+def objective_wanted(task):
+    """A numbered multi-step request, or a long request that asks for engineering work. A question or
+    a short instruction is not an objective: the gate must not hold a conversation open."""
+    import work_state  # noqa: PLC0415
+    if work_state.is_multi_step(task):
+        return "multi"
+    words = task.split()
+    return "single" if len(words) >= 25 and WORK_VERBS.search(task) else ""
+
+
+def open_objective_for_prompt(root, project, task, session):
+    """Open or advance the durable objective from the user's own message. Claude Code and Codex have
+    no write-time recorder, so without this the Stop gate would have nothing to hold the turn to."""
+    if not (project and session):
+        return
+    try:
+        import work_state  # noqa: PLC0415
+        kind = objective_wanted(task)
+        if not kind:
+            return
+        handle, path, token = work_state.acquire_lock(str(root), project, session, session, timeout=3)
+        try:
+            work_state.note_objective(str(root), project, task, session, explicit=(kind == "single"))
+        finally:
+            work_state.release_lock(handle, path, token)
+    except (OSError, ValueError, SystemExit):
+        pass
+
+
 def ledger_for_prompt(root, project, session):
     """The full ledger once, then one line while it is unchanged: a long session must not
     carry the same few KB on every prompt. Session start and any change re-offer it in full."""
-    lines = ledger_lines(root, project)
+    lines = ledger_lines(root, project, session=session)
     if not lines or not project or not session:
         return lines
     fingerprint = hashlib.sha256("\n".join(lines).encode("utf-8", "replace")).hexdigest()[:16]
@@ -373,6 +411,7 @@ def prompt(host):
                      "user's yes first. Never download a skill the catalog already covers.")
     if specialists:
         lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
+    open_objective_for_prompt(root, project, task, session_key)
     lines.extend(ledger_for_prompt(root, project, session_key))
     lines.append("</eos-route>")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
@@ -486,35 +525,93 @@ def write_gate(root, project, value):
         return False
 
 
-def gate_decision(root, project, objective, session, event, last_prompt=""):
-    """(reason, verdict). verdict: block | stalled | allow. A continuation is repeated only while
-    it keeps producing progress: two in a row with no new ticks, files or decisions, or the same
-    closing message again, end the chain so the agent cannot burn tokens in a loop."""
+LAST_DECISION = {}
+
+
+def events_file(root, host, session):
+    digest = nexus_event.workspace_digest(root)
+    stream = nexus_event.opaque(str(session or ""))
+    if not stream:
+        return ""
+    return str(Path(ep.EOS_HOME) / "evidence" / "nexus" / digest / f"{host}-{stream}.jsonl")
+
+
+def gate_decision(root, project, objective, session, event, last_prompt="", host="claude"):
+    """(reason, verdict). verdict: block | stalled | unavailable | allow.
+
+    A continuation repeats only while it makes progress, and the CEO decides what to say each round.
+    Progress is ticked or added items, a recorded decision, a test run that went from failing to
+    passing, or a change to the touched files that survives whitespace and blank-line normalisation.
+    Two rounds in a row without it, or the same diagnosis again, end the chain."""
+    import ceo  # noqa: PLC0415
+    LAST_DECISION.clear()
     base = stop_reason(objective, session, last_prompt)
     if not base:
         return "", "allow"
     state = read_gate(root, project)
-    signature = progress_signature(objective)
+    session_text = str(session)
+    objective_id = str(objective.get("created_at") or "")
+    mine = state.get("session") == session_text and state.get("objective") == objective_id
+    files = objective.get("files") or []
+    normalised, raw = ceo.normalised_digest(str(root), files), ceo.raw_digest(str(root), files)
+    tests, excerpt = ("unknown", "")
+    if event.get("transcript_path"):
+        tests, excerpt = ceo.test_state(ceo.tail_entries(str(event.get("transcript_path"))))
     spoken = str(event.get("last_assistant_message") or "").strip()
-    # An absent message is "unknown", never "the same message again".
-    message = hashlib.sha256(spoken.encode("utf-8", "replace")).hexdigest()[:16] if spoken else ""
+    earlier = [str(x) for x in (state.get("recent") or [])][-3:] if mine else []
+    repeated = bool(spoken) and any(ceo.similarity(spoken, old) >= 0.8 for old in earlier)
+    signature = [*progress_signature(objective)[:2], len(objective.get("decisions") or []), normalised,
+                 tests == "passing"]
     continuing = bool(event.get("stop_hook_active"))
-    stalls = int(state.get("stalls") or 0) if continuing and state.get("session") == str(session) else 0
-    if continuing:
-        repeated = bool(message) and state.get("message") == message
+    stalls = int(state.get("stalls") or 0) if continuing and mine else 0
+    if continuing and mine:
         stalls = stalls + 1 if (state.get("signature") == signature or repeated) else 0
+    delegation = dict(state.get("delegation") or {}) if mine else {}
+    tried = list(state.get("tried") or []) if mine else []
+    note = ""
+    if delegation and not delegation.get("ran"):
+        events = events_file(root, host, session)
+        if events and ceo.delegation_ran(events, delegation.get("specialist", ""), str(delegation.get("since", ""))):
+            delegation["ran"] = True
+            LAST_DECISION["delegation"] = "ran"
+            note = (f"CEO: {delegation['specialist']} ran; merge its finding now instead of analysing again.")
+        else:
+            LAST_DECISION["delegation"] = "ignored" if stalls else "pending"
+    recent = (earlier + ([spoken[:1200]] if spoken else []))[-3:]
+    new_state = {"session": session_text, "objective": objective_id, "signature": signature, "stalls": stalls,
+                 "recent": recent, "tried": tried, "delegation": delegation, "tests": tests,
+                 "raw": raw, "cosmetic": bool(mine and state.get("raw") not in (None, raw) and
+                                              state.get("signature", [None] * 4)[3] == normalised)}
     if stalls >= GATE_MAX_STALLS:
-        saved = write_gate(root, project, {"session": str(session), "signature": signature, "stalls": 0,
-                                           "message": message, "stalled_at": datetime_now()})
+        new_state.update(stalls=0, stalled_at=datetime_now(), ended="no progress after CEO coordination")
+        saved = write_gate(root, project, new_state)
         return "", ("stalled" if saved else "unavailable")
-    if not write_gate(root, project, {"session": str(session), "signature": signature, "stalls": stalls,
-                                      "message": message}):
+    klass = ""
+    if tests == "failing":
+        klass = "failing_tests"
+    elif stalls >= 1 or repeated or new_state["cosmetic"]:
+        signals = {"tests": tests, "repeated": repeated, "cosmetic": new_state["cosmetic"],
+                   "claimed_done": bool(ceo.DONE_WORDS.search(spoken))}
+        klass = ceo.classify(signals)
+    if klass and not (delegation and not delegation.get("ran") and not stalls):
+        klass, specialist, brief = ceo.choose(klass, tried)
+        if specialist:
+            tried.append(specialist)
+            delegation = {"specialist": specialist, "class": klass, "since": datetime_now(), "ran": False}
+            new_state.update(tried=tried, delegation=delegation)
+            LAST_DECISION.update(klass=klass, specialist=specialist)
+            base += "\n" + ceo.brief_text(klass, specialist, brief, objective, excerpt)
+    elif delegation and not delegation.get("ran") and stalls:
+        base += (f"\nCEO: {delegation.get('specialist')} was requested but never started. Start it with the "
+                 "Agent tool now, or record why it cannot run with `objective block --reason`.")
+    if note:
+        base += "\n" + note
+    if stalls:
+        base += ("\nNo progress since the last continuation (no item ticked, no recorded decision, no real change "
+                 "to the files, no failing-to-passing test). Do not repeat the same analysis.")
+    if not write_gate(root, project, new_state):
         # Without a persisted counter the stall bound would silently vanish: do not keep blocking.
         return "", "unavailable"
-    if stalls:
-        base += ("\nNo progress since the last continuation (no item ticked, file written or decision "
-                 "recorded). Do not repeat the same analysis: change the approach, delegate to a fitting "
-                 "specialist, or record the real blocker with `objective block --reason`.")
     return base, "block"
 
 
@@ -553,12 +650,18 @@ def stop(host):
             last = host_guard.task_for(str(event.get("session_id") or ""))
         except (OSError, ImportError):
             pass
-        reason, verdict = gate_decision(root, project, objective, event.get("session_id"), event, last)
+        reason, verdict = gate_decision(root, project, objective, event.get("session_id"), event, last, host)
     except Exception:  # noqa: BLE001 - a gate that cannot decide must let the turn end
         return
     session = nexus_event.opaque(event.get("session_id"))
     if verdict == "stalled" and session:
         nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_stalled")
+    if session and LAST_DECISION.get("specialist"):
+        nexus_event.emit(root, f"{host}-{session}", host, "ceo.decision", agent=LAST_DECISION["specialist"],
+                         reason=LAST_DECISION.get("klass", "no_progress").replace("_", "-"))
+    if session and LAST_DECISION.get("delegation") in ("ran", "ignored"):
+        nexus_event.emit(root, f"{host}-{session}", host,
+                         "ceo.delegation_ran" if LAST_DECISION["delegation"] == "ran" else "ceo.delegation_ignored")
     if verdict == "unavailable" and session:
         nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_unavailable")
     if verdict != "block":

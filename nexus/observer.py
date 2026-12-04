@@ -741,6 +741,21 @@ def project_ledger(project: Project, cache: dict, digests: dict | None = None) -
                     counts["inProgress"] += 1
                 if current is None:
                     current = {"items": min(len(items), 96), "done": done, "workState": flow or "unknown"}
+                    gate = read_small_json(folder / "gate.json") or {}
+                    delegation = gate.get("delegation") if isinstance(gate.get("delegation"), dict) else {}
+                    if gate:
+                        # Facts the completion gate recorded; absent keys stay absent, nothing is invented.
+                        current["gate"] = {
+                            "stalls": int(gate.get("stalls") or 0) if str(gate.get("stalls") or 0).isdigit() else 0,
+                            "tests": word(gate.get("tests")) or "unknown",
+                            "specialist": word(delegation.get("specialist")) or "",
+                            "reason": word(delegation.get("class")) or "",
+                            "delegation": ("ran" if delegation.get("ran") is True else "requested") if delegation else "",
+                            "tried": [word(x) for x in (gate.get("tried") or [])[:6] if word(x)],
+                            "ended": bool(gate.get("ended")),
+                        }
+                    if isinstance(objective.get("blocked"), dict):
+                        current["blocker"] = word(str(objective["blocked"].get("reason", ""))[:60]) or "recorded"
             elif status in ("done", "closed", "completed"):
                 counts["completed"] += 1
             elif status == "abandoned":
