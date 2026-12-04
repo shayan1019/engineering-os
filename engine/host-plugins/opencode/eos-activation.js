@@ -977,6 +977,7 @@ function forgetContinuation(session) {
 // for the user: only a message the plugin did not send clears the chain, the abort and the budget.
 function onUserTurn(session) {
   if (continuation.pending.delete(session)) return
+  spoken.text.delete(String(session))
   continuation.aborted.delete(session)
   continuation.active.delete(session)
   continuation.total.delete(session)

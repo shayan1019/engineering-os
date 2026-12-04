@@ -60,6 +60,23 @@ namespace Eos.Nexus
                             Environment.Exit(4);
                         };
                     }
+                    if (options.SmokeSeconds == 0)
+                    {
+                        // An unexpected error in one handler must leave a stack trace and not take the window down:
+                        // the cause is written next to the settings and the UI keeps running on its last good state.
+                        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                        Application.ThreadException += (sender, failure) =>
+                        {
+                            try
+                            {
+                                var log = Path.Combine(options.Home, "nexus-crash.log");
+                                if (File.Exists(log) && new FileInfo(log).Length > (512 << 10)) File.Delete(log);
+                                File.AppendAllText(log, DateTime.UtcNow.ToString("o") + " " + failure.Exception + Environment.NewLine);
+                            }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        };
+                    }
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
                     using (var channel = new InstanceChannel(name, user))

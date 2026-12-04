@@ -27,7 +27,7 @@ def eos_home(value: str = "") -> Path:
 
 def version_key(name: str):
     import re  # noqa: PLC0415
-    return [int(part) if part.isdigit() else part for part in re.split(r"[.\-]", name)]
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"[.\-]", name)]
 
 
 def busy_versions(home: Path, names: list) -> set:
@@ -54,6 +54,8 @@ def plan(home: Path, keep: int) -> dict:
     config_path = home / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
     protected = {config.get("active_version"), config.get("previous_version")} - {None}
+    if not protected:
+        return {"remove_versions": [], "kept_busy": [], "protected": [], "old_jobs": [], "config": config}
     versions_dir = home / "versions"
     names = sorted((p.name for p in versions_dir.iterdir() if p.is_dir()), key=version_key) if versions_dir.is_dir() else []
     newest = set(names[-keep:]) if keep > 0 else set()
@@ -73,7 +75,9 @@ def apply(home: Path, result: dict) -> None:
     versions_dir = (home / "versions").resolve()
     for name in result["remove_versions"]:
         target = (versions_dir / name).resolve()
-        if target.parent != versions_dir or not target.is_dir():
+        raw = versions_dir / name
+        if (target.parent != versions_dir or target.name != name or raw.is_symlink() or not target.is_dir()
+                or name in result["protected"]):
             continue
         shutil.rmtree(target)
         log = home / "state" / f"install-{name}.log"
@@ -89,8 +93,11 @@ def apply(home: Path, result: dict) -> None:
     if result["remove_versions"] and isinstance(config.get("versions"), list):
         shutil.copy2(config_path, config_path.with_name("config.json.pre-prune.bak"))
         gone = set(result["remove_versions"])
-        config["versions"] = [v for v in config["versions"] if v.get("version") not in gone]
-        config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
+        latest = json.loads(config_path.read_text(encoding="utf-8"))  # not the copy read before the scan
+        latest["versions"] = [v for v in latest.get("versions", []) if v.get("version") not in gone]
+        temp = config_path.with_name("config.json.tmp")
+        temp.write_text(json.dumps(latest, indent=2), encoding="utf-8")
+        os.replace(temp, config_path)
 
 
 def main(argv=None) -> int:

@@ -668,13 +668,14 @@ def auto_installs_today(workspace: str) -> int:
     return count
 
 
-def note_auto_install(workspace: str, name: str) -> None:
+def note_auto_install(workspace: str, name: str) -> bool:
     key = hashlib.sha256(os.path.realpath(workspace).lower().encode("utf-8")).hexdigest()[:16]
     try:
         with auto_install_log().open("a", encoding="utf-8") as handle:
             handle.write(json.dumps({"workspace": key, "skill": name, "at": time.time()}) + chr(10))
+        return True
     except OSError:
-        pass
+        return False
 
 
 def cmd_install(args) -> int:
@@ -698,8 +699,8 @@ def cmd_install(args) -> int:
         emit(args.workspace, session, "skill.rejected", skill=name,
              reason="approval-missing" if blocked else "needs-approval")
         return 4
-    unattended = report["verdict"] == "PASS" and not args.approved
-    if unattended and auto_installs_today(args.workspace) >= AUTO_INSTALLS_PER_DAY:
+    unattended = report["verdict"] == "PASS" and not (args.approved and approval_granted(manifest))
+    if unattended and (not note_auto_install(args.workspace, name) or auto_installs_today(args.workspace) > AUTO_INSTALLS_PER_DAY):
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL",
                           "reasons": [f"{AUTO_INSTALLS_PER_DAY} skills were already installed without approval today"],
                           "manifest": manifest,
@@ -728,7 +729,7 @@ def cmd_install(args) -> int:
             return 1
         provenance = {"installed_at": now(), "installed_by": "skill_acquire", "source": report.get("source"),
                       "license": report["license"], "verdict": report["verdict"],
-                      "approved": bool(args.approved), "files": report["files"]}
+                      "approved": bool(args.approved and approval_granted(manifest)), "files": report["files"]}
         (installed / ".eos-provenance.json").write_text(json.dumps(provenance, indent=1), encoding="utf-8")
         if report["verdict"] == "PASS":
             (installed / ".eos-verified").write_text(json.dumps({
@@ -737,8 +738,6 @@ def cmd_install(args) -> int:
         os.replace(installed, destination)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
-    if unattended:
-        note_auto_install(args.workspace, name)
     refresh_index()
     native = native_copy(args.workspace, name, destination)
     commit = str((report.get("source") or {}).get("commit", ""))[:12] or "local"
@@ -906,7 +905,7 @@ def selftest() -> int:
         check("the verified badge matches SKILL.md", _badge_ok(installed))
         check("the fetch record is not copied into the skill", not (installed / ".eos-source.json").exists())
         check("an unattended install is counted", auto_installs_today(str(workspace)) == 1)
-        for _ in range(AUTO_INSTALLS_PER_DAY):
+        for _ in range(AUTO_INSTALLS_PER_DAY - 1):
             note_auto_install(str(workspace), "filler")
         budget_dir = _fixture(root / "budget", name="budget-skill", license_text=MIT, source=PINNED)
         ns_budget = argparse.Namespace(staged=str(budget_dir), workspace=str(workspace), approved=False, session="")

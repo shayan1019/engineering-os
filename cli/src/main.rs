@@ -1102,7 +1102,7 @@ fn skills_argv(forwarded: &[String]) -> Vec<String> {
 /// fresh machine.
 /// One installer at a time per user. A second `eos install` (another developer session or a script) is refused
 /// while the first one holds the lock; a lock older than the limit belongs to a dead process and is replaced.
-struct InstallLock(PathBuf);
+struct InstallLock(PathBuf, String);
 
 const INSTALL_LOCK_MAX_AGE_SECS: u64 = 900;
 
@@ -1115,8 +1115,9 @@ impl InstallLock {
         for _ in 0..2 {
             match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
-                    let _ = writeln!(file, "pid {} command eos install", std::process::id());
-                    return Ok(InstallLock(path));
+                    let token = format!("pid {} command eos install", std::process::id());
+                    let _ = writeln!(file, "{token}");
+                    return Ok(InstallLock(path, token));
                 }
                 Err(_) => {
                     let age = fs::metadata(&path)
@@ -1143,7 +1144,10 @@ impl InstallLock {
 
 impl Drop for InstallLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        // Only the holder removes the lock: one that was replaced after going stale belongs to someone else.
+        if fs::read_to_string(&self.0).map(|t| t.trim() == self.1).unwrap_or(false) {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 }
 
