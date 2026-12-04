@@ -262,6 +262,10 @@ class Identity(unittest.TestCase):
             self.assertIsNotNone(ws.open_objective(tmp, "p"))
             hooks.open_objective_for_prompt(tmp, "q", "what time is it", "s1")
             self.assertIsNone(ws.open_objective(tmp, "q"))
+            hooks.abandon_on_stop(tmp, "p", "Dur, bu işi bırak.", "other-session")
+            self.assertIsNotNone(ws.open_objective(tmp, "p"))  # only the owning session's stop counts
+            hooks.abandon_on_stop(tmp, "p", "Dur, bu işi bırak.", "s1")
+            self.assertIsNone(ws.open_objective(tmp, "p"))
 
 
 if __name__ == "__main__":

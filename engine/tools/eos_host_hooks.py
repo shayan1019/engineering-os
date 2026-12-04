@@ -304,7 +304,27 @@ def objective_wanted(task):
     if work_state.is_multi_step(task):
         return "multi"
     words = task.split()
-    return "single" if len(words) >= 25 and WORK_VERBS.search(task) else ""
+    return "single" if len(words) >= 14 and WORK_VERBS.search(task) and not task.rstrip().endswith("?") else ""
+
+
+def abandon_on_stop(root, project, task, session):
+    """The user told the agent to stop: the session's own open objective is recorded as abandoned, so the next
+    request does not inherit it as unfinished work and nothing keeps pulling the session back."""
+    if not (project and session and stop_requested(task)):
+        return
+    try:
+        import argparse as _argparse  # noqa: PLC0415
+        import work_state  # noqa: PLC0415
+        objective = work_state.open_objective(str(root), project)
+        if not objective or not work_state.same_session(objective, session):
+            return
+        with contextlib.redirect_stdout(io.StringIO()):  # cmd_objective takes the writer lease itself
+            work_state.cmd_objective(_argparse.Namespace(
+                workspace=str(root), project=project, action="abandon", session=session, done=[], add=[],
+                evidence="", next="", reason="the user told the agent to stop", task="", file=[], decision="",
+                json=False))
+    except (OSError, ValueError, SystemExit, ImportError):
+        pass
 
 
 def open_objective_for_prompt(root, project, task, session):
@@ -527,6 +547,7 @@ def prompt(host):
         lines.extend(skill_intelligence(root, task, session_key))
     if specialists:
         lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
+    abandon_on_stop(root, project, task, session_key)
     open_objective_for_prompt(root, project, task, session_key)
     lines.extend(ledger_for_prompt(root, project, session_key))
     lines.append("</eos-route>")

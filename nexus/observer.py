@@ -66,6 +66,7 @@ EVENT_STATES = {
     "telemetry.loss": "LOSS",
     "completion.gate_blocked": "BLOCKED", "completion.gate_stalled": "STALLED",
     "completion.gate_unavailable": "UNAVAILABLE", "completion.continued": "CONTINUED",
+    "ceo.decision": "DECIDED", "ceo.delegation_ran": "DELEGATED", "ceo.delegation_ignored": "IGNORED",
 }
 # A producer reason is a short token, never prose: words joined by - or _.
 REASON = re.compile(r"[a-z]{2,16}(?:[-_][a-z0-9]{1,16}){0,3}", re.ASCII)
