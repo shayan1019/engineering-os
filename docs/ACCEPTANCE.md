@@ -82,3 +82,17 @@ These run in `engine/tools/test_ceo.py` and are part of CI. None names a project
 | Correction | A wrong tick or closure is undone with `objective reopen --reason`; the earlier evidence, author and time stay in `reopened` and in the append-only log. A resumed session takes over with `objective claim --reason`. |
 | Progress | An item ticked with evidence that belongs to it is progress. Research, edits, test runs and recorded decisions are not progress on their own. |
 | Stop | A short message that starts with a stop word ends the chain and abandons the owner's objective; a stop word inside a work request does not. |
+
+## Accepted limitations (rc.31)
+
+Each one is known, measured or reasoned about, and does not block delivery.
+
+| Limit | Why it stays |
+| --- | --- |
+| Codex Stop gate needs the user's `/hooks` approval | The host requires it; EOS does not bypass it. The gate is wired and tested against the hook contract, not seen firing in Codex. |
+| OpenCode real-model run | Quota-blocked. Continuation and repeat detection are verified against a real OpenCode server and a stub engine. |
+| A paste with no words of the user's own opens an objective when it reads as a request | The user's own pasted request is a request. A paste that reads as a finished report opens nothing. A host that wraps pastes in another tag defeats the split. |
+| `installs.jsonl`, approval files and the install lock sit in the user's EOS home | An agent that can write there outside the guard can reset the budget; the shell guard and runtime permissions deny agent writes to it, but this is not an OS boundary. |
+| Pre-release versions sort after their final release in `state_prune.py` | Active and previous versions are always kept; only the extra versions retained can differ. |
+| NEXUS frame rate is not measured directly | There is no frame counter; responsiveness (UI message latency, CPU under load) is measured instead. |
+| No automatic deletion of old versions | `state_prune.py` runs only when the user asks, dry run first. |

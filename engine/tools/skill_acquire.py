@@ -637,8 +637,8 @@ def approval_granted(manifest: str, workspace: str = "") -> bool:
         return False
     try:
         record = json.loads(approval_path(manifest).read_text(encoding="utf-8"))
-        if workspace and record.get("workspace") and os.path.realpath(str(record["workspace"])).lower() != os.path.realpath(workspace).lower():
-            return False  # the yes was given for another workspace
+        if workspace and os.path.realpath(str(record.get("workspace") or "<none>")).lower() != os.path.realpath(workspace).lower():
+            return False  # no workspace on record, or a different one
         return time.time() - float(record.get("granted_at", 0)) < APPROVAL_SECONDS
     except (OSError, ValueError, TypeError):
         return False

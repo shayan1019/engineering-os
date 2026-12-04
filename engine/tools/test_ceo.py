@@ -329,6 +329,9 @@ class SkillIntelligence(unittest.TestCase):
             self.assertTrue(hooks.record_user_approval("C:/ws", "Evet", "s1"))
             self.assertTrue(skill_acquire.approval_granted("B" * 64))
             self.assertFalse(skill_acquire.approval_granted("C" * 64))  # other content is not covered
+            started = __import__("time").time()
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes" + " " * 50000 + "x", "s1"))
+            self.assertLess(__import__("time").time() - started, 1)
             self.assertTrue(skill_acquire.approval_granted("B" * 64, "C:/ws"))
             self.assertFalse(skill_acquire.approval_granted("B" * 64, "C:/another-workspace"))  # bound to its workspace
         finally:

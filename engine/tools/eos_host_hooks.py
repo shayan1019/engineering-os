@@ -410,14 +410,14 @@ def skill_job_lines(result, root):
     return []
 
 
-AFFIRMATIVE = re.compile(r"^\W*(?:yes|yep|yeah|evet|olur|onay(?:l[ıi]yorum)?|kur|kurabilirsin|"
-                         r"install(?: it)?|go ahead)\W*(?:please|l[uü]tfen)?\W*$", re.I)
+AFFIRMATIVE = re.compile(r"^\W{0,8}(?:yes|yep|yeah|evet|olur|onay(?:l[ıi]yorum)?|kur|kurabilirsin|"
+                         r"install(?: it)?|go ahead)\W{0,8}(?:please|l[uü]tfen)?\W{0,8}$", re.I)
 
 
 def record_user_approval(root, task, session):
     """The user's own short yes, typed in this prompt, releases the newest skill awaiting approval in this
     session. The agent cannot produce a user prompt, so the install command depends on a real answer."""
-    if len((task or "").split()) > 4 or not AFFIRMATIVE.match(task or ""):
+    if len(task or "") > 80 or len((task or "").split()) > 4 or not AFFIRMATIVE.match(task or ""):
         return False
     try:
         import skill_acquire  # noqa: PLC0415
