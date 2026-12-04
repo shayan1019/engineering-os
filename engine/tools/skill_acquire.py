@@ -883,7 +883,7 @@ def _quiet(call, *args):
     return code, out.getvalue(), err.getvalue()
 
 
-def cmd_auto(args) -> int:
+def _auto_inner(args) -> int:
     """Need -> local catalog -> external search -> pinned fetch -> vet -> install, in one bounded run.
 
     The decision tree is the user's policy, not the model's: a PASS from an allowlisted source installs
@@ -935,12 +935,40 @@ def cmd_auto(args) -> int:
               "verdict": verdict.get("verdict")}
     if verdict.get("installed"):
         result["status"] = "installed"
+        result["path"] = verdict.get("path", "")
+        result["native"] = verdict.get("native", "")
     elif verdict.get("verdict") == "NEEDS_APPROVAL":
         result.update(status="needs_approval", reasons=verdict.get("reasons", [])[:6])
     else:
         result.update(status="rejected", reasons=verdict.get("reasons", [])[:6])
     print(json.dumps(result))
     return 0 if verdict.get("installed") else 4
+
+
+JOB_NAME = re.compile(r"[0-9a-f]{16}")
+
+
+def job_path(job: str) -> Path:
+    return state_dir("jobs") / f"{job}.json"
+
+
+def cmd_auto(args) -> int:
+    """_auto_inner, plus a job record so a hook that must return quickly can pick the result up later."""
+    task = sys.stdin.read(8000) if args.task_stdin else args.task
+    args.task, args.task_stdin = task, False
+    code, out, _ = _quiet(_auto_inner, args)
+    sys.stdout.write(out)
+    job = getattr(args, "job", "")
+    if job and JOB_NAME.fullmatch(job):
+        try:
+            tmp = job_path(job).with_suffix(".tmp")
+            tmp.write_text(json.dumps({"finished_at": time.time(), "code": code,
+                                       "result": json.loads(out.strip().splitlines()[-1]) if out.strip() else {}}),
+                           encoding="utf-8")
+            os.replace(tmp, job_path(job))
+        except (OSError, ValueError, IndexError):
+            pass
+    return code
 
 
 def main() -> int:
@@ -951,7 +979,7 @@ def main() -> int:
     common.add_argument("--session", default="")
     p = sub.add_parser("need", parents=[common]); p.add_argument("--task", required=True)
     p = sub.add_parser("search", parents=[common]); p.add_argument("--query", required=True)
-    p = sub.add_parser("auto", parents=[common]); p.add_argument("--task", default=""); p.add_argument("--task-stdin", action="store_true")
+    p = sub.add_parser("auto", parents=[common]); p.add_argument("--task", default=""); p.add_argument("--task-stdin", action="store_true"); p.add_argument("--job", default="")
     p.add_argument("--repo", action="append", default=[])
     p = sub.add_parser("fetch", parents=[common]); p.add_argument("--repo", required=True)
     p.add_argument("--path", required=True); p.add_argument("--ref", default="")

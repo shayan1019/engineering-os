@@ -154,42 +154,98 @@ class GateCoordination(unittest.TestCase):
 
 
 class SkillIntelligence(unittest.TestCase):
-    def run_with(self, payload, raises=None):
-        original = hooks.subprocess.run
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.folder = Path(self.tmp.name)
+        self._dir, self._popen, self._poll = hooks.skill_job_dir, hooks.subprocess.Popen, hooks.SKILL_JOB_POLL_SECONDS
+        hooks.skill_job_dir = lambda: self.folder
+        hooks.SKILL_JOB_POLL_SECONDS = 0.0
+        self.launched = []
 
-        class Done:
-            stdout = json.dumps(payload) if payload is not None else ""
+        class Pipe:
+            def __init__(self, sink):
+                self.sink = sink
 
-        def fake(*args, **kwargs):
-            if raises:
-                raise raises
-            self.sent = kwargs.get("input")
-            return Done()
+            def write(self, data):
+                self.sink.append(data)
 
-        hooks.subprocess.run = fake
-        try:
-            return hooks.skill_intelligence("C:/ws", "make a docx report of the todo list", "s1")
-        finally:
-            hooks.subprocess.run = original
+            def close(self):
+                pass
 
-    def test_pass_installs_and_asks_for_native_loading(self):
-        lines = self.run_with({"status": "installed", "skill": "demo", "source": "o/r@abc"})
+        def fake_popen(argv, **kwargs):
+            self.launched.append(argv)
+            stdin = []
+
+            class Child:
+                pass
+            child = Child()
+            child.stdin = Pipe(stdin)
+            self.stdin = stdin
+            return child
+
+        hooks.subprocess.Popen = fake_popen
+
+    def tearDown(self):
+        hooks.skill_job_dir, hooks.subprocess.Popen, hooks.SKILL_JOB_POLL_SECONDS = self._dir, self._popen, self._poll
+        self.tmp.cleanup()
+
+    def job(self, task="make a docx report of the todo list"):
+        import hashlib
+        return hashlib.sha256(f"C:/ws|{task}".encode()).hexdigest()[:16]
+
+    def finish(self, result):
+        (self.folder / f"{self.job()}.json").write_text(json.dumps({"finished_at": __import__("time").time(),
+                                                                    "result": result}), encoding="utf-8")
+
+    def ask(self):
+        return hooks.skill_intelligence("C:/ws", "make a docx report of the todo list", "s1")
+
+    def test_a_slow_discovery_returns_at_once_and_runs_detached(self):
+        lines = self.ask()
+        self.assertIn("running in the background", lines[0])
+        self.assertEqual(len(self.launched), 1)
+        self.assertIn("--job", self.launched[0])
+        self.assertIn(b"make a docx report", b"".join(self.stdin))  # the task text goes on stdin
+        self.assertNotIn("make a docx report", " ".join(self.launched[0]))
+        self.ask()
+        self.assertEqual(len(self.launched), 1)  # a running job is not started twice
+
+    def test_a_finished_pass_is_reported_once_with_the_read_fallback(self):
+        self.finish({"status": "installed", "skill": "demo", "source": "o/r@abc", "path": "C:/ws/.agents/skills/demo"})
+        lines = self.ask()
         self.assertIn("installed", lines[0])
         self.assertIn("Skill tool", lines[0])
-        self.assertIn("make a docx report", self.sent)  # task text goes on stdin, not the command line
+        self.assertIn("/SKILL.md", lines[0])
+        self.assertEqual(self.ask(), [])
+        self.assertEqual(self.launched, [])
 
     def test_needs_approval_never_installs_and_asks_the_user(self):
-        lines = self.run_with({"status": "needs_approval", "skill": "docx", "source": "o/r@abc",
-                               "reasons": ["script: a.py"], "staged": "C:/x/staging/docx"})
-        self.assertIn("needs the user's approval", lines[0])
-        self.assertIn("do not install without a yes", lines[0])
-        self.assertIn("--approved", lines[0])
+        self.finish({"status": "needs_approval", "skill": "docx", "source": "o/r@abc", "reasons": ["script: a.py"],
+                     "staged": "C:/x/staging/docx"})
+        line = self.ask()[0]
+        self.assertIn("needs the user's approval", line)
+        self.assertIn("do not install without a yes", line)
+        self.assertIn("--approved", line)
 
-    def test_rejected_unavailable_and_failure_continue_without_the_skill(self):
-        self.assertIn("rejected", self.run_with({"status": "rejected", "skill": "x", "reasons": ["secret"]})[0])
-        self.assertIn("unavailable", self.run_with({"status": "unavailable", "detail": ["rate limited"]})[0])
-        self.assertIn("did not finish", self.run_with(None, raises=OSError("boom"))[0])
-        self.assertEqual(self.run_with({"status": "covered"}), [])
+    def test_rejected_and_unavailable_continue_without_the_skill(self):
+        self.finish({"status": "rejected", "skill": "x", "reasons": ["secret"]})
+        self.assertIn("rejected", self.ask()[0])
+        (self.folder / f"{self.job()}.seen.json").unlink()
+        self.finish({"status": "unavailable", "detail": ["rate limited"]})
+        self.assertIn("unavailable", self.ask()[0])
+
+    def test_covered_adds_nothing_and_the_gate_picks_up_a_late_result(self):
+        self.finish({"status": "covered"})
+        self.assertEqual(self.ask(), [])
+        self.assertEqual(hooks.pending_skill_lines("C:/ws"), [])
+        job = self.folder / "aaaaaaaaaaaaaaaa"
+        (self.folder / "aaaaaaaaaaaaaaaa.run").write_text(json.dumps({"workspace": "C:/ws", "session": "s1"}))
+        (self.folder / "aaaaaaaaaaaaaaaa.json").write_text(json.dumps({
+            "finished_at": __import__("time").time(),
+            "result": {"status": "installed", "skill": "late", "source": "o/r@abc", "path": "C:/ws/.agents/skills/late"}}))
+        self.assertIn("late", hooks.pending_skill_lines("C:/ws")[0])
+        self.assertEqual(hooks.pending_skill_lines("C:/ws"), [])
+        self.assertTrue(job.with_suffix(".x").name)
 
 
 class Identity(unittest.TestCase):

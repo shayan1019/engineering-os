@@ -326,37 +326,100 @@ def open_objective_for_prompt(root, project, task, session):
         pass
 
 
-def skill_intelligence(root, task, session):
-    """Need -> catalog -> external search -> vet -> install, decided by skill_acquire.py auto under the user's
-    policy. The task text goes to it on stdin and is matched locally; a slow or failing network never holds the
-    prompt (25 s) and says so instead of guessing."""
-    tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "skill_acquire.py")
-    try:
-        done = subprocess.run([sys.executable, "-B", tool, "auto", "--task-stdin", "--workspace", str(root),
-                               "--session", str(session)], input=task[:8000], capture_output=True, text=True,
-                              timeout=25, encoding="utf-8", errors="replace")
-        result = json.loads(done.stdout.strip().splitlines()[-1]) if done.stdout.strip() else {}
-    except (OSError, ValueError, subprocess.SubprocessError, IndexError):
-        return ["skill intelligence: external discovery did not finish; continue without it."]
+SKILL_JOB_POLL_SECONDS = 3.0
+SKILL_JOB_STALE_SECONDS = 240
+
+
+def skill_job_dir():
+    folder = Path(ep.EOS_HOME) / "state" / "skill-acquire" / "jobs"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def skill_job_lines(result, root):
+    """The one-line advice for a finished acquisition. The verdict comes from skill_acquire.py, not from the model."""
+    tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "skill_acquire.py").replace("\\", "/")
     status = result.get("status")
     skill = _line(result.get("skill") or "", 60)
+    source = _line(result.get("source") or "", 80)
     if status == "installed":
-        return [f"skill intelligence: no catalog skill fit; `{skill}` ({_line(result.get('source'), 80)}) was found, vetted "
-                "(PASS, pinned commit) and installed under .agents/skills. Load it with the Skill tool before using it; "
-                "PASS means the checks found nothing, not that the content is safe."]
+        return [f"skill intelligence: no catalog skill fit; `{skill}` ({source}) was found, vetted (PASS, pinned commit) "
+                "and installed under .agents/skills. Load it with the Skill tool before using it; if the host answers "
+                "unknown skill (it lists skills when a session starts), Read "
+                + _line(result.get("path") or "", 300).replace("\\", "/")
+                + "/SKILL.md and follow it for this task. PASS means the checks found nothing, not that the content is safe."]
     if status == "needs_approval":
-        return [f"skill intelligence: no catalog skill fit; `{skill}` ({_line(result.get('source'), 80)}) needs the user's "
-                f"approval before install: {_line('; '.join(map(str, result.get('reasons', []))), 300)}. Ask the user a "
-                "yes/no question; do not install without a yes. On yes run `python "
-                + tool.replace("\\", "/") + " install " + _line(result.get("staged"), 300).replace("\\", "/")
+        return [f"skill intelligence: no catalog skill fit; `{skill}` ({source}) needs the user's approval before "
+                f"install: {_line('; '.join(map(str, result.get('reasons', []))), 300)}. Ask the user a yes/no question; "
+                f"do not install without a yes. On yes run `python {tool} install "
+                + _line(result.get("staged"), 300).replace("\\", "/")
                 + f" --workspace {str(root).replace(chr(92), '/')} --approved`. Without a yes, deliver without it."]
     if status == "rejected":
-        return [f"skill intelligence: candidate `{skill}` was rejected ({_line('; '.join(map(str, result.get('reasons', []))), 200)}); "
-                "continue without it."]
+        return [f"skill intelligence: candidate `{skill}` was rejected "
+                f"({_line('; '.join(map(str, result.get('reasons', []))), 200)}); continue without it."]
     if status in ("unavailable", "fetch_failed"):
-        return [f"skill intelligence: external discovery unavailable ({_line(' '.join(map(str, result.get('detail') or [])), 160)}); "
-                "continue without it."]
+        return ["skill intelligence: external discovery unavailable "
+                f"({_line(' '.join(map(str, result.get('detail') or [])), 160)}); continue without it."]
     return []
+
+
+def skill_intelligence(root, task, session):
+    """Need -> catalog -> external search -> vet -> install, decided by skill_acquire.py auto under the user's
+    policy. A hook must return within seconds, so the work runs as a detached job: a result that is ready (or
+    arrives within a few seconds) is reported now, otherwise the next prompt or the completion gate reports it.
+    The task text goes to the job on stdin and is matched locally; nothing is sent to any service."""
+    job = hashlib.sha256(f"{root}|{task}".encode("utf-8", "replace")).hexdigest()[:16]
+    try:
+        folder = skill_job_dir()
+        done, seen, running = folder / f"{job}.json", folder / f"{job}.seen.json", folder / f"{job}.run"
+        if seen.is_file():
+            return []
+        if not done.is_file():
+            fresh = running.is_file() and time.time() - running.stat().st_mtime < SKILL_JOB_STALE_SECONDS
+            if not fresh:
+                running.write_text(json.dumps({"workspace": str(root), "session": str(session)}), encoding="utf-8")
+                tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "skill_acquire.py")
+                flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                         | getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
+                child = subprocess.Popen([sys.executable, "-B", tool, "auto", "--task-stdin", "--workspace", str(root),
+                                          "--session", str(session), "--job", job], stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
+                                         close_fds=True)
+                child.stdin.write(task[:8000].encode("utf-8", "replace"))
+                child.stdin.close()
+            deadline = time.time() + SKILL_JOB_POLL_SECONDS
+            while not done.is_file() and time.time() < deadline:
+                time.sleep(0.2)
+        if not done.is_file():
+            return ["skill intelligence: no catalog skill fits; external discovery is running in the background and "
+                    "its verdict will be reported at the next prompt or when the turn ends. Continue meanwhile."]
+        record = json.loads(done.read_text(encoding="utf-8"))
+        os.replace(done, seen)
+        return skill_job_lines(record.get("result") or {}, root)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ["skill intelligence: external discovery did not start; continue without it."]
+
+
+def pending_skill_lines(root):
+    """Verdicts of jobs this workspace started that no prompt has reported yet (read at the completion gate)."""
+    lines = []
+    try:
+        folder = skill_job_dir()
+        for done in sorted(folder.glob("*.json")):
+            if done.name.endswith(".seen.json"):
+                continue
+            run = folder / (done.stem + ".run")
+            owner = json.loads(run.read_text(encoding="utf-8")) if run.is_file() else {}
+            if str(owner.get("workspace")) != str(root):
+                continue
+            record = json.loads(done.read_text(encoding="utf-8"))
+            if time.time() - float(record.get("finished_at") or 0) > 1800:
+                continue
+            os.replace(done, folder / (done.stem + ".seen.json"))
+            lines.extend(skill_job_lines(record.get("result") or {}, root))
+    except (OSError, ValueError):
+        pass
+    return lines[:2]
 
 
 def ledger_for_prompt(root, project, session):
@@ -689,6 +752,10 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     if stalls:
         base += ("\nNo progress since the last continuation (no item ticked, no recorded decision, no real change "
                  "to the files, no failing-to-passing test). Do not repeat the same analysis.")
+    try:
+        base += "".join("\n" + line for line in pending_skill_lines(root))
+    except (OSError, ValueError):
+        pass
     try:
         base += "\n" + record_commands(project, session_text, objective)
     except (ImportError, OSError, ValueError, SystemExit):
