@@ -69,12 +69,13 @@ def tail_entries(path: str) -> list:
     try:
         with open(path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - MAX_TRANSCRIPT))
-            rows = handle.read().decode("utf-8", "replace").splitlines()
+            start = max(0, handle.tell() - MAX_TRANSCRIPT)
+            handle.seek(start)
+            rows = handle.read(MAX_TRANSCRIPT + 1).decode("utf-8", "replace").splitlines()
     except (OSError, TypeError, ValueError):
         return []
     out = []
-    for row in rows[1:] if len(rows) > 1 else rows:
+    for row in rows[1:] if start and len(rows) > 1 else rows:
         try:
             value = json.loads(row)
         except ValueError:
@@ -100,15 +101,81 @@ def tool_results(entries: list) -> list:
     return results
 
 
+SUMMARY_FAILED = re.compile(r"\b(\d+) (?:failed|failures?|errors?)\b", re.I)
+RUNNER = re.compile(r"(?:pytest|unittest|npm (?:run )?test|yarn test|pnpm test|go test|cargo test|jest|vitest|mocha|"
+                    r"dotnet test|mvn.* test|gradle.* test|rspec|phpunit|make test)", re.I)
+
+
+def test_commands(entries: list) -> dict:
+    """tool_use id -> command, for the shell calls that look like a test runner."""
+    found = {}
+    for entry in entries:
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "tool_use":
+                command = str((part.get("input") or {}).get("command") or "")
+                if RUNNER.search(command):
+                    found[str(part.get("id"))] = command
+    return found
+
+
+def classify_output(body: str) -> str:
+    """failing / passing / unknown from one test run's output, read from its summary counts."""
+    counts = [int(n) for n in SUMMARY_FAILED.findall(body)]
+    if any(counts):
+        return "failing"
+    if re.search(r"(?:\bFAILED\b\s*\(|^FAILED |\bFAIL:|Traceback \(most recent|AssertionError|error TS\d+|npm ERR!|test result: FAILED)",
+                 body, re.M):
+        return "failing"
+    if re.search(r"(?:\bOK\b\s*$|\b\d+ passed\b|\ball tests passed\b|\b0 failed\b|test result: ok)", body, re.I | re.M):
+        return "passing"
+    return "unknown"
+
+
 def test_state(entries: list) -> tuple:
-    """("failing" | "passing" | "unknown", excerpt) from the most recent tool result that looks like a test run."""
-    for body in reversed(tool_results(entries)):
-        failed, passed = FAIL_MARK.search(body), PASS_MARK.search(body)
-        if failed and not (passed and passed.start() > failed.start()):
-            return "failing", re.sub(r"\s+", " ", body[-400:]).strip()
-        if passed:
-            return "passing", ""
+    """("failing" | "passing" | "unknown", excerpt) from the most recent result of a test-runner command."""
+    ids = test_commands(entries)
+    for entry in reversed(entries):
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in reversed(content):
+            if not (isinstance(part, dict) and part.get("type") == "tool_result"):
+                continue
+            if str(part.get("tool_use_id")) not in ids:
+                continue
+            body = part.get("content")
+            if isinstance(body, list):
+                body = " ".join(str(x.get("text", "")) for x in body if isinstance(x, dict))
+            state = classify_output(str(body or ""))
+            if state == "failing":
+                return "failing", re.sub(r"\s+", " ", str(body)[-400:]).strip()
+            if state == "passing":
+                return "passing", ""
     return "unknown", ""
+
+
+WRITE_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
+
+def touched_files(entries: list, root: str) -> list:
+    """Files the agent wrote or edited, from the host's own tool calls: real work the ledger never recorded."""
+    found = []
+    for entry in entries:
+        message = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "tool_use" and part.get("name") in WRITE_TOOLS:
+                value = (part.get("input") or {}).get("file_path") or (part.get("input") or {}).get("notebook_path")
+                if isinstance(value, str) and value and value not in found:
+                    found.append(value)
+    return found[:MAX_FILES]
 
 
 def normalised_digest(root: str, files: list) -> str:
@@ -170,8 +237,9 @@ def delegation_ran(events_path: str, specialist: str, since: str) -> bool:
     try:
         with open(events_path, "rb") as handle:
             handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - MAX_TRANSCRIPT))
-            rows = handle.read().decode("utf-8", "replace").splitlines()
+            start = max(0, handle.tell() - MAX_TRANSCRIPT)
+            handle.seek(start)
+            rows = handle.read(MAX_TRANSCRIPT + 1).decode("utf-8", "replace").splitlines()
     except OSError:
         return False
     for row in rows:

@@ -484,9 +484,10 @@ def vet_directory(directory: Path, existing_names=()) -> dict:
                 unicodedata.category(ch) == "Cf" for ch in body.lstrip("﻿")):
             reject.append(f"hidden zero-width or bidi characters in {relative}")
             continue
+        collapsed = re.sub(r"\s+", " ", shown)  # a tab, a double space or a line break must not hide a phrase
         for label, patterns in (("prompt-injection wording", INJECTION), ("EOS override", EOS_OVERRIDE)):
             for pattern in patterns:
-                if pattern.search(shown):
+                if pattern.search(shown) or pattern.search(collapsed):
                     reject.append(f"{label} in {relative}: /{pattern.pattern[:40]}/")
                     break
         for pattern in SECRETS:
@@ -495,7 +496,9 @@ def vet_directory(directory: Path, existing_names=()) -> dict:
                 break
     checks += ["size", "binaries", "encoding", "scripts", "dependencies", "injection", "eos-override", "secrets"]
     licence = detect_license(directory, meta)
-    if licence in ("UNKNOWN", "") and repo_license(directory):
+    own_license_file = any(item.is_file() and item.name.lower().startswith(("license", "copying", "notice"))
+                           for item in directory.iterdir())
+    if licence in ("UNKNOWN", "") and not own_license_file and repo_license(directory):
         licence = repo_license(directory)  # the skill carries no license of its own: the repository's applies
     if licence == "PROPRIETARY":
         reject.append("proprietary license")
@@ -555,6 +558,16 @@ def installed_names(workspace: str) -> set:
     return names
 
 
+def stays_inside(path: Path, workspace: str) -> bool:
+    """True when path, with every link and junction resolved, is still under the workspace."""
+    try:
+        resolved = Path(os.path.realpath(path if path.exists() else path.parent))
+        base = Path(os.path.realpath(workspace))
+        return resolved == base or base in resolved.parents
+    except OSError:
+        return False
+
+
 def native_copy(workspace: str, name: str, installed: Path) -> str:
     """Make an installed skill visible to Claude Code, which reads .claude/skills. Where that folder already is
     the same folder as .agents/skills (the hub's junction) nothing is needed; otherwise the vetted tree is copied
@@ -563,6 +576,8 @@ def native_copy(workspace: str, name: str, installed: Path) -> str:
     try:
         if native.exists() and os.path.samefile(native, skills_root(workspace)):
             return "shared"
+        if not stays_inside(native, workspace):
+            return "outside-workspace"  # a link or junction that leaves the workspace is never written through
         target = native / name
         if target.exists() or target.is_symlink():
             return "exists"
@@ -596,6 +611,37 @@ def copy_staged(staged: Path, target: Path) -> None:
     shutil.copytree(staged, target, symlinks=True, ignore=shutil.ignore_patterns(".eos-*", ".git"))
 
 
+APPROVAL_SECONDS = 3600
+
+
+def approval_path(manifest: str) -> Path:
+    return state_dir("approvals") / f"{manifest.lower()[:64]}.json"
+
+
+def grant_approval(manifest: str, workspace: str = "") -> bool:
+    """The user said yes to exactly this content (its manifest hash). Only the prompt hook calls this, from the
+    user's own typed message; the install command line alone never carries approval."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", manifest or ""):
+        return False
+    try:
+        tmp = approval_path(manifest).with_suffix(".tmp")
+        tmp.write_text(json.dumps({"granted_at": time.time(), "workspace": str(workspace)}), encoding="utf-8")
+        os.replace(tmp, approval_path(manifest))
+        return True
+    except OSError:
+        return False
+
+
+def approval_granted(manifest: str) -> bool:
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", manifest or ""):
+        return False
+    try:
+        record = json.loads(approval_path(manifest).read_text(encoding="utf-8"))
+        return time.time() - float(record.get("granted_at", 0)) < APPROVAL_SECONDS
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def cmd_install(args) -> int:
     staged = Path(args.staged)
     report = vet_directory(staged, existing_names=installed_names(args.workspace))
@@ -605,12 +651,23 @@ def cmd_install(args) -> int:
         print(json.dumps({"installed": False, "verdict": "REJECT", "reasons": report["reject"]}))
         emit(args.workspace, session, "skill.rejected", skill=name, reason="vet-failed")
         return 1
-    if report["verdict"] == "NEEDS_APPROVAL" and not args.approved:
+    manifest = manifest_hash(report["files"])
+    if report["verdict"] == "NEEDS_APPROVAL" and not (args.approved and approval_granted(manifest)):
+        blocked = args.approved
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL", "reasons": report["approve"],
-                          "next": "ask the user; rerun with --approved only after a yes"}))
-        emit(args.workspace, session, "skill.rejected", skill=name, reason="needs-approval")
+                          "manifest": manifest,
+                          "next": ("no user approval is recorded for this exact content; the flag alone does not "
+                                   "install it. Ask the user; their yes is recorded by the prompt hook"
+                                   if blocked else "ask the user; their yes is recorded by the prompt hook, "
+                                   "then rerun with --approved")}))
+        emit(args.workspace, session, "skill.rejected", skill=name,
+             reason="approval-missing" if blocked else "needs-approval")
         return 4
     destination = skills_root(args.workspace) / name
+    if not stays_inside(skills_root(args.workspace), args.workspace):
+        print(json.dumps({"installed": False, "verdict": "REJECT",
+                          "reasons": ["skills folder resolves outside the workspace"]}))
+        return 1
     if destination.exists():
         print(json.dumps({"installed": False, "verdict": "REJECT", "reasons": ["destination exists"]}))
         return 1
@@ -712,6 +769,7 @@ def selftest() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        ep.EOS_HOME = str(root / "eos-home")  # approvals and caches written by the checks stay in the sandbox
         good = _fixture(root / "a", license_text=MIT, source=PINNED)
         check("clean, licensed, fetched, pinned, allowlisted skill passes", verdict(good) == "PASS")
         check("a duplicate name is rejected, never overwritten", verdict(good, existing_names={"demo-skill"}) == "REJECT")
@@ -807,6 +865,12 @@ def selftest() -> int:
             rc = cmd_install(ns2)
         check("a NEEDS_APPROVAL skill does not install without --approved", rc == 4)
         ns2.approved = True
+        with mock_quiet():
+            rc = cmd_install(ns2)
+        check("--approved alone does not install: the user's yes must be recorded", rc == 4)
+        manifest = manifest_hash(vet_directory(script)["files"])
+        check("an approval for other content does not apply", not approval_granted("0" * 64))
+        check("the prompt hook records the user's yes for this content", grant_approval(manifest, str(workspace)))
         with mock_quiet():
             rc = cmd_install(ns2)
         check("it installs after approval", rc == 0)
@@ -938,14 +1002,32 @@ def _auto_inner(args) -> int:
         result["path"] = verdict.get("path", "")
         result["native"] = verdict.get("native", "")
     elif verdict.get("verdict") == "NEEDS_APPROVAL":
-        result.update(status="needs_approval", reasons=verdict.get("reasons", [])[:6])
+        result.update(status="needs_approval", reasons=reason_codes(verdict.get("reasons", [])),
+                      manifest=verdict.get("manifest", ""))
     else:
-        result.update(status="rejected", reasons=verdict.get("reasons", [])[:6])
+        result.update(status="rejected", reasons=reason_codes(verdict.get("reasons", [])))
     print(json.dumps(result))
     return 0 if verdict.get("installed") else 4
 
 
 JOB_NAME = re.compile(r"[0-9a-f]{16}")
+
+
+def reason_codes(reasons) -> list:
+    """Fixed category words for the model context. A reason embeds file names and license text taken from the
+    skill, so only the category before the first colon or bracket is passed on, never the skill's own words."""
+    codes = []
+    for reason in reasons:
+        head = re.split(r"[:(]", str(reason), 1)[0].strip().lower()
+        head = re.sub(r"[^a-z0-9 /-]", "", head)[:40]
+        head = head if re.fullmatch(r"[a-z0-9 /-]{2,40}", head) else "other"
+        if not any(head.startswith(known) for known in (
+                "script", "not a documentation", "dependency or build", "license", "binary", "hidden",
+                "utf-16", "prompt-injection", "eos override", "secret", "no skill", "destination")):
+            head = "other"
+        if head not in codes:
+            codes.append(head)
+    return codes[:6]
 
 
 def job_path(job: str) -> Path:
@@ -956,7 +1038,10 @@ def cmd_auto(args) -> int:
     """_auto_inner, plus a job record so a hook that must return quickly can pick the result up later."""
     task = sys.stdin.read(8000) if args.task_stdin else args.task
     args.task, args.task_stdin = task, False
-    code, out, _ = _quiet(_auto_inner, args)
+    try:
+        code, out, _ = _quiet(_auto_inner, args)
+    except Exception as exc:  # noqa: BLE001 - the job record must exist whatever went wrong
+        code, out = 1, json.dumps({"status": "fetch_failed", "detail": [type(exc).__name__]}) + "\n"
     sys.stdout.write(out)
     job = getattr(args, "job", "")
     if job and JOB_NAME.fullmatch(job):
