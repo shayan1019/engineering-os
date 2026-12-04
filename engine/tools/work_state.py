@@ -382,7 +382,7 @@ def note_objective(workspace: str, project: str, task: str, session: str,
         if authority:
             # The user's own request is the authority for this scope. It lives in the ledger, so it survives a new
             # session, a compaction and a resume; an agent-made objective never carries it.
-            current["authority"] = {"by": "user_prompt", "at": utc_now()}
+            current["authority"] = grant_authority(project, task)
         previous = recent_closed(workspace, project, 1)
         if previous:
             # A later request links to what it follows instead of starting from nothing.
@@ -390,7 +390,7 @@ def note_objective(workspace: str, project: str, task: str, session: str,
     if not current:
         return None
     if authority and not current.get("authority") and current.get("task") == task:
-        current["authority"] = {"by": "user_prompt", "at": utc_now()}  # the user's own message repeats this request
+        current["authority"] = grant_authority(project, task)  # the user's own message repeats this request
     current["session_id"] = session or current.get("session_id", "")
     current["files"] = sorted(set(current.get("files") or []) | set(files or []))
     if decision:
@@ -399,10 +399,36 @@ def note_objective(workspace: str, project: str, task: str, session: str,
     return current
 
 
+def _authority_mac(project: str, task: str, at: str) -> str:
+    """Signed with the product's gate key, which sits in the EOS home that the shell guard keeps agents out of: an
+    agent that rewrites objective.json cannot forge a grant, because it cannot sign one."""
+    import hmac  # noqa: PLC0415
+    import quality_gate  # noqa: PLC0415
+    data = "|".join([project, hashlib.sha256((task or "").encode("utf-8")).hexdigest(), at]).encode("utf-8")
+    return hmac.new(quality_gate.gate_key(), data, hashlib.sha256).hexdigest()
+
+
+def grant_authority(project: str, task: str) -> dict:
+    at = utc_now()
+    try:
+        return {"by": "user_prompt", "at": at, "mac": _authority_mac(project, task, at)}
+    except Exception:  # noqa: BLE001 - no key means no grant, never an unsigned one
+        return {}
+
+
 def authorised(value: dict | None) -> bool:
     """The open objective was created from the user's own message."""
-    authority = (value or {}).get("authority")
-    return bool((value or {}).get("status") == "open" and isinstance(authority, dict) and authority.get("by") == "user_prompt")
+    value = value or {}
+    authority = value.get("authority")
+    if not (value.get("status") == "open" and isinstance(authority, dict) and authority.get("by") == "user_prompt"):
+        return False
+    try:
+        import hmac  # noqa: PLC0415
+        return hmac.compare_digest(str(authority.get("mac") or ""),
+                                   _authority_mac(str(value.get("project") or ""), str(value.get("task") or ""),
+                                                  str(authority.get("at") or "")))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 AUTHORITY_LINE = ("  authorised by the user for this objective: edits, implementation, tests, debugging and DEMO checks inside its "
@@ -590,6 +616,8 @@ def _reopen(args, workspace: str) -> int:
                         "was": {"status": value.get("status"), "evidence": value.get("evidence"),
                                 "owner": value.get("session_id")}})
     value["reopened"] = history
+    if value.get("status") != "open":
+        value.pop("authority", None)  # a spent or revoked grant returns only through the user's own prompt
     value["status"] = "open"
     value.pop("evidence", None)
     value.pop("blocked", None)

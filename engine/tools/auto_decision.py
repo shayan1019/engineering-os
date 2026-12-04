@@ -48,7 +48,45 @@ def _high_hit(text: str, word: str) -> bool:
 SECRET_FILE = re.compile(
     r"(^|/)(\.env(\.(?!(example|sample|template|dist)$)[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)|"
     r"[^/]*\.(pem|key|pfx|p12|jks|keystore|kdbx)|(credentials|secrets?)\.(json|ya?ml|toml|ini|txt)|"
-    r"\.(npmrc|pypirc|netrc))$", re.I)
+    r"\.(npmrc|pypirc|netrc|pgpass|htpasswd|git-credentials)|[^/]*\.tfvars|service-account[^/]*\.json|kubeconfig|"
+    r"\.aws/credentials|\.docker/config\.json)$", re.I)
+
+
+EXPAND_LIMIT = 4000
+
+
+def plain_name(rel: str) -> str:
+    """The name Windows would open: forward slashes, no trailing dots or spaces, no NTFS stream suffix."""
+    text = rel.replace("\\", "/")
+    text = re.sub(r"::\$[A-Za-z_]+$", "", text)
+    return "/".join(part.rstrip(". ") for part in text.split("/"))
+
+
+def expanded(workspace: str, scope: list) -> list:
+    """Every file a scope can touch. A glob or a folder covers the files under it, so the secret and deploy checks
+    must see those names, not the pattern. Bounded and kept inside the workspace."""
+    import glob as globber  # noqa: PLC0415
+    root = os.path.realpath(workspace)
+    found = []
+    for rel in scope:
+        plain = plain_name(rel)
+        found.append(plain)
+        absolute = os.path.join(root, plain)
+        matches = globber.glob(absolute, recursive=True) if any(c in plain for c in "*?[") else [absolute]
+        for match in matches[:EXPAND_LIMIT]:
+            real = os.path.realpath(match)
+            if not (real == root or real.startswith(root + os.sep)):
+                continue
+            if os.path.isdir(real):
+                for base, dirs, files in os.walk(real):
+                    dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__")]
+                    for name in files:
+                        found.append(os.path.relpath(os.path.join(base, name), root).replace(os.sep, "/"))
+                        if len(found) > EXPAND_LIMIT:
+                            return found
+            else:
+                found.append(os.path.relpath(real, root).replace(os.sep, "/"))
+    return found
 
 
 def classify_normal(workspace: str, scope: list) -> tuple:
@@ -56,7 +94,7 @@ def classify_normal(workspace: str, scope: list) -> tuple:
     "order", "password" and "migration" describe ordinary features, and an edit to
     a source file is reversible. Commands that act on the world are judged by the
     shell guard. What an edit can destroy for good is an existing secret."""
-    hit = [rel for rel in scope if SECRET_FILE.search(rel.replace("\\", "/"))
+    hit = [rel for rel in expanded(workspace, scope) if SECRET_FILE.search(rel)
            and os.path.exists(os.path.join(os.path.realpath(workspace), rel))]
     if hit:
         return "CRITICAL", [f"existing secret file: {rel}" for rel in hit[:3]]
@@ -65,7 +103,8 @@ def classify_normal(workspace: str, scope: list) -> tuple:
     return "STANDARD", [f"{len(scope)} files"]
 
 
-DEPLOY_SURFACE = ("deploy", "production", "dockerfile", "docker-compose")
+DEPLOY_SURFACE = ("deploy", "production", "dockerfile", "docker-compose", ".github/workflows", ".tf", "helm/", "k8s/",
+                  "kubernetes/", "procfile", "fly.toml", "vercel.json", "serverless.y")
 
 
 def user_authorized(workspace: str, project: str, session: str = "") -> bool:
@@ -87,11 +126,11 @@ def classify_authorized(workspace: str, scope: list, impact: dict | None, impact
     domain or by words in the request: "trading", "order" and ".mq5" name the product, not a danger. Editing,
     testing and debugging source is reversible. Still human-gated: an existing secret file, and deploy or
     production configuration. Wider or coupled changes need specialist review, never a human."""
-    hit = [rel for rel in scope if SECRET_FILE.search(rel.replace("\\", "/"))
-           and os.path.exists(os.path.join(os.path.realpath(workspace), rel))]
+    names = expanded(workspace, scope)
+    hit = [rel for rel in names if SECRET_FILE.search(rel) and os.path.exists(os.path.join(os.path.realpath(workspace), rel))]
     if hit:
         return "CRITICAL", [f"existing secret file: {rel}" for rel in hit[:3]]
-    surface = [rel for rel in scope if any(token in rel.lower() for token in DEPLOY_SURFACE)]
+    surface = [rel for rel in names if any(token in rel.lower() for token in DEPLOY_SURFACE)]
     if surface:
         return "CRITICAL", [f"deploy or production configuration: {rel}" for rel in surface[:3]]
     cross = bool((impact or {}).get("cross_process"))
@@ -405,9 +444,14 @@ def selftest() -> int:
         open(os.path.join(root, "other.mq5"), "w").write("x")
         other = prepare(root, "eos", task, ["other.mq5"], approve=True, use_impact=False, session="ses_other")
         assert other["risk"] == "ATOMIC" and other["approved"], other  # the authority is the objective's: a resumed session keeps it
-        for gated in (["Dockerfile"], [".env"]):
+        os.makedirs(os.path.join(root, "cfg"), exist_ok=True)
+        open(os.path.join(root, "cfg", "service-account-prod.json"), "w").write("{}")
+        for gated in (["Dockerfile"], [".env"], ["cfg"], ["cfg/*"], ["**"], [".env::$DATA"], [".env "]):
             held = prepare(root, "eos", task, gated, approve=True, use_impact=False, session="ses_auto")
-            assert held["risk"] == "CRITICAL" and not held["approved"], held
+            assert not held["approved"] and (held["risk"] == "CRITICAL" or held["verdict"] == "BLOCKED"), held
+        for pattern in (["**"], ["cfg"], ["cfg/*"], [".env::$DATA"], [".env "], ["Dockerfile"]):
+            assert classify_authorized(root, pattern, None)[0] == "CRITICAL", pattern  # judged on the files, not the pattern
+        assert classify_authorized(root, ["strategy.mq5"], None)[0] == "ATOMIC"
         return "authorised ATOMIC, secrets and deploy CRITICAL"
 
     @case("nasil is not a delete; silmek is high risk")

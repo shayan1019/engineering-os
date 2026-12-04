@@ -96,3 +96,14 @@ Each one is known, measured or reasoned about, and does not block delivery.
 | Pre-release versions sort after their final release in `state_prune.py` | Active and previous versions are always kept; only the extra versions retained can differ. |
 | NEXUS frame rate is not measured directly | There is no frame counter; responsiveness (UI message latency, CPU under load) is measured instead. |
 | No automatic deletion of old versions | `state_prune.py` runs only when the user asks, dry run first. |
+
+## User authority (rc.34)
+
+The user's own prompt authorises the objective it opens. The grant is signed with the product's gate key and stored in the objective ledger, so it holds in a new session and after compaction. An agent-made objective carries none, a rewritten `objective.json` cannot forge one, and a reopened finished or abandoned objective loses it.
+
+| Limit | Why it stays |
+| --- | --- |
+| Authority is per project, not per file | Any file of the project is judged by what the edit can do. Secrets, deploy and production configuration, and glob or folder scopes that reach them stay human-gated. |
+| `objective block` is a nudge | It needs three words of evidence and refuses a bare risk class, but cannot prove a command ran. The Stop gate releases a blocked objective for a short time only; the agent can still abandon it, which drops the authority. |
+| Permission-seeking is detected from the closing words | A question about a real account, a secret, a deploy or a security boundary is left alone on purpose; wording in other languages may be missed. |
+| A claim moves the grant with the objective | `objective claim` needs a reason and keeps the authority, because the user's request is the same. |

@@ -556,6 +556,28 @@ class UserAuthority(unittest.TestCase):
         ws.note_objective(self.root, 'p', 'continue', 's2-after-compaction')
         self.assertTrue(ws.authorised(ws.open_objective(self.root, 'p')))
 
+    def test_a_forged_or_revived_grant_is_not_authority(self):
+        ws.note_objective(self.root, 'p', self.TASK, 's1', authority=True)
+        path = ws.objective_path(self.root, 'p')
+        value = json.loads(Path(path).read_text(encoding='utf-8'))
+        value['authority'] = {'by': 'user_prompt', 'at': ws.utc_now(), 'mac': 'f' * 64}
+        value.pop('state_sha256', None)
+        value['state_sha256'] = ws.state_hash(value)
+        Path(path).write_text(json.dumps(value), encoding='utf-8')
+        self.assertFalse(ws.authorised(ws.open_objective(self.root, 'p')))
+        ws.note_objective(self.root, 'q', self.TASK, 's1', authority=True)
+        ws.cmd_objective(argparse.Namespace(workspace=self.root, project='q', action='abandon', session='s1', done=[], add=[],
+                                            evidence='', next='', reason='user stopped', task='', file=[], decision='', json=False))
+        ws.cmd_objective(argparse.Namespace(workspace=self.root, project='q', action='reopen', session='s1', done=[], add=[],
+                                            evidence='', next='', reason='try to revive', task='', file=[], decision='', json=False))
+        self.assertEqual(ws.open_objective(self.root, 'q')['status'], 'open')
+        self.assertFalse(ws.authorised(ws.open_objective(self.root, 'q')))
+
+    def test_a_question_about_a_real_action_is_a_legitimate_gate(self):
+        self.assertFalse(ceo.asks_permission('The change is ready. Should I proceed and place the order on the real account?'))
+        self.assertFalse(ceo.asks_permission('I need your approval to rotate the API key.'))
+        self.assertTrue(ceo.asks_permission('The TTL change is ready. Shall I proceed?'))
+
     def test_the_prompt_hook_records_the_users_request_as_authority(self):
         hooks.open_objective_for_prompt(self.root, 'p', self.TASK, 's1')
         self.assertTrue(ws.authorised(ws.open_objective(self.root, 'p')))
