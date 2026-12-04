@@ -954,20 +954,50 @@ def stop(host):
         nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_blocked")
 
 
+def intent(host):
+    """The lean prompt path for hosts that route on their own (OpenCode): record what the user's own message
+    authorises, and honour a stop, without producing any context. Only the prompt hook runs this."""
+    raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
+    if len(raw) > nexus_event.MAX_HOOK_BYTES:
+        return
+    try:
+        event = json.loads(raw.decode("utf-8", "replace"))
+        if not isinstance(event, dict) or event.get("hook_event_name") != "UserPromptSubmit":
+            return
+        root = nexus_event.hook_workspace(event)
+        task = event.get("prompt")
+        if root is None or not isinstance(task, str) or not task.strip():
+            return
+        task = task.encode("utf-8", "replace").decode("utf-8")
+    except (AttributeError, OSError, ValueError, TypeError):
+        return
+    session_key = str(event.get("session_id") or "")
+    routed = route(routing_text(task, "", root, event), root, event.get("cwd"))
+    project = (nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id"))
+               or identity_project(root, event.get("cwd")))
+    for step in (abandon_on_stop, open_objective_for_prompt):
+        try:
+            step(root, project, task, session_key)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("config", "context", "prompt", "stop"))
+    parser.add_argument("action", choices=("config", "context", "prompt", "stop", "intent"))
     parser.add_argument("host", choices=(*EVENTS, "opencode"))
     parser.add_argument("--shell", choices=("bash", "powershell"), default="bash")
     args = parser.parse_args()
-    if args.host == "opencode" and args.action != "stop":
-        parser.error("opencode uses its own plugin; only the stop check runs from here")
+    if args.host == "opencode" and args.action not in ("stop", "intent"):
+        parser.error("opencode uses its own plugin; only the stop and intent checks run from here")
     if args.action == "config":
         print(json.dumps(config(args.host, args.shell)))
     elif args.action == "prompt":
         prompt(args.host)
     elif args.action == "stop":
         stop(args.host)
+    elif args.action == "intent":
+        intent(args.host)
     else:
         context(args.host)
 

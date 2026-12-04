@@ -242,13 +242,15 @@ ASKING_PERMISSION = re.compile(
     r"need your (?:approval|permission|go-ahead|confirmation)|awaiting your (?:approval|permission|decision)|"
     r"please (?:approve|confirm|authori[sz]e)|let me know (?:if|whether) (?:i should|you want)|"
     r"devam edeyim mi|uygulayay[ıi]m m[ıi]|onay[ıi]n[ıi]z[ıi]? (?:bekl|gerek)|onay verir misin|izin verir misin|"
-    r"onay (?:gerek|bekl)|sizin onay)", re.I)
+    r"onay (?:gerek|bekl)|sizin onay|"
+    r"yetki(?:niz|si|n)?\w* (?:gerek|iste|ver)|kullan[ıi]c[ıi] yetkisiyle|m[üu]dahale (?:i[çc]in|yetkisi)|"
+    r"yetkisi gerektir|izninizle|onay[ıi]n[ıi]zla)", re.I)
 
 
 GATED_TOPICS = re.compile(
     r"(real (?:account|money|funds|order|trade)|live (?:account|trading|order)|gerçek (?:hesap|para|işlem)|gercek (?:hesap|para|islem)|"
     r"credential|secret|api[ _-]?key|password|şifre|sifre|token|payment|ödeme|odeme|production|deploy|"
-    r"rm -rf|reset --hard|push (?:to )?(?:main|master|origin)|publish|release|merge|transfer|withdraw|prod|go live|real-money|broker|funded|sudo|ssh|vps|"
+    r"rm -rf|reset --hard|push (?:to )?(?:main|master|origin)|publish|release|merge|transfer|withdraw|\bprod\b|go live|real-money|funded|sudo|\bssh\b|"
     r"risk limit|risk limiti|security (?:boundary|policy|control)|güvenlik|guvenlik|irreversible|delete|force.push|drop table)", re.I)
 
 

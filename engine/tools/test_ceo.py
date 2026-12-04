@@ -574,6 +574,11 @@ class UserAuthority(unittest.TestCase):
         self.assertEqual(ws.open_objective(self.root, 'q')['status'], 'open')
         self.assertFalse(ws.authorised(ws.open_objective(self.root, 'q')))
 
+    def test_a_turkish_report_that_hands_the_work_back_is_caught(self):
+        self.assertTrue(ceo.asks_permission("Gereken canlı müdahale (kullanıcı yetkisiyle): ölç. Bu görev canlı sistem erişimi ve müdahale yetkisi gerektirir."))
+        self.assertFalse(ceo.asks_permission("Gerçek hesapta emir açmamı onaylıyor musunuz? onay gerek"))
+        self.assertTrue(ceo.asks_permission("The product build passes. Shall I proceed?"))
+
     def test_a_question_about_a_real_action_is_a_legitimate_gate(self):
         self.assertFalse(ceo.asks_permission('The change is ready. Should I proceed and place the order on the real account?'))
         self.assertFalse(ceo.asks_permission('I need your approval to rotate the API key.'))

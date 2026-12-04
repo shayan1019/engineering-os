@@ -785,7 +785,10 @@ async function install(ctx) {
         return
       }
       const known = activations.get(key)
-      if (!known || known.task !== task) activationFor(key, task, cwd, key)
+      if (!known || known.task !== task) {
+        activationFor(key, task, cwd, key)
+        recordIntent(cwd, key, task)
+      }
     } catch (error) {
       debug(error)
     }
@@ -862,6 +865,22 @@ const CONTINUE_SESSION_CAP = 12
 // session, never after a user abort) and was exercised against a real OpenCode server. `0` switches it off.
 function continuationEnabled() {
   return process.env.EOS_OPENCODE_CONTINUE !== "0"
+}
+
+// The user's own message authorises the work it asks for. Claude Code and Codex record that in their prompt
+// hook; OpenCode routes on its own, so the plugin hands the same message to the engine's intent entry. Fire and
+// forget: a failure here never delays or blocks the prompt.
+function recordIntent(cwd, session, task) {
+  try {
+    const live = locateEngine(cwd)
+    if (!live || live.problem) return
+    const child = spawn(live.python, ["-B", join(live.engine, "tools", "eos_host_hooks.py"), "intent", "opencode"],
+      { cwd: live.engine, windowsHide: true, stdio: ["pipe", "ignore", "ignore"] })
+    const timer = setTimeout(() => { try { child.kill() } catch {} }, 20000)
+    child.on("error", () => clearTimeout(timer))
+    child.on("close", () => clearTimeout(timer))
+    child.stdin.end(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: String(session), cwd, prompt: task }))
+  } catch (error) { debug(error) }
 }
 
 function stopVerdict(cwd, session, active, lastMessage) {
