@@ -122,7 +122,8 @@ class Progress(unittest.TestCase):
         import argparse
         self.ws.cmd_objective(argparse.Namespace(
             workspace=self.root, project="p", action="checkpoint", session="s1", done=[number],
-            add=[], evidence="", next="", reason="", task="", file=[], decision="", json=False))
+            add=[], evidence="", next="", reason="", task="", file=[], decision="completed item",
+            json=False))
 
     def test_stalled_chain_ends_after_two_idle_continuations(self):
         self.assertEqual(self.decide(False)[1], "block")

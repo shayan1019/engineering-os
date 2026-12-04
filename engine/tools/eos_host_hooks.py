@@ -673,10 +673,14 @@ GATE_MAX_STALLS = 2
 
 
 def progress_signature(objective):
-    """What counts as real progress: items ticked or added, files written, decisions recorded."""
+    """What counts as real progress on the objective.
+
+    Only the objective's own items count: an item ticked or added. Research done,
+    files written, tests run or decisions recorded are activity around the
+    objective, not progress on it; they never reset a stalled chain by themselves.
+    """
     items = objective.get("items") or []
-    return [sum(1 for item in items if isinstance(item, dict) and item.get("done")), len(items),
-            len(objective.get("files") or []), len(objective.get("decisions") or [])]
+    return [sum(1 for item in items if isinstance(item, dict) and item.get("done")), len(items)]
 
 
 def gate_path(root, project):
@@ -764,15 +768,29 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     spoken = str(event.get("last_assistant_message") or "").strip()
     earlier = [str(x) for x in (state.get("recent") or [])][-3:] if mine else []
     repeated = bool(spoken) and any(ceo.similarity(spoken, old) >= 0.8 for old in earlier)
-    signature = [*progress_signature(objective)[:2], len(objective.get("decisions") or []), normalised,
-                 tests == "passing"]
+    base_progress = progress_signature(objective)
+    prev_progress = state.get("progress_key") or state.get("signature") or base_progress
+    delegation = dict(state.get("delegation") or {}) if mine else {}
+    specialist_ran_now = False
+    if delegation and not delegation.get("ran"):
+        events = events_file(root, host, session)
+        events = [events] if isinstance(events, str) else events
+        specialist_ran_now = any(ceo.delegation_ran(path, delegation.get("specialist", ""), str(delegation.get("since", "")))
+                               for path in events if path)
+    file_changed = bool(mine and state.get("normalised") not in (None, "") and state.get("normalised") != normalised)
+    test_passed = bool(state.get("tests") == "failing" and tests == "passing")
+    decision_added = bool(len(objective.get("decisions") or []) > int(state.get("decision_count") or 0))
+    specialist_ran = bool(specialist_ran_now)
+    activity = bool((base_progress != prev_progress) and (file_changed or test_passed or decision_added or specialist_ran))
+    progress_key = base_progress if activity else (state.get("progress_key") or base_progress)
+    signature = progress_key
     continuing = bool(event.get("stop_hook_active"))
-    if not continuing and mine and state.get("ended") and state.get("ended_signature") == signature:
+    if not continuing and mine and state.get("ended") and state.get("ended_progress_key") == progress_key:
         return "", "stalled"  # a new turn with nothing changed does not re-arm a chain that already ended
     stalls = int(state.get("stalls") or 0) if continuing and mine else 0
     if continuing and mine:
-        stalls = stalls + 1 if (state.get("signature") == signature or repeated) else 0
-    delegation = dict(state.get("delegation") or {}) if mine else {}
+        stalls = stalls + 1 if (state.get("signature") == signature
+                               or state.get("objective_progress") == signature or repeated) else 0
     tried = list(state.get("tried") or []) if mine else []
     note = ""
     if delegation and not delegation.get("ran"):
@@ -786,13 +804,17 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
         else:
             LAST_DECISION["delegation"] = "ignored" if stalls else "pending"
     recent = (earlier + ([spoken[:1200]] if spoken else []))[-3:]
-    new_state = {"session": session_text, "objective": objective_id, "signature": signature, "stalls": stalls,
+    new_state = {"session": session_text, "objective": objective_id, "signature": signature,
+                 "progress_key": progress_key, "objective_progress": signature,
+                 "decision_count": len(objective.get("decisions") or []), "stalls": stalls,
                  "recent": recent, "tried": tried, "delegation": delegation, "tests": tests,
-                 "raw": raw, "cosmetic": bool(mine and state.get("raw") not in (None, raw) and
-                                              state.get("signature", [None] * 4)[3] == normalised)}
+                 "raw": raw, "normalised": normalised,
+                 "cosmetic": bool(mine and state.get("raw") not in (None, raw) and
+                                  state.get("normalised") not in (None,) and
+                                  state.get("normalised") == normalised)}
     if stalls >= GATE_MAX_STALLS:
         new_state.update(stalls=0, stalled_at=datetime_now(), ended="no progress after CEO coordination",
-                         ended_signature=signature)
+                         ended_signature=signature, ended_progress_key=progress_key, ended_objective=signature)
         saved = write_gate(root, project, new_state)
         return "", ("stalled" if saved else "unavailable")
     klass = ""
@@ -818,8 +840,9 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     if note:
         base += "\n" + note
     if stalls:
-        base += ("\nNo progress since the last continuation (no item ticked, no recorded decision, no real change "
-                 "to the files, no failing-to-passing test). Do not repeat the same analysis.")
+        base += ("\nNo progress since the last continuation (no objective item ticked or added). "
+                 "Activity such as research, file edits, tests or decisions does not count on its own. "
+                 "Do not repeat the same analysis.")
     try:
         base += "".join("\n" + line for line in pending_skill_lines(root, session_text))
     except (OSError, ValueError):

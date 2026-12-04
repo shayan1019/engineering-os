@@ -465,6 +465,8 @@ def _objective(args, workspace: str) -> int:
     # A next action described work that may now be done; keep it only if restated.
     if args.next or args.done:
         value["next_action"] = args.next or ""
+    if getattr(args, "decision", ""):
+        value["decisions"] = (value.get("decisions") or [])[-200:] + [str(args.decision).strip()[:240]]
     value["session_id"] = args.session
     if args.action == "done":
         pending = pending_items(value)

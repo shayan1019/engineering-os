@@ -133,10 +133,10 @@ class GateCoordination(unittest.TestCase):
         ws.open_objective(self.root, "p")["items"][0]["done"] = True  # real progress would change the signature
         ws.cmd_objective(argparse.Namespace(
             workspace=self.root, project="p", action="checkpoint", session="s1", done=[1], add=[], evidence="",
-            next="", reason="", task="", file=[], decision="", json=False))
+            next="", reason="", task="", file=[], decision="fixed parser", json=False))
         self.assertEqual(self.decide(active=False, message="next step")[1], "block")
 
-    def test_edits_in_the_transcript_count_as_progress_even_if_never_recorded(self):
+    def test_edits_in_the_transcript_do_not_count_as_progress(self):
         self.decide()
         trace = Path(self.root) / "t.jsonl"
         row = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "e", "name": "Edit",
@@ -146,8 +146,7 @@ class GateCoordination(unittest.TestCase):
         self.decide(active=True, message="editing the module now", path=str(trace))
         self.code.write_text("x = 2\n", encoding="utf-8")
         reason, verdict = self.decide(active=True, message="a different message about the edit", path=str(trace))
-        self.assertEqual(verdict, "block")
-        self.assertNotIn("No progress since the last continuation", reason)
+        self.assertEqual(verdict, "stalled")
 
     def test_a_failing_test_run_delegates_to_bug_hunter_at_once(self):
         trace = Path(self.root) / "t.jsonl"
@@ -174,9 +173,28 @@ class GateCoordination(unittest.TestCase):
     def test_a_real_edit_is_progress(self):
         self.decide(message="first")
         self.code.write_text("x = 2\n", encoding="utf-8")
+        ws.cmd_objective(argparse.Namespace(workspace=self.root, project="p", action="checkpoint", session="s1",
+                                            done=[1], add=[], evidence="", next="", reason="", task="", file=[],
+                                            decision="", json=False))
         reason, verdict = self.decide(active=True, message="changed the value")
         self.assertEqual(verdict, "block")
         self.assertNotIn("No progress", reason)
+
+    def test_activity_alone_is_not_progress(self):
+        self.decide(message="first")
+        self.code.write_text("x = 2\n", encoding="utf-8")
+        reason, verdict = self.decide(active=True, message="changed the value")
+        self.assertEqual(verdict, "block")
+        self.assertIn("No progress", reason)
+
+    def test_a_recorded_decision_alone_is_not_progress(self):
+        self.decide(message="first")
+        ws.cmd_objective(argparse.Namespace(workspace=self.root, project="p", action="checkpoint", session="s1",
+                                            done=[], add=[], evidence="", next="", reason="", task="", file=[],
+                                            decision="KEEP CURRENT", json=False))
+        reason, verdict = self.decide(active=True, message="decided to keep current")
+        self.assertEqual(verdict, "block")
+        self.assertIn("No progress", reason)
 
     def test_a_requested_specialist_that_never_started_is_called_out_and_escalated(self):
         self.decide(message="one")
