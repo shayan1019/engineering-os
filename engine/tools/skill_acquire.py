@@ -643,10 +643,55 @@ def approval_granted(manifest: str) -> bool:
 
 
 AUTO_INSTALLS_PER_DAY = 3
+BUDGET_LOCK_SECONDS = 15
 
 
 def auto_install_log() -> Path:
     return state_dir("auto-installs") / "installs.jsonl"
+
+
+class budget_lock:
+    """An exclusive lock on the ledger for the whole check-and-record, so parallel installs cannot all see room."""
+
+    def __enter__(self):
+        self.handle = open(auto_install_log().with_name("installs.lock"), "a+b")
+        deadline = time.time() + BUDGET_LOCK_SECONDS
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt  # noqa: PLC0415
+                    self.handle.seek(0)
+                    msvcrt.locking(self.handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl  # noqa: PLC0415
+                    fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() > deadline:
+                    self.handle.close()
+                    raise
+                time.sleep(0.05)
+
+    def __exit__(self, *exc):
+        try:
+            if os.name == "nt":
+                import msvcrt  # noqa: PLC0415
+                self.handle.seek(0)
+                msvcrt.locking(self.handle.fileno(), msvcrt.LK_UNLCK, 1)
+        finally:
+            self.handle.close()
+
+
+def reserve_auto_install(workspace: str, name: str) -> bool:
+    """Take one of today's unattended installs, or say there is none left. Any failure to read or write the
+    ledger counts as none left: the install then waits for the user."""
+    try:
+        with budget_lock():
+            if auto_installs_today(workspace) >= AUTO_INSTALLS_PER_DAY:
+                return False
+            return note_auto_install(workspace, name)
+    except OSError:
+        return False
 
 
 def auto_installs_today(workspace: str) -> int:
@@ -700,7 +745,7 @@ def cmd_install(args) -> int:
              reason="approval-missing" if blocked else "needs-approval")
         return 4
     unattended = report["verdict"] == "PASS" and not (args.approved and approval_granted(manifest))
-    if unattended and (not note_auto_install(args.workspace, name) or auto_installs_today(args.workspace) > AUTO_INSTALLS_PER_DAY):
+    if unattended and not reserve_auto_install(args.workspace, name):
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL",
                           "reasons": [f"{AUTO_INSTALLS_PER_DAY} skills were already installed without approval today"],
                           "manifest": manifest,

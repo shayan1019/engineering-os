@@ -75,5 +75,33 @@ class Prune(unittest.TestCase):
             self.assertEqual(state_prune.plan(home, 2)["remove_versions"], [])
 
 
+    def test_apply_is_refused_while_an_install_holds_the_lock(self):
+        names = ["1.0.10-rc.%d" % n for n in range(1, 7)]
+        home = make_home(names, "1.0.10-rc.6", "1.0.10-rc.5")
+        held = state_prune.hold_install_lock(home)
+        self.assertIsNotNone(held)
+        try:
+            self.assertEqual(state_prune.main(["--home", str(home), "--keep", "1", "--apply"]), 1)
+        finally:
+            state_prune.release_install_lock(held)
+        self.assertEqual(len(list((home / "versions").iterdir())), 6)
+
+    def test_budget_is_atomic_under_parallel_installs(self):
+        import threading  # noqa: PLC0415
+        import skill_acquire as sa  # noqa: PLC0415
+        home = Path(tempfile.mkdtemp(prefix="eos-budget-"))
+        workspace = str(home / "ws")
+        got = []
+        with mock.patch.object(sa.ep, "EOS_HOME", str(home)):
+            threads = [threading.Thread(target=lambda n=n: got.append(sa.reserve_auto_install(workspace, "s%d" % n)))
+                       for n in range(12)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            self.assertEqual(sum(got), sa.AUTO_INSTALLS_PER_DAY)
+            self.assertEqual(sa.auto_installs_today(workspace), sa.AUTO_INSTALLS_PER_DAY)
+
+
 if __name__ == "__main__":
     unittest.main()

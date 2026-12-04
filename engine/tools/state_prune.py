@@ -71,6 +71,35 @@ def plan(home: Path, keep: int) -> dict:
             "old_jobs": jobs, "config": config}
 
 
+def hold_install_lock(home: Path):
+    """The installer's own lock, taken without waiting. None means an install is running: do not clean."""
+    path = home / "install.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt  # noqa: PLC0415
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl  # noqa: PLC0415
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def release_install_lock(handle) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt  # noqa: PLC0415
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    finally:
+        handle.close()
+
+
 def apply(home: Path, result: dict) -> None:
     versions_dir = (home / "versions").resolve()
     for name in result["remove_versions"]:
@@ -116,7 +145,15 @@ def main(argv=None) -> int:
     if not args.apply:
         print("DRY RUN: nothing removed; pass --apply to clean")
         return 0
-    apply(home, result)
+    lock = hold_install_lock(home)
+    if lock is None:
+        print("BLOCKED: an install is running; nothing removed")
+        return 1
+    try:
+        result = plan(home, args.keep)  # decided again under the lock, not from the scan before it
+        apply(home, result)
+    finally:
+        release_install_lock(lock)
     print("PASS: cleaned")
     return 0
 

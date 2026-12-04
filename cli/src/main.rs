@@ -1100,11 +1100,10 @@ fn skills_argv(forwarded: &[String]) -> Vec<String> {
 /// how a machine gets one in the first place. A CLI that refused to run
 /// `eos install` because no engine was installed yet could never bootstrap a
 /// fresh machine.
-/// One installer at a time per user. A second `eos install` (another developer session or a script) is refused
-/// while the first one holds the lock; a lock older than the limit belongs to a dead process and is replaced.
-struct InstallLock(PathBuf, String);
-
-const INSTALL_LOCK_MAX_AGE_SECS: u64 = 900;
+/// One installer at a time per user. The lock is an operating-system lock on `install.lock`: the kernel drops it
+/// when the holder exits, crashes or is killed, so there is no stale lock to steal and no age to guess. The file
+/// itself is never deleted, which removes the replace-and-delete races of a lock made from a file's existence.
+struct InstallLock(fs::File);
 
 impl InstallLock {
     fn acquire() -> Result<InstallLock, String> {
@@ -1112,42 +1111,31 @@ impl InstallLock {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        for _ in 0..2 {
-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    let token = format!("pid {} command eos install", std::process::id());
-                    let _ = writeln!(file, "{token}");
-                    return Ok(InstallLock(path, token));
-                }
-                Err(_) => {
-                    let age = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.elapsed().ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(u64::MAX);
-                    if age < INSTALL_LOCK_MAX_AGE_SECS {
-                        let holder = fs::read_to_string(&path).unwrap_or_default();
-                        return Err(format!(
-                            "another eos install is running ({}); retry when it finishes, or remove {} if that process is gone",
-                            holder.trim(),
-                            path.display()
-                        ));
-                    }
-                    let _ = fs::remove_file(&path);
-                }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("could not open the install lock {}: {e}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => {
+                let _ = file.set_len(0);
+                let _ = writeln!(file, "pid {} command eos install", std::process::id());
+                Ok(InstallLock(file))
             }
+            Err(fs::TryLockError::WouldBlock) => Err(format!(
+                "another eos install is running; retry when it finishes ({})",
+                path.display()
+            )),
+            Err(fs::TryLockError::Error(e)) => Err(format!("could not take the install lock {}: {e}", path.display())),
         }
-        Err(format!("could not take the install lock {}", path.display()))
     }
 }
 
 impl Drop for InstallLock {
     fn drop(&mut self) {
-        // Only the holder removes the lock: one that was replaced after going stale belongs to someone else.
-        if fs::read_to_string(&self.0).map(|t| t.trim() == self.1).unwrap_or(false) {
-            let _ = fs::remove_file(&self.0);
-        }
+        let _ = self.0.unlock();
     }
 }
 
