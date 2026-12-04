@@ -53,7 +53,7 @@ namespace Eos.Nexus
         internal static object Get(Dictionary<string, object> value, string key)
         {
             object found;
-            return value.TryGetValue(key, out found) ? found : null;
+            return value != null && value.TryGetValue(key, out found) ? found : null;
         }
 
         internal static string String(Dictionary<string, object> value, string key)
