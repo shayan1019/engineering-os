@@ -48,6 +48,7 @@ jobs:
           python engine/tools/test_claude_route_hook.py
           python engine/tools/test_completion_gate.py
           python engine/tools/test_ceo.py
+          python engine/tools/test_version_consistency.py
           python engine/tools/skill_acquire.py selftest
           python engine/tools/scope_install.py selftest
           python engine/router/routing_eval.py

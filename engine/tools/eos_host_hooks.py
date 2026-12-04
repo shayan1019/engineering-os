@@ -259,7 +259,7 @@ def ledger_lines(root, project, closed=2, session=""):
             lines.append("next: " + _line(work_state.derived_next(objective), 240))
             tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "work_state.py").replace("\\", "/")
             lines.append(f"track it, literal commands only (no shell variables, no cd): `python {tool} objective checkpoint "
-                         f"--project {project} --session {session or '<session id>'} --done N --next \"<text>\"` after each "
+                         f"--project {project} --session {session or '<session id>'} --done N --evidence \"<output that proves item N>\" --next \"<text>\"` after each "
                          "item (`--add \"<item>\"` for work you discover); tick every item, then `python " + tool +
                          f" objective done --project {project} --session {session or '<session id>'} --evidence \"<test "
                          "output or gate artifact>\"`; a real blocker: the same tool with `objective block --reason "
@@ -665,7 +665,7 @@ def stop_reason(objective, session, last_prompt=""):
              "is required, a security boundary blocks you, a quota or external dependency blocks you (run "
              "`work_state.py objective block --reason <text>`), or the user dropped it (`abandon --reason`). "
              "Context size or session capacity is not a reason: the host compacts. Tick finished items with "
-             "`objective checkpoint --done N`; close with `objective done --evidence <proof>`."]
+             "`objective checkpoint --done N --evidence <proof of item N>`; close with `objective done --evidence <proof>`."]
     return "\n".join(lines)
 
 
@@ -722,10 +722,10 @@ def record_commands(project, session, objective):
     import work_state  # noqa: PLC0415
     tool = os.path.join(str(ep.ENGINE_ROOT), "tools", "work_state.py").replace("\\", "/")
     pending = [number for number, _ in work_state.pending_items(objective)][:12]
-    ticks = " ".join(f"--done {number}" for number in pending) or "--done N"
+    ticks = f"--done {pending[0]}" if pending else "--done N"
     return (f"Record progress with these literal commands, one per Bash call (no shell variables, no cd, no &&): "
-            f"`python {tool} objective checkpoint --project {project} --session {session} {ticks} --next \"<what is next>\"` "
-            f"(tick only items that are really finished), then `python {tool} objective done --project {project} "
+            f"`python {tool} objective checkpoint --project {project} --session {session} {ticks} --evidence \"<output that proves this item>\" --next \"<what is next>\"` "
+            f"(one item per command, with the output that proves that item; evidence from another task or project is refused), then `python {tool} objective done --project {project} "
             f"--session {session} --evidence \"<test output or artifact>\"` once every item is ticked.")
 
 
@@ -818,10 +818,16 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
         saved = write_gate(root, project, new_state)
         return "", ("stalled" if saved else "unavailable")
     klass = ""
+    try:
+        import work_state  # noqa: PLC0415
+        off_items = ceo.unaddressed(spoken, work_state.pending_items(objective))
+    except (ImportError, KeyError, TypeError):
+        off_items = []
     if tests == "failing":
         klass = "failing_tests"
-    elif stalls >= 1 or repeated or new_state["cosmetic"]:
+    elif stalls >= 1 or repeated or new_state["cosmetic"] or off_items:
         signals = {"tests": tests, "repeated": repeated, "cosmetic": new_state["cosmetic"],
+                   "off_objective": bool(off_items),
                    "claimed_done": bool(ceo.DONE_WORDS.search(spoken))}
         klass = ceo.classify(signals)
     ignored = dict(delegation) if (delegation and not delegation.get("ran") and stalls) else {}

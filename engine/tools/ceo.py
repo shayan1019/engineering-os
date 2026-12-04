@@ -32,6 +32,9 @@ SPECIALIST = {
                       "test them with the smallest runs, and name the one cause with evidence."),
     "repeated_diagnosis": ("architect", "The same diagnosis keeps coming back without a fix. Propose one materially "
                            "different approach (not a variation), its blast radius and how to verify it."),
+    "off_objective": ("verifier", "The last message does not address any open objective item. Take each open item, "
+                      "name the exact work it asks for (the comparison, measurement or change), check whether that "
+                      "work exists in the files or evidence, and return what is still missing per item."),
     "claimed_done": ("verifier", "The work is claimed finished but open items or evidence are missing. Verify each "
                      "open item against the files and a real test run and return PASS, FAIL or BLOCKED per item."),
     "cosmetic_changes": ("reviewer", "Recent edits changed formatting only. Review what is still unimplemented and "
@@ -40,7 +43,7 @@ SPECIALIST = {
                     "known (APIs, files, constraints) and return the facts, with sources."),
 }
 FALLBACK_ORDER = ("bug-hunter", "architect", "verifier", "reviewer", "researcher")
-CLASS_ORDER = ("failing_tests", "repeated_diagnosis", "claimed_done", "cosmetic_changes", "no_progress")
+CLASS_ORDER = ("failing_tests", "repeated_diagnosis", "off_objective", "claimed_done", "cosmetic_changes", "no_progress")
 FAIL_MARK = re.compile(r"(?:\bFAILED\b|\b\d+ failed\b|Traceback \(most recent|AssertionError|\bFAIL:|\bERROR:|"
                        r"error TS\d+|npm ERR!|cargo test.*FAILED|exit code [1-9])", re.I)
 PASS_MARK = re.compile(r"(?:\bOK\b\s*$|\b\d+ passed\b|\ball tests passed\b|\b0 failed\b|test result: ok)", re.I | re.M)
@@ -207,12 +210,37 @@ def raw_digest(root: str, files: list) -> str:
     return digest.hexdigest()[:16]
 
 
+def unaddressed(spoken: str, pending: list) -> list:
+    """Numbers of open items the message does not touch, when it addresses none of them.
+
+    A long closing message that shares no specific term with any open item is off the objective: it may be
+    new research, an old finding repeated, or a decision, but it is not the work the items ask for. Activity
+    is not compliance, so this is judged on the words of the items, not on what was run or written."""
+    try:
+        import work_state  # noqa: PLC0415
+    except ImportError:
+        return []
+    if len(spoken.split()) < 25 or not pending:
+        return []
+    heard = work_state.scope_tokens(spoken)
+    missing = []
+    for number, text in pending:
+        wanted = work_state.scope_tokens(text)
+        need = 3 if len(wanted) >= 6 else max(1, (len(wanted) + 1) // 2)
+        if len(wanted & heard) >= need:
+            return []  # it substantially touches at least one open item
+        missing.append(number)
+    return missing
+
+
 def classify(signals: dict) -> str:
     """The most specific thing that is wrong, in a fixed priority."""
     if signals.get("tests") == "failing":
         return "failing_tests"
     if signals.get("repeated"):
         return "repeated_diagnosis"
+    if signals.get("off_objective"):
+        return "off_objective"
     if signals.get("claimed_done"):
         return "claimed_done"
     if signals.get("cosmetic"):
@@ -257,6 +285,10 @@ def brief_text(klass: str, specialist: str, brief: str, objective: dict, excerpt
     pending = [item["text"] for item in objective.get("items", []) if isinstance(item, dict) and not item.get("done")]
     items = "; ".join(text[:90] for text in pending[:4])
     evidence = f" Last failing output: {excerpt[:240]}" if excerpt else ""
+    if klass == "off_objective":
+        evidence += (" Your last message touched none of the open items: research, edits, tests or a decision that "
+                     "is not the requested work (the comparison, measurement or change the item names) is not "
+                     "progress. Do that requested work itself; a decision such as keep-current is valid only after it.")
     return (f"CEO ({klass.replace('_', ' ')}): delegate now with the Agent tool, subagent_type \"{specialist}\". "
             f"Brief: {brief} Open items: {items}.{evidence} Merge the result into this objective: act on its "
             "finding, then record progress with `objective checkpoint` (tick, `--add` newly found work, or "

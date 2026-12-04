@@ -108,7 +108,7 @@ class Progress(unittest.TestCase):
         self.ws = ws
         self.tmp = tempfile.TemporaryDirectory()
         self.root = self.tmp.name
-        ws.note_objective(self.root, "p", "1. one\n2. two\n3. three", "s1")
+        ws.note_objective(self.root, "p", "1. parser module\n2. lexer module\n3. renderer module", "s1")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -118,11 +118,14 @@ class Progress(unittest.TestCase):
         event = {"stop_hook_active": active, "last_assistant_message": message}
         return hooks.gate_decision(self.root, "p", objective, "s1", event)
 
+    def proof(self, number):
+        return {1: "parser module: check output", 2: "lexer module: check output", 3: "renderer module: check output"}.get(number, "output")
+
     def tick(self, number):
         import argparse
         self.ws.cmd_objective(argparse.Namespace(
             workspace=self.root, project="p", action="checkpoint", session="s1", done=[number],
-            add=[], evidence="", next="", reason="", task="", file=[], decision="completed item",
+            add=[], evidence=self.proof(number), next="", reason="", task="", file=[], decision="completed item",
             json=False))
 
     def test_stalled_chain_ends_after_two_idle_continuations(self):

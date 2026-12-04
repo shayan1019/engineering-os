@@ -431,6 +431,108 @@ def cmd_objective(args) -> int:
         release_lock(handle, path, token)
 
 
+STOP_TOKENS = frozenset((
+    "that", "this", "with", "from", "have", "been", "were", "will", "then", "than", "into", "also", "only", "when",
+    "which", "while", "after", "before", "tests", "test", "passed", "pass", "done", "ran", "run", "ok", "evidence",
+    "verified", "completed", "complete", "result", "output", "item", "task", "work", "bir", "ve", "ile", "icin",
+    "için", "olan", "gibi", "daha", "the", "and", "for", "are", "not", "but", "you", "can", "all", "any", "its",
+    "our", "was", "has", "had", "use", "now", "new", "see", "one", "two", "yes", "via", "per", "how", "why"))
+PRODUCT_SELF = re.compile(r"(?:PRODUCT READY|eos doctor|selftest: PASS|\.eos[\\/]versions|installed? .{0,30}eos|"
+                          r"engine manifest|eos install)", re.I)
+PRODUCT_TOPIC = re.compile(r"\b(?:eos|engineering os|nexus|installer|install|doctor|hook|manifest|skill|ledger)\b", re.I)
+
+
+def scope_tokens(text: str) -> set:
+    """Specific words, identifiers and numbers: what ties a piece of evidence to a piece of work."""
+    found = set()
+    for token in re.findall(r"[0-9A-Za-zÇĞİÖŞÜçğıöşü_][0-9A-Za-zÇĞİÖŞÜçğıöşü_.\-]{2,}", str(text or "")):
+        token = token.lower().strip(".-_")
+        if len(token) >= 3 and token not in STOP_TOKENS:
+            found.add(token)
+            found.update(part for part in re.split(r"[._\-]", token) if len(part) >= 4 and part not in STOP_TOKENS)
+    return found
+
+
+def evidence_covers(subject: str, evidence: str, context: str = "") -> str:
+    """"" when the evidence plausibly proves the subject; otherwise the reason it does not.
+
+    Evidence has to share specific words with what it claims to prove; evidence about the EOS product itself
+    (install, doctor, manifest) never proves work that is not about EOS."""
+    evidence = str(evidence or "").strip()
+    if not evidence:
+        return "no evidence given"
+    if PRODUCT_SELF.search(evidence) and not PRODUCT_TOPIC.search(f"{subject} {context}"):
+        return "evidence about the EOS product itself does not prove work that is not about EOS"
+    wanted = scope_tokens(subject)
+    shared = wanted & scope_tokens(evidence)
+    need = 2 if len(wanted) >= 8 else 1
+    if len(shared) < need:
+        return "evidence shares no specific term with the item it claims to prove"
+    return ""
+
+
+def scope_error(value: dict, args, numbers, closing: bool) -> str:
+    """Why this tick or close is outside the objective's scope, or ""."""
+    if str(value.get("project") or args.project) != str(args.project):
+        return f"project mismatch: the objective belongs to {value.get('project')}, not {args.project}"
+    owner = str(value.get("session_id") or "")
+    if (numbers or closing) and owner and str(args.session or "") != owner and not is_stale(value):
+        return "session mismatch: this objective belongs to another live session; only its owner ticks or closes it"
+    items = value.get("items") or []
+    evidence = str(getattr(args, "evidence", "") or "")
+    for number in numbers:
+        reason = evidence_covers(items[number - 1].get("text", ""), evidence, value.get("task", ""))
+        if reason:
+            return f"item {number}: {reason}"
+    if closing:
+        if PRODUCT_SELF.search(evidence) and not PRODUCT_TOPIC.search(str(value.get("task", ""))):
+            return "objective: evidence about the EOS product itself does not close work that is not about EOS"
+        if not all(item.get("evidence") for item in items):
+            reason = evidence_covers(value.get("task", ""), evidence, "")
+            if reason:
+                return f"objective: {reason}"
+    return ""
+
+
+def _reopen(args, workspace: str) -> int:
+    """Undo a wrong tick or a wrong closure without erasing it: the item returns to open, and who ticked it, when,
+    and on what evidence stays in `reopened` (and in the append-only log) with the reason for the correction."""
+    value = load_objective(workspace, args.project)
+    if not value:
+        print("BLOCKED: no objective to reopen")
+        return 1
+    if not (args.reason or "").strip():
+        print("BLOCKED: reopen requires --reason (what was wrong with the closure)")
+        return 1
+    items = value["items"]
+    numbers = args.done or []
+    for number in numbers:
+        if not 1 <= number <= len(items):
+            print(f"BLOCKED: there is no item {number}")
+            return 1
+    history = list(value.get("reopened") or [])[-100:]
+    for number in numbers:
+        item = items[number - 1]
+        if item.get("done"):
+            history.append({"item": number, "at": utc_now(), "by": args.session, "reason": args.reason.strip()[:300],
+                            "was": {key: item.get(key) for key in ("done_at", "done_by", "evidence", "scope")}})
+        for key in ("done", "done_at", "done_by", "evidence", "scope"):
+            item.pop(key, None)
+        item["done"] = False
+    if not numbers:
+        history.append({"item": 0, "at": utc_now(), "by": args.session, "reason": args.reason.strip()[:300],
+                        "was": {"status": value.get("status"), "evidence": value.get("evidence"),
+                                "owner": value.get("session_id")}})
+    value["reopened"] = history
+    value["status"] = "open"
+    value.pop("evidence", None)
+    value.pop("blocked", None)
+    value["session_id"] = args.session or value.get("session_id")
+    save_objective(workspace, args.project, value, "reopen")
+    print(f"REOPEN: {len(items) - len(pending_items(value))}/{len(items)} items done; the earlier record is kept")
+    return 0
+
+
 def _objective(args, workspace: str) -> int:
     try:
         value = open_objective(workspace, args.project)
@@ -450,6 +552,8 @@ def _objective(args, workspace: str) -> int:
     except SystemExit as exc:
         print(exc)
         return 1
+    if args.action == "reopen":
+        return _reopen(args, workspace)
     if not value:
         print("BLOCKED: no open objective")
         return 1
@@ -458,8 +562,16 @@ def _objective(args, workspace: str) -> int:
         if not 1 <= number <= len(items):
             print(f"BLOCKED: there is no item {number}")
             return 1
+    if args.action in ("checkpoint", "done"):
+        problem = scope_error(value, args, args.done or [], args.action == "done")
+        if problem:
+            print(f"BLOCKED: {problem}. Evidence must belong to this project, this session and the item it ticks; "
+                  "tick an item only with the output that proves that item.")
+            return 1
     for number in args.done or []:
-        items[number - 1].update(done=True, done_at=utc_now(), done_by=args.session)
+        items[number - 1].update(done=True, done_at=utc_now(), done_by=args.session,
+                                 evidence=str(getattr(args, "evidence", "") or "").strip()[:300],
+                                 scope={"project": args.project, "session": args.session})
     for text in args.add or []:
         items.append({"text": text.strip()[:MAX_ITEM_CHARS], "done": False})
     # A next action described work that may now be done; keep it only if restated.
@@ -1142,13 +1254,13 @@ def selftest() -> int:
     def _():
         root = workspace()
         step(root, 1)
-        assert objective(root, "checkpoint", done=[1], next="bind the form") == 0
+        assert objective(root, "checkpoint", done=[1], evidence="wire the switch: 3 tests passed", next="bind the form") == 0
         assert step(root, 2, task="devam et", session="s2") == 0
         value = open_objective(root, "demo")
         assert value["task"] == MULTI and value["session_id"] == "s2"
         assert derived_next(value) == "bind the form"
         assert [n for n, _ in pending_items(value)] == [2, 3]
-        assert objective(root, "checkpoint", session="s2", done=[2]) == 0
+        assert objective(root, "checkpoint", session="s2", done=[2], evidence="admin UI renders: browser check") == 0
         assert derived_next(open_objective(root, "demo")) == "item 3: run the suite"
         return "resumed"
 
@@ -1160,7 +1272,11 @@ def selftest() -> int:
         assert objective(root, "abandon") == 1
         assert objective(root, "checkpoint", done=[9]) == 1
         assert objective(root, "done", done=[1, 2, 3]) == 1
-        assert objective(root, "done", done=[1, 2, 3], evidence="gate PASS artifact + 33 tests") == 0
+        assert objective(root, "done", done=[1, 2, 3], evidence="gate PASS artifact + 33 tests") == 1, "unrelated evidence"
+        for number, proof in ((1, "wire the switch: 3 tests passed"), (2, "admin UI renders: browser check"),
+                              (3, "run the suite: 33 tests passed")):
+            assert objective(root, "checkpoint", done=[number], evidence=proof) == 0
+        assert objective(root, "done", evidence="the full suite ran: 33 tests passed for the switch and admin UI") == 0
         assert open_objective(root, "demo") is None
         assert step(root, 4) == 0
         assert open_objective(root, "demo") is None, "a late write reopened a finished request"
@@ -1170,7 +1286,7 @@ def selftest() -> int:
     def _():
         root = workspace()
         step(root, 1)
-        objective(root, "checkpoint", done=[1])
+        objective(root, "checkpoint", done=[1], evidence="wire the switch: 3 tests passed")
         step(root, 2, task="Also:\n1. run the suite\n2. write notes")
         value = open_objective(root, "demo")
         assert [i["text"] for i in value["items"]] == ["run the suite", "write notes"]
@@ -1376,7 +1492,7 @@ def main() -> int:
     p.set_defaults(func=cmd_record_blocked)
 
     p = sub.add_parser("objective", parents=[common])
-    p.add_argument("action", choices=["open", "step", "show", "checkpoint", "done", "abandon", "block", "unblock"])
+    p.add_argument("action", choices=["open", "step", "show", "checkpoint", "done", "abandon", "block", "unblock", "reopen"])
     p.add_argument("--file", action="append", default=[])
     p.add_argument("--decision", default="")
     p.add_argument("--session", default="")

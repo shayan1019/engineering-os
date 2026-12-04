@@ -132,7 +132,7 @@ class GateCoordination(unittest.TestCase):
         self.assertEqual((reason, verdict), ("", "stalled"))
         ws.open_objective(self.root, "p")["items"][0]["done"] = True  # real progress would change the signature
         ws.cmd_objective(argparse.Namespace(
-            workspace=self.root, project="p", action="checkpoint", session="s1", done=[1], add=[], evidence="",
+            workspace=self.root, project="p", action="checkpoint", session="s1", done=[1], add=[], evidence="build it: tests passed",
             next="", reason="", task="", file=[], decision="fixed parser", json=False))
         self.assertEqual(self.decide(active=False, message="next step")[1], "block")
 
@@ -166,7 +166,7 @@ class GateCoordination(unittest.TestCase):
 
     def test_every_block_carries_the_literal_recording_commands(self):
         reason, _ = self.decide(message="first")
-        self.assertIn("objective checkpoint --project p --session s1 --done 1 --done 2", reason)
+        self.assertIn("objective checkpoint --project p --session s1 --done 1 --evidence", reason)
         self.assertIn("objective done --project p --session s1 --evidence", reason)
         self.assertIn("no shell variables", reason)
 
@@ -174,7 +174,7 @@ class GateCoordination(unittest.TestCase):
         self.decide(message="first")
         self.code.write_text("x = 2\n", encoding="utf-8")
         ws.cmd_objective(argparse.Namespace(workspace=self.root, project="p", action="checkpoint", session="s1",
-                                            done=[1], add=[], evidence="", next="", reason="", task="", file=[],
+                                            done=[1], add=[], evidence="build it: tests passed", next="", reason="", task="", file=[],
                                             decision="", json=False))
         reason, verdict = self.decide(active=True, message="changed the value")
         self.assertEqual(verdict, "block")
@@ -212,7 +212,7 @@ class GateCoordination(unittest.TestCase):
         row = {"kind": "agent.started", "agent": state["delegation"]["specialist"], "ts": "2999-01-01T00:00:00.000Z"}
         self.events.write_text(json.dumps(row) + "\n", encoding="utf-8")
         ws.cmd_objective(argparse.Namespace(workspace=self.root, project="p", action="checkpoint", session="s1",
-                                            done=[1], add=[], evidence="", next="", reason="", task="", file=[],
+                                            done=[1], add=[], evidence="build it: tests passed", next="", reason="", task="", file=[],
                                             decision="", json=False))
         reason, verdict = self.decide(active=True, message="merged the finding and fixed item one")
         self.assertEqual(verdict, "block")
@@ -343,6 +343,116 @@ class SkillIntelligence(unittest.TestCase):
         self.assertIn("late", hooks.pending_skill_lines("C:/ws")[0])
         self.assertEqual(hooks.pending_skill_lines("C:/ws"), [])
         self.assertTrue(job.with_suffix(".x").name)
+
+
+class ObjectiveScope(unittest.TestCase):
+    """Evidence, item, session and project have to match before an item is ticked or an objective closed."""
+
+    TASK = "1. measure the G4_CRYPTO group limit effect on trading performance\n2. verify the 7.43 USD forced min lot risk exception"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        ws.note_objective(self.root, "trade", self.TASK, "owner-session")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def call(self, action, session="owner-session", done=(), evidence="", reason=""):
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ws.cmd_objective(argparse.Namespace(
+                workspace=self.root, project="trade", action=action, session=session, done=list(done), add=[],
+                evidence=evidence, next="", reason=reason, task="", file=[], decision="", json=False))
+        return code, out.getvalue()
+
+    def test_install_evidence_cannot_close_trading_items(self):
+        code, text = self.call("checkpoint", done=[1, 2], evidence="eos doctor --product: PRODUCT READY: 0 blocking item(s); "
+                                                                    "installed 1.0.10-rc.23 engine manifest")
+        self.assertEqual(code, 1)
+        self.assertIn("BLOCKED", text)
+        self.assertEqual([i.get("done") for i in ws.open_objective(self.root, "trade")["items"]], [False, False])
+
+    def test_evidence_for_one_item_does_not_tick_another(self):
+        code, _ = self.call("checkpoint", done=[1, 2], evidence="G4_CRYPTO group limit measured: effect on trading performance")
+        self.assertEqual(code, 1)
+        code, _ = self.call("checkpoint", done=[1], evidence="G4_CRYPTO group limit measured: effect on trading performance")
+        self.assertEqual(code, 0)
+        code, _ = self.call("checkpoint", done=[2], evidence="G4_CRYPTO group limit measured: effect on trading performance")
+        self.assertEqual(code, 1)
+        code, _ = self.call("checkpoint", done=[2], evidence="forced min lot 7.43 USD risk exception checked against policy")
+        self.assertEqual(code, 0)
+
+    def test_another_live_session_cannot_tick_or_close(self):
+        code, text = self.call("checkpoint", session="other", done=[1], evidence="G4_CRYPTO group limit measured")
+        self.assertEqual(code, 1)
+        self.assertIn("session mismatch", text)
+        self.assertEqual(self.call("done", session="other", evidence="G4_CRYPTO and 7.43 USD min lot checked")[0], 1)
+
+    def test_closing_needs_evidence_about_the_task(self):
+        self.call("checkpoint", done=[1], evidence="G4_CRYPTO group limit measured: effect on trading performance")
+        self.call("checkpoint", done=[2], evidence="forced min lot 7.43 USD risk exception checked against policy")
+        code, _ = self.call("done", evidence="PRODUCT READY: 0 blocking item(s) after eos install")
+        self.assertEqual(code, 1)
+        code, _ = self.call("done", evidence="both items proven: G4_CRYPTO measured, 7.43 USD exception checked")
+        self.assertEqual(code, 0)
+
+    def test_a_wrong_closure_is_reopened_with_its_history_kept(self):
+        self.call("checkpoint", done=[1], evidence="G4_CRYPTO group limit measured: effect on trading performance")
+        code, _ = self.call("reopen", session="reviewer", done=[1], reason="the measurement was on a different group")
+        self.assertEqual(code, 0)
+        value = ws.open_objective(self.root, "trade")
+        self.assertFalse(value["items"][0]["done"])
+        self.assertEqual(value["reopened"][-1]["item"], 1)
+        self.assertIn("G4_CRYPTO", value["reopened"][-1]["was"]["evidence"])
+        self.assertEqual(self.call("reopen", done=[1])[0], 1)  # a reason is required
+
+
+class TaskDrift(unittest.TestCase):
+    """The long-horizon drift case: the requested comparison is never made, earlier research is repeated and a
+    keep-current decision is offered. Nothing here is specific to one project."""
+
+    TASK = ("1. compare the trailing stop exit against the fixed 2R take profit on minimum lot positions\n"
+            "2. apply the better exit to the demo engine when the comparison supports it")
+    OLD_RESEARCH = ("The root cause is the entry location and the forced minimum lot risk allowance, as established "
+                    "in the earlier reports on group capacity and the crypto basket limit; nothing changed since "
+                    "then, so keep the current configuration and do not change the engine at this time.")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        ws.note_objective(self.root, "p", self.TASK, "s1")
+        self._events = hooks.events_file
+        hooks.events_file = lambda *a: str(Path(self.root) / "events.jsonl")
+
+    def tearDown(self):
+        hooks.events_file = self._events
+        self.tmp.cleanup()
+
+    def test_repeating_old_research_without_the_requested_comparison_is_off_objective(self):
+        objective = ws.open_objective(self.root, "p")
+        self.assertEqual(ceo.unaddressed(self.OLD_RESEARCH, ws.pending_items(objective)), [1, 2])
+        reason, verdict = hooks.gate_decision(self.root, "p", objective, "s1",
+                                              {"stop_hook_active": False, "last_assistant_message": self.OLD_RESEARCH})
+        self.assertEqual(verdict, "block")
+        self.assertIn("off objective", reason)
+        self.assertIn("touched none of the open items", reason)
+        self.assertIn("keep-current", reason)
+
+    def test_a_message_that_does_the_comparison_is_not_off_objective(self):
+        spoken = ("I compared the trailing stop exit with the fixed 2R take profit on the minimum lot positions: "
+                  "trailing gave more on strong trends and less on ranges, numbers follow in the table below.")
+        self.assertEqual(ceo.unaddressed(spoken, ws.pending_items(ws.open_objective(self.root, "p"))), [])
+
+    def test_a_keep_current_decision_cannot_close_the_items_without_the_comparison(self):
+        code = ws.cmd_objective(argparse.Namespace(
+            workspace=self.root, project="p", action="checkpoint", session="s1", done=[1], add=[],
+            evidence="KEEP CURRENT: earlier reports on group capacity unchanged", next="", reason="", task="",
+            file=[], decision="KEEP CURRENT", json=False))
+        self.assertEqual(code, 1)
+        self.assertFalse(ws.open_objective(self.root, "p")["items"][0].get("done"))
 
 
 class Intent(unittest.TestCase):
