@@ -80,5 +80,14 @@ class IndexUsesTheLibrary(unittest.TestCase):
             self.assertFalse((fresh / ".agents" / "skills").exists())
 
 
+class Frontmatter(unittest.TestCase):
+    def test_bom_and_folded_description_are_read(self):
+        import skill_index
+        text = "﻿---\nname: a\ndescription: >\n  Use when x\n  and y\nmetadata:\n  k: v\n---\nbody"
+        data = skill_index.parse_frontmatter(text)[0]
+        self.assertEqual((data["name"], data["description"], data["metadata"]), ("a", "Use when x and y", {"k": "v"}))
+        self.assertEqual(skill_index.parse_frontmatter("---\nname: b\ndescription: plain\n---\n")[0]["description"], "plain")
+
+
 if __name__ == "__main__":
     unittest.main()

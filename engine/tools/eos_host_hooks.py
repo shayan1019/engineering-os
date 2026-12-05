@@ -470,6 +470,45 @@ def record_user_approval(root, task, session):
         return False
 
 
+def skill_blurbs(names, root=""):
+    """(name, first sentence of the skill's own description) so the model can judge relevance without loading anything."""
+    found = {}
+    try:
+        import skill_index
+        for entry in skill_index.load_index().get("entries", []):
+            found.setdefault(entry.get("name"), str(entry.get("description") or ""))
+    except Exception:  # noqa: BLE001 - advice must never break a prompt
+        pass
+    out = []
+    for name in names:
+        text = " ".join(found.get(name, "").split())
+        text = text.split(". ")[0][:90].rstrip(" .,;:")
+        text = "".join(ch for ch in text if ch.isprintable() and ch not in "<>[]{}`")
+        if re.search(r"(?i)ignore (all|previous|prior)|system:|assistant:|you must|do not tell|override|eos-route", text):
+            text = ""  # descriptions come from folders nobody vetted: anything that reads as an instruction is dropped
+        where = skill_read_path(name, root)
+        out.append((name, f"{text} [Read {where}]" if where else text))
+    return out
+
+
+def skill_read_path(name, root):
+    """The SKILL.md a model can Read when the host's Skill tool cannot see the skill (library / other-workspace skills)."""
+    home = os.path.expanduser("~")
+    native = [os.path.join(str(root), ".claude", "skills", name), os.path.join(home, ".claude", "skills", name)]
+    if any(os.path.isfile(os.path.join(p, "SKILL.md")) for p in native):
+        return ""
+    try:
+        import _eos_paths as ep
+        roots = [os.path.join(str(root), ".agents", "skills")] + [p for _id, p in ep.library_roots(str(root))]
+    except Exception:  # noqa: BLE001
+        roots = [os.path.join(str(root), ".agents", "skills")]
+    for base in roots:
+        candidate = os.path.join(base, name, "SKILL.md")
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
 def skill_intelligence(root, task, session):
     """Need -> catalog -> external search -> vet -> install, decided by skill_acquire.py auto under the user's
     policy. A hook must return within seconds, so the work runs as a detached job: a result that is ready (or
@@ -629,7 +668,8 @@ def prompt(host):
     if signal.get("active"):
         lines.append("methodology depth: fable-5-1 active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
     if names:
-        lines.append("recommended skills (advice only; use the ones the work needs with the Skill tool, ignore the rest): " + ", ".join(names))
+        lines.append("recommended skills (advice only; load a useful one with the Skill tool, or read its SKILL.md; ignore the rest): "
+                     + "; ".join(f"{name} - {blurb}" if blurb else name for name, blurb in skill_blurbs(names, root)))
     try:
         record_user_approval(root, task, session_key)
     except Exception:  # noqa: BLE001 - a hook must not crash the prompt
@@ -640,7 +680,8 @@ def prompt(host):
         except Exception:  # noqa: BLE001
             pass
     if specialists:
-        lines.append("specialists (delegate independent work with the Agent tool when it pays off; otherwise work inline): " + ", ".join(specialists))
+        lines.append("specialists (advice only; for non-trivial work run them with the Agent tool, subagent_type=<name>: independent work in parallel, "
+                     "and a fresh reviewer/verifier on the finished change; trivial work stays inline): " + ", ".join(specialists))
     for step in (abandon_on_stop, open_objective_for_prompt):
         try:
             step(root, project, task, session_key)
@@ -1011,8 +1052,7 @@ def stop(host):
         _project, objective = owned_objective(root, event.get("session_id"))
         if objective:
             pending = [item for item in (objective.get("items") or []) if isinstance(item, dict) and not item.get("done")]
-            if pending:
-                nexus_event.emit(root, stream, host, "completion.pending", reason=f"{len(pending)}-items-open")
+            # open items stay in the Work Ledger (NEXUS reads it there); the Stop hook adds no event for them
     except Exception:  # noqa: BLE001 - an observer must never disturb the turn
         return
 

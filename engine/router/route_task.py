@@ -119,6 +119,8 @@ TASK_NEEDS = [
      ["documentation-and-adrs", "docs", "doc-coauthoring"]),
     ("testing", r"\b(test|tests|testing|unit\s+tests?|e2e|coverage|tdd|pytest|jest|regression\s+tests?|test yaz)\b",
      ["test-driven-development", "tdd", "e2e-testing", "qa"]),
+    ("data", r"\b(csv|dataset|datasets|spreadsheet|excel|xlsx|statistics|statistical|veri\s*analiz\w*|istatistik\w*|veri\s*seti\w*|aykiri|aykırı|outliers?|data\s+analysis|analy[sz]e\s+(?:the\s+)?data)\b",
+     ["csv-profiling", "data:analyze", "xlsx", "statistical-analysis"]),
     ("refactor", r"\b(refactor|refactoring|cleanup|simplify|restructure|deduplicate|tech debt|debt|yeniden düzenle)\b",
      ["code-simplification", "request-refactor-plan", "codebase-design"]),
     ("review", r"\b(review|reviewer|pull request|code review|incele|inceleme)\b",
@@ -836,9 +838,11 @@ def main():
             continue
         # A long compound name ("alpaca-broker-trading-orders") matching on one common word is a coincidence.
         matched = hits[0].split(":", 1)[1].replace(",", " ").split()
-        if len([part for part in re.split(r"[-_]", name) if part]) >= 3 and len(set(matched)) < 2:
-            continue
         corroborated = any(str(reason).startswith("description match:") for reason in row.get("reasons") or [])
+        parts = len([part for part in re.split(r"[-_]", name) if part])
+        # A compound name matching on one common word ("meeting-notes" for "notes app") is a coincidence unless the description agrees.
+        if (parts >= 3 and len(set(matched)) < 2) or (parts == 2 and len(set(matched)) < 2 and not corroborated):
+            continue
         distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
                        if word not in generic and (len(word) >= 5 or (len(word) >= 3 and corroborated))]
         if distinctive:

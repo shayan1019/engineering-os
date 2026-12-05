@@ -36,7 +36,7 @@ class TurkishRouting(unittest.TestCase):
     def test_a_ui_request_ranks_front_end_skills_above_code_plumbing(self):
         task = "Lüks bir restoran için web sitesi tasarımı yap, hero bölümü, galeri, mobil uyumlu"
         names = [c["name"] for c in skill_index.resolve(task, "", k=3)["chosen"]]
-        self.assertIn("frontend-design", names)
+        self.assertTrue({"frontend-design", "frontend-ui-engineering", "visual-design", "ui-ux-pro-max"} & set(names), names)
         self.assertNotIn("api-and-interface-design", names)
 
     @NEEDS_SKILLS

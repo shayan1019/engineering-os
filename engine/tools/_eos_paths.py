@@ -324,7 +324,7 @@ def library_roots(current: str = "") -> list:
     except (OSError, ValueError, AttributeError):
         declared = None
     if isinstance(declared, list):
-        paths = [str(p) for p in declared if isinstance(p, str)]
+        paths = [str(p) for p in declared if isinstance(p, str)][:64]
     else:
         paths = []
         try:
@@ -336,8 +336,8 @@ def library_roots(current: str = "") -> list:
             pass
     seen = set()
     for path in paths:
-        if not os.path.isabs(path) or not os.path.isdir(path):
-            continue
+        if not os.path.isabs(path) or path.startswith(("\\\\", "//")) or not os.path.isdir(path):
+            continue  # network paths are never walked by a hook
         real = os.path.normcase(os.path.realpath(path))
         if real in seen or (here and real.startswith(os.path.join(here, ".agents") + os.sep)):
             continue

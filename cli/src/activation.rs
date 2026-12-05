@@ -609,13 +609,13 @@ pub fn smoke(candidate: &Path) -> Result<(), String> {
         return Ok(());
     }
     let tools = candidate.join("engine").join("tools");
-    let code = format!(
-        "import sys; sys.path.insert(0, r'{}'); import host_guard, eos_host_hooks, nexus_event, skill_usage",
-        tools.display()
-    );
+    // The path travels as an argument, never inside the code string, so a quote in it cannot alter the code;
+    // -B keeps the probe from writing bytecode into the candidate after its hashes were checked.
+    let code = "import sys; sys.path.insert(0, sys.argv[1]); import host_guard, eos_host_hooks, nexus_event, skill_usage";
     let mut command = std::process::Command::new(&python);
     command
-        .args(["-I", "-c", &code])
+        .args(["-I", "-B", "-c", code])
+        .arg(&tools)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());

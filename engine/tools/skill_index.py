@@ -70,6 +70,7 @@ TR_EN = {
 # swallows an unrelated word; the longest stem wins.
 STEM_EXCEPT = ("tasarruf", "yazilim", "hatirla", "temas", "kodak", "sitem", "stilet")
 TR_STEMS = {
+    "analiz": ["analysis", "analyze"], "istatistik": ["statistics", "statistical"],
     "tasar": ["design", "ui"], "arayuz": ["interface", "ui"], "sayfa": ["page"], "site": ["website", "web"],
     "animasyon": ["animation", "motion"], "hareket": ["motion"], "renk": ["color", "palette"],
     "tipografi": ["typography", "font"], "yazitip": ["font"], "gorsel": ["visual", "design"],
@@ -189,7 +190,8 @@ def sha256_file(path: str) -> str:
 
 
 def parse_frontmatter(text: str):
-    """Minimal, dependency-free YAML subset parser for SKILL.md frontmatter."""
+    """Minimal, dependency-free YAML subset parser for SKILL.md frontmatter (BOM, nested maps, > and | block scalars)."""
+    text = text.lstrip("﻿")
     if not text.startswith("---"):
         return {}, text
     parts = text.split("---", 2)
@@ -197,14 +199,25 @@ def parse_frontmatter(text: str):
         return {}, text
     raw, body = parts[1], parts[2]
     data, key, nested = {}, None, {}
-    for line in raw.splitlines():
+    lines = raw.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
         if not line.strip() or line.strip().startswith("#"):
             continue
         if line[:1] not in (" ", "\t") and ":" in line:
             k, v = line.split(":", 1)
             key = k.strip()
             v = v.strip()
-            if v == "":
+            if v[:1] in (">", "|") and not v[1:].strip(" +-0123456789"):
+                block = []
+                while i < len(lines) and (not lines[i].strip() or lines[i][:1] in (" ", "\t")):
+                    block.append(lines[i].strip())
+                    i += 1
+                data[key] = (" " if v[:1] == ">" else "\n").join(x for x in block if x).strip()
+                nested[key] = False
+            elif v == "":
                 data[key] = {}
                 nested[key] = True
             else:
@@ -269,7 +282,7 @@ def collect_entries():
                 continue
             fm, _body = parse_frontmatter(text)
             meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
-            if scope == "library" and "private" in (str(fm.get("visibility", "")) + str(meta.get("visibility", ""))).lower():
+            if scope == "library" and (any(w in (str(fm.get("visibility", "")) + str(meta.get("visibility", ""))).lower() for w in ("private", "internal", "confidential")) or str(fm.get("private", "")).lower() == "true"):
                 continue
             name = str(fm.get("name") or dir_name).strip()
             curated = known.get(name, {})

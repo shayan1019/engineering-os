@@ -50,7 +50,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _eos_paths as ep  # noqa: E402
 
-ALLOWLIST = ("anthropics/skills", "obra/superpowers", "vercel-labs/skills", "openai/plugins")
+ALLOWLIST = ("anthropics/skills", "obra/superpowers", "vercel-labs/skills", "vercel-labs/agent-skills", "openai/plugins")
 SPDX_PATTERNS = {
     "MIT": r"permission is hereby granted, free of charge",
     "Apache-2.0": r"apache license[\s,]+version 2\.0",
@@ -162,9 +162,10 @@ def catalog_cover(task: str, workspace: str) -> dict:
     reasons = [str(r) for r in top.get("reasons") or []]
     hit = {w.strip() for r in reasons if r.startswith(("name match:", "description match:"))
            for w in r.split(":", 1)[1].split(",") if w.strip()}
-    key = {w for w in words(task) if w not in skill_index.FILLER_WORDS and len(w) >= 4}
+    key = [w for w in words(task) if w not in skill_index.FILLER_WORDS and len(w) >= 4]
+    spoken = [w for w in key if skill_index.tokens(w) & hit]  # a Turkish word counts through its English expansion
     # One shared word ("versioning", "optimize") is not coverage: the skill must speak to at least half of what the task names.
-    strong = any(r.startswith("task domain:") for r in reasons) or (bool(key) and len(hit & key) * 2 >= len(key))
+    strong = any(r.startswith("task domain:") for r in reasons) or (bool(key) and len(spoken) * 2 >= len(key))
     return {"covered": bool(top) and float(top.get("score") or 0) >= COVER_SCORE and strong,
             "best": top.get("name"), "score": top.get("score")}
 
@@ -1073,7 +1074,7 @@ def _auto_inner(args) -> int:
         print(json.dumps({"status": "covered", "skill": cover.get("best")}))
         return 0
     task_words = words(task)
-    candidate = None
+    candidates = []
     unavailable = []
     for repo in [repo_name(r) for r in ALLOWLIST]:
         try:
@@ -1084,42 +1085,46 @@ def _auto_inner(args) -> int:
             continue
         for path in paths:
             name_words = words(path.rsplit("/", 1)[-1])
-            if name_words and name_words <= task_words and not candidate:
-                candidate = {"repo": repo, "path": path, "sha": sha}
-        if candidate:
-            break
-    if not candidate:
+            if name_words and name_words <= task_words:
+                candidates.append({"repo": repo, "path": path, "sha": sha})
+    if not candidates:
         print(json.dumps({"status": "unavailable" if unavailable else "no_candidate", "detail": unavailable[:3]}))
         return 3
-    name = candidate["path"].rsplit("/", 1)[-1]
-    emit(args.workspace, args.session, "skill.discovered", skill=name, reason="external-search",
-         version=candidate["sha"][:12])
-    code, out, _ = _quiet(cmd_fetch, argparse.Namespace(repo=candidate["repo"], path=candidate["path"],
-                                                        ref=candidate["sha"], workspace=args.workspace,
-                                                        session=args.session))
-    if code != 0:
-        print(json.dumps({"status": "fetch_failed", "skill": name, "detail": out.strip()[:200]}))
-        return 1
-    staged = json.loads(out)["staged"]
-    code, out, _ = _quiet(cmd_install, argparse.Namespace(staged=staged, approved=False, workspace=args.workspace,
-                                                          session=args.session))
-    try:
-        verdict = json.loads(out)
-    except ValueError:
-        verdict = {"installed": False, "verdict": "REJECT", "reasons": ["unreadable install result"]}
-    result = {"skill": name, "source": f"{candidate['repo']}@{candidate['sha'][:12]}", "staged": staged,
-              "verdict": verdict.get("verdict")}
-    if verdict.get("installed"):
-        result["status"] = "installed"
-        result["path"] = verdict.get("path", "")
-        result["native"] = verdict.get("native", "")
-    elif verdict.get("verdict") == "NEEDS_APPROVAL":
-        result.update(status="needs_approval", reasons=reason_codes(verdict.get("reasons", [])),
-                      manifest=verdict.get("manifest", ""))
-    else:
-        result.update(status="rejected", reasons=reason_codes(verdict.get("reasons", [])))
-    print(json.dumps(result))
-    return 0 if verdict.get("installed") else 4
+    # Alternatives are tried in turn: a candidate whose license cannot be verified is not the end of the search.
+    first_failure = None
+    for candidate in candidates[:4]:
+        name = candidate["path"].rsplit("/", 1)[-1]
+        emit(args.workspace, args.session, "skill.discovered", skill=name, reason="external-search",
+             version=candidate["sha"][:12])
+        code, out, _ = _quiet(cmd_fetch, argparse.Namespace(repo=candidate["repo"], path=candidate["path"],
+                                                            ref=candidate["sha"], workspace=args.workspace,
+                                                            session=args.session))
+        if code != 0:
+            first_failure = first_failure or {"status": "fetch_failed", "skill": name, "detail": out.strip()[:200]}
+            continue
+        staged = json.loads(out)["staged"]
+        code, out, _ = _quiet(cmd_install, argparse.Namespace(staged=staged, approved=False, workspace=args.workspace,
+                                                              session=args.session))
+        try:
+            verdict = json.loads(out)
+        except ValueError:
+            verdict = {"installed": False, "verdict": "REJECT", "reasons": ["unreadable install result"]}
+        result = {"skill": name, "source": f"{candidate['repo']}@{candidate['sha'][:12]}", "staged": staged,
+                  "verdict": verdict.get("verdict")}
+        if verdict.get("installed"):
+            result["status"] = "installed"
+            result["path"] = verdict.get("path", "")
+            result["native"] = verdict.get("native", "")
+            print(json.dumps(result))
+            return 0
+        if verdict.get("verdict") == "NEEDS_APPROVAL":
+            result.update(status="needs_approval", reasons=reason_codes(verdict.get("reasons", [])),
+                          manifest=verdict.get("manifest", ""))
+        else:
+            result.update(status="rejected", reasons=reason_codes(verdict.get("reasons", [])))
+        first_failure = first_failure or result
+    print(json.dumps(first_failure))
+    return 4 if first_failure.get("status") != "fetch_failed" else 1
 
 
 JOB_NAME = re.compile(r"[0-9a-f]{16}")

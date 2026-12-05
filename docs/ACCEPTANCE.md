@@ -204,3 +204,31 @@ Skills are advice. The Stop hook only observes: it writes `skill.not_used` / `co
 | Real Codex session | NOT_PROVEN | account usage limit reached |
 | Guard crash on a vanished workspace path | FIXED | `test_host_guard.py` MissingWorkspace |
 | Remote CI, A–J matrix remainder, resume/compaction, NEXUS low-resource smoke root cause | NOT_PROVEN | not run |
+
+## rc.56–rc.60: acceptance runs and independent audit (2026-12-06)
+
+Installed and active: 1.0.10-rc.60 (`eos doctor --product` PRODUCT READY). The running NEXUS is the rc.60 binary from the installed version.
+
+| Scenario (real Claude Code session unless noted) | Result | Evidence |
+|---|---|---|
+| A premium responsive site | PASS (files written; not opened in a browser) | a_site, no Stop-hook text |
+| B animated dashboard | PASS (files written; not opened in a browser) | b_dash |
+| C backend/API (Flask) | PARTIAL | tests written, not run: active `python` has no Flask/pytest |
+| C backend/API (stdlib, OpenCode) | PASS | 5 tests ran OK |
+| D debugging (Claude, OpenCode) | PASS | tests green in both hosts |
+| E data analysis | PASS | `csv-profiling` selected by the new `data` need, loaded by Read fallback (`skill.loaded`) |
+| F security review and fix | PASS (fix not executed) | independent reviewer subagent started via the Agent tool |
+| G missing skill from the internet | PASS | `react-best-practices` from vercel-labs/agent-skills@5a37a6329fba: frontmatter MIT + README MIT, verdict PASS, hash recorded; loaded by native Skill tool; rule `rerender-derived-state-no-effect` applied |
+| H long multi-stage task | PASS | DESIGN.md, notes.py, tests (14 OK), README.md |
+| I failed-test recovery | PASS | 3/3 tests green |
+| J new request after delivery (`--resume`) | PASS | `search` added, 23 tests green, earlier tests still green |
+| Skill scenarios 1, 2, 3 (local, other registered folder, internet) | PASS | p6/z_final, e_data, p8 |
+| Real Codex session | NOT_PROVEN | account usage limit |
+
+Behaviour observed, not a defect of the gate design: models seldom load a recommended skill on their own (loaded in 2 of ~10 sessions without an explicit request); specialists were started only when the prompt asked for independent review (`agent.started` seen in F, not in A/B/C/E/H).
+
+NEXUS (smoke, 12 variants, isolated windows): idle default-size 64 FPS, p50 1.9 ms, p95 2.2 ms, p99 15.8 ms (frame-gap), CPU <=0.2 %, RAM 62-71 MB; low-resource 16 FPS by design (p99 62 ms). Under a bounded load (6 of 12 cores, BelowNormal): 64 FPS, p99 15.6-16 ms, CPU ~0 %. All variants PASS in both runs. Earlier smoke failures: the WindowsApps python stub was used as the interpreter (observed rc.48); with the real interpreter no run failed. One first-frame outlier at 150 % scale (up to 5.3 s on one idle run, 0.29 s on another) is unexplained.
+
+Independent audit of rc.59 (reviewer, security-auditor, verifier subagents): verifier items 1-8 PASS (206 engine files identical to the installed copy, cargo 25/25); item 9 blocked by the guard. Fixed after the audit: blurb markup/instruction injection into `<eos-route>`, Turkish coverage in `catalog_cover`, unsupported `completion.pending` telemetry, UNC and unbounded library roots, broader privacy markers, smoke path passed via argv and `-B`, BOMs in VERSION/Cargo files. Not changed (accepted risk): the cross-workspace library shares unmarked skills by default; a skill declaring its own license in frontmatter passes vetting when the repository README agrees only if a human checked it (checked by hand for the one skill installed); the `an_interpreter_that_cannot_import_the_hooks_is_refused` Rust test passes for a weak reason; preflight is Windows-only.
+
+Still NOT_PROVEN: Codex runs, remote CI and main merge (billing block), session compaction, macOS/Linux preflight, OpenCode telemetry for the OpenCode runs.
