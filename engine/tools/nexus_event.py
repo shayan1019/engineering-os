@@ -175,6 +175,13 @@ def observe_hook(host, payload):
         if tool and tool.startswith("mcp__"):
             emit(workspace, session, host, "mcp.reported", tool=tool, correlation=correlation)
         tool_input = payload.get("tool_input")
+        if event == "PostToolUse" and tool == "Read" and isinstance(tool_input, dict):
+            read = re.fullmatch(r"(?:.*[\\/])?skills[\\/]([A-Za-z0-9][A-Za-z0-9._-]{0,63})[\\/]SKILL\.md",
+                                str(tool_input.get("file_path") or ""), re.I)
+            skill = identifier(read.group(1)) if read else None
+            if skill:
+                emit(workspace, session, host, "skill.loaded", skill=skill, correlation=correlation,
+                     mechanism="read-fallback")
         if event == "PostToolUse" and tool == "Skill" and isinstance(tool_input, dict):
             skill = identifier(tool_input.get("skill"))
             if skill:

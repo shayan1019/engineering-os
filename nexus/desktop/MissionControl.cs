@@ -2242,6 +2242,7 @@ namespace Eos.Nexus
                         { "discipline", discipline.Text }, { "disciplineRows", disciplineLower.RawText }, { "security", securityText.Text },
                         { "agents", agents.Nodes.Cast<TreeNode>().Select(x => x.Text).ToArray() },
                         { "samplerCpuOfMachine", sampler.CpuOfMachine }, { "samplerFps", sampler.Fps },
+                        { "frameStats", topology.FrameStats() },
                         { "samplerWorkingSetBytes", sampler.WorkingSet },
                         { "coreStatus", graph.Where(x => x.Key == "core").Select(x => x.Status).FirstOrDefault() } };
                     Wire.WriteAtomic(options.PerfOutput, Wire.Json().Serialize(data));

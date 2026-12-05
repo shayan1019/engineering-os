@@ -248,6 +248,11 @@ pub fn install(
     outcome
 }
 
+/// True when installing from `runtime_src` would replace a bundled active version with a system-Python one.
+pub fn would_drop_bundled_runtime(active_dir: Option<&Path>, runtime_src: &Path) -> bool {
+    active_dir.map_or(false, |dir| dir.join("runtime").join("python").is_dir()) && !runtime_src.join("python").is_dir()
+}
+
 fn build_and_activate(
     source: &Path,
     version: &str,
@@ -275,6 +280,19 @@ fn build_and_activate(
         None
     };
     let runtime_src = source.join("runtime");
+    // A version without the bundled interpreter makes every guarded hook fail closed (host_guard has no
+    // interpreter to run), which locks the host's own tools. Never replace a bundled version with one.
+    let active_dir = cfg
+        .active_version
+        .as_ref()
+        .and_then(|active| cfg.versions.iter().find(|v| &v.version == active))
+        .map(|record| PathBuf::from(&record.dir));
+    if would_drop_bundled_runtime(active_dir.as_deref(), &runtime_src) {
+        return Err(format!(
+            "source {} has no runtime/python but the active version is bundled; installing it would lock every guarded host tool. Stage the engine, NEXUS and runtime (installer/build.ps1) and install from that stage",
+            source.display()
+        ));
+    }
     let runtime_hash = if let Some(nexus) = nexus_src.as_ref().filter(|_| cfg!(windows)) {
         if !nexus.join("desktop/EOS.Nexus.exe").is_file() || !nexus.join("observer.py").is_file() {
             return Err("NEXUS payload is incomplete".into());
@@ -1275,5 +1293,26 @@ mod local_migration_tests {
         assert!(install_local_scoped(&e, &ws, "9.9.9", false, PROGRAM_MAP).is_err());
         assert_eq!(tree(&ws), before);
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod bundled_runtime_guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_bundled_version_is_never_replaced_by_one_without_the_interpreter() {
+        let base = std::env::temp_dir().join(format!("eos-bundled-{}", std::process::id()));
+        let active = base.join("active");
+        let source_with = base.join("with");
+        let source_without = base.join("without");
+        fs::create_dir_all(active.join("runtime").join("python")).unwrap();
+        fs::create_dir_all(source_with.join("python")).unwrap();
+        fs::create_dir_all(&source_without).unwrap();
+        assert!(would_drop_bundled_runtime(Some(&active), &source_without));
+        assert!(!would_drop_bundled_runtime(Some(&active), &source_with));
+        assert!(!would_drop_bundled_runtime(None, &source_without));
+        assert!(!would_drop_bundled_runtime(Some(&source_without), &source_without));
+        let _ = fs::remove_dir_all(&base);
     }
 }

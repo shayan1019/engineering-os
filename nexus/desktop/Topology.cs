@@ -155,7 +155,39 @@ namespace Eos.Nexus
             RedrawScene();
         }
 
+        private readonly List<double> paintCostMs = new List<double>(), paintGapMs = new List<double>();
+        private long lastPaintStamp;
+
+        // Frame cost (time inside OnPaint) and the gap between animated paints, kept bounded for percentiles.
+        internal double[] FrameStats()
+        {
+            double[] cost = Percentiles(paintCostMs), gap = Percentiles(paintGapMs);
+            return new double[] { cost[0], cost[1], cost[2], gap[0], gap[1], gap[2], paintCostMs.Count };
+        }
+
+        private static double[] Percentiles(List<double> values)
+        {
+            if (values.Count == 0) return new double[] { -1, -1, -1 };
+            double[] sorted = values.ToArray();
+            Array.Sort(sorted);
+            Func<double, double> at = q => sorted[Math.Min(sorted.Length - 1, (int)Math.Ceiling(q * sorted.Length) - 1 < 0 ? 0 : (int)Math.Ceiling(q * sorted.Length) - 1)];
+            return new double[] { at(0.50), at(0.95), at(0.99) };
+        }
+
         protected override void OnPaint(PaintEventArgs args)
+        {
+            long started = Stopwatch.GetTimestamp();
+            if (clock.Enabled && lastPaintStamp != 0 && paintGapMs.Count < 20000)
+                paintGapMs.Add((started - lastPaintStamp) * 1000.0 / Stopwatch.Frequency);
+            lastPaintStamp = started;
+            try { PaintFrame(args); }
+            finally
+            {
+                if (paintCostMs.Count < 20000) paintCostMs.Add((Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency);
+            }
+        }
+
+        private void PaintFrame(PaintEventArgs args)
         {
             base.OnPaint(args);
             PaintedFrames++;

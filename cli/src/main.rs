@@ -1571,8 +1571,9 @@ fn main() -> ExitCode {
                         let argv = skills_argv(&forwarded);
                         run_script(&engine, "skill_index.py", false, &argv, &ws)
                     }
+                    Some("used" | "skipped") => run_script(&engine, "skill_usage.py", false, &forwarded, &ws),
                     _ => {
-                        warn!("usage: eos skills discover|resolve|explain|doctor|verify|provenance");
+                        warn!("usage: eos skills discover|resolve|explain|doctor|verify|provenance|used|skipped");
                         2
                     }
                 },

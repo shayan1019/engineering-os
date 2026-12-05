@@ -931,6 +931,69 @@ def gate_decision(root, project, objective, session, event, last_prompt="", host
     return base, "block"
 
 
+SKILL_GATE_CAP = 4
+
+
+def stream_events(root, host, session):
+    """Events of this session's stream, oldest first (bounded; the stream is size-rotated)."""
+    out = []
+    for path in events_file(root, host, session)[:1]:
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(max(0, os.path.getsize(path) - 600_000))
+                for line in handle.read().decode("utf-8", "replace").splitlines():
+                    try:
+                        item = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(item, dict):
+                        out.append(item)
+        except OSError:
+            continue
+    return out
+
+
+def skill_load_gap(root, host, session):
+    """Skills selected for the latest prompt that were neither loaded, used nor skipped with a reason, and
+    whether the model was already asked once for this prompt. Selection alone proves nothing."""
+    events = stream_events(root, host, session)
+    start = max((i for i, e in enumerate(events) if e.get("kind") == "query.routed"), default=-1)
+    window = events[start + 1:]
+    stamp = str(events[start].get("ts") or "") if start >= 0 else ""
+    selected = []
+    for e in window:
+        name = e.get("skill")
+        if e.get("kind") == "skill.selected" and name and name != "fable-5-1" and name not in selected:
+            selected.append(name)
+    handled = {e.get("skill") for e in window if e.get("kind") in ("skill.loaded", "skill.used", "skill.completed",
+                                                                     "skill.unavailable", "skill.failed")}
+    asked = any(e.get("kind") == "skill.load_requested" for e in window)
+    try:
+        folder = Path(root) / ".agents" / "evidence" / "skills"
+        for item in sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)[-6:]:
+            for line in item.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get("verdict") in ("USED", "SKIPPED") and str(record.get("ts") or "") >= stamp.rstrip("Z")[:19]:
+                    handled.add(record.get("skill"))
+    except OSError:
+        pass
+    return [n for n in selected if n not in handled][:SKILL_GATE_CAP], asked
+
+
+def skill_gate_reason(missing, root):
+    launcher = os.path.join(str(ep.EOS_HOME), "bin", "eos.exe" if os.name == "nt" else "eos").replace("\\", "/")
+    names = ", ".join(missing)
+    return ("EOS skill gate: the skills selected for this request were not loaded: " + names + ". Selection is not use. "
+            "Call the Skill tool for each one the work needs and apply it, then finish. If the Skill tool answers "
+            "unknown skill, Read that skill's SKILL.md (under .agents/skills/<name>/ in this project) instead. "
+            "For one that does not apply, run: "
+            f'"{launcher}" skills skipped --skill <name> --reason "<why it does not apply>". '
+            "This check runs once per request.")
+
+
 def datetime_now():
     from datetime import datetime, timezone  # noqa: PLC0415
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -951,6 +1014,19 @@ def stop(host):
         # The record names its owner, so the session finds its objective without resolving a project
         # from a working directory (a hub root is not itself a project).
         project, objective = owned_objective(root, event.get("session_id"))
+        skill_block = ""
+        try:
+            quiet = nexus_event.opaque(event.get("session_id"))
+            if quiet and not event.get("stop_hook_active"):
+                missing, asked = skill_load_gap(root, host, event.get("session_id"))
+                if missing and not asked:
+                    skill_block = skill_gate_reason(missing, root)
+                    nexus_event.emit(root, f"{host}-{quiet}", host, "skill.load_requested", reason="selected-not-loaded")
+        except Exception:  # noqa: BLE001 - the skill check never blocks the turn on its own failure
+            skill_block = ""
+        if skill_block:
+            print(json.dumps({"decision": "block", "reason": skill_block}), flush=True)
+            return
         if not objective:
             if OBJECTIVE_ERRORS:
                 # A broken record disables the gate; say so instead of passing silently.
