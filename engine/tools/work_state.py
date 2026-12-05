@@ -369,6 +369,11 @@ def note_objective(workspace: str, project: str, task: str, session: str,
     current = open_objective(workspace, project)
     task = (task or "").strip()
     if (explicit or is_multi_step(task)) and (not current or current.get("task") != task):
+        if (current and not authority and authorised(current) and not is_stale(current)
+                and session and current.get("session_id") != session):
+            # Text an agent wrote (a subagent's brief, a tool's `open`) must not replace the user's live request
+            # that another session owns: the user's items and their authority stay.
+            return current
         closed = load_objective(workspace, project)
         if not current and closed and closed.get("task") == task:
             # A late write of a request that was already finished or abandoned.

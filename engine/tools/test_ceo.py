@@ -627,6 +627,20 @@ class UserAuthority(unittest.TestCase):
         self.assertTrue(ws.is_multi_step(task))
         self.assertEqual(ws.task_items('1. one' + chr(10) + '2. two'), ['one', 'two'])
 
+    def test_an_agents_text_does_not_replace_the_users_live_objective(self):
+        user = '1. fix the heartbeat check' + chr(10) + '2. restart the server' + chr(10) + '3. compare the vps release'
+        ws.note_objective(self.root, 'p', user, 'parent', authority=True)
+        brief = 'You are a subagent.' + chr(10) + '1. fix the heartbeat check only' + chr(10) + '2. report'
+        kept = ws.note_objective(self.root, 'p', brief, 'child', explicit=True)
+        self.assertEqual(kept['task'], user)
+        self.assertEqual(len(ws.open_objective(self.root, 'p')['items']), 3)
+        self.assertTrue(ws.authorised(ws.open_objective(self.root, 'p')))
+        # the owner's own agent-made open still works, and a new user prompt replaces it
+        own = ws.note_objective(self.root, 'p', brief, 'parent', explicit=True)
+        self.assertEqual(own['task'], brief)
+        newer = ws.note_objective(self.root, 'p', user, 'parent', authority=True)
+        self.assertEqual(newer['task'], user)
+
     def test_a_turkish_report_that_hands_the_work_back_is_caught(self):
         self.assertTrue(ceo.asks_permission("Gereken canlı müdahale (kullanıcı yetkisiyle): ölç. Bu görev canlı sistem erişimi ve müdahale yetkisi gerektirir."))
         self.assertFalse(ceo.asks_permission("Gerçek hesapta emir açmamı onaylıyor musunuz? onay gerek"))
