@@ -359,6 +359,11 @@ def abandon_on_stop(root, project, task, session):
         pass
 
 
+# A master directive is the user's own request however long: a cap this low left the longest, most explicit instructions
+# without the authority a one-line "fix it" gets. The cap only bounds the hash and the verb scan.
+PROMPT_CAP = 400000
+
+
 def grant_for_prompt(root, project, task, session):
     """The short, signed grant for an engineering instruction, without opening an objective."""
     if not (project and session):
@@ -367,7 +372,7 @@ def grant_for_prompt(root, project, task, session):
         import work_state  # noqa: PLC0415
         task = request_text(task)
         if (task and not task.rstrip().endswith("?") and WORK_VERBS.search(task) and not stop_requested(task)
-                and len(task) <= 8000):
+                and len(task) <= PROMPT_CAP):
             work_state.record_prompt_authority(str(root), project, task, session)
     except (OSError, ValueError, SystemExit):
         pass
@@ -382,7 +387,7 @@ def open_objective_for_prompt(root, project, task, session):
         import work_state  # noqa: PLC0415
         task = request_text(task)
         if (task and not task.rstrip().endswith("?") and WORK_VERBS.search(task) and not stop_requested(task)
-                and len(task) <= 8000):
+                and len(task) <= PROMPT_CAP):
             work_state.record_prompt_authority(str(root), project, task, session)  # short or long: it is their request
         kind = objective_wanted(task)
         if not kind:

@@ -666,6 +666,13 @@ class UserAuthority(unittest.TestCase):
         hooks.open_objective_for_prompt(self.root, 'r', 'stop fix the order engine', 's1')
         self.assertFalse(auto_decision.user_authorized(self.root, 'r', 's1'))
 
+    def test_a_long_master_directive_carries_the_users_authority_too(self):
+        import auto_decision  # noqa: PLC0415
+        directive = "Complete the existing trading system and fix the order engine. " + ("Keep the current behaviour. " * 900)
+        self.assertGreater(len(directive), 20000)
+        hooks.open_objective_for_prompt(self.root, 'p', directive, 's1')
+        self.assertTrue(auto_decision.user_authorized(self.root, 'p', 's1'))
+
     def test_the_short_grant_expires_and_cannot_be_forged(self):
         import auto_decision  # noqa: PLC0415
         self.assertTrue(ws.record_prompt_authority(self.root, 'p', 'fix the TTL bug', 's1'))
