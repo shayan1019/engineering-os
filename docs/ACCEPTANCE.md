@@ -116,3 +116,26 @@ The user's own prompt authorises the objective it opens. The grant is signed wit
 | `objective.json` integrity is an unkeyed hash | A shell write to the evidence folder is not stopped by the Edit/Write gate; `done` and `abandon` now remove the grant, so a revived file carries none. |
 | A short instruction grants six hours, per project | Removed by a stop message, `abandon` or `done`. It carries no file scope. |
 | Permission-seeking nudge | Reads the last 3000 characters and stays silent when real accounts, secrets, deploy, merge/push/release, `rm -rf`, VPS or broker words appear. |
+
+## Real-use defects found after rc.41 (rc.42 - rc.46)
+
+Each row: the defect seen in real use, the root cause proven from real data, the fix and the regression that keeps it fixed.
+
+| Defect (real use) | Root cause | Fix | Regression |
+| --- | --- | --- | --- |
+| Claude, Codex and OpenCode stopped the user with a prompt on commands EOS only could not read (sed script, quoting, "names EOS state") | The shell classifier answered `ask` for opacity alone | rc.42/43: no prompt for opacity unless the text names a trust or guard authority file; install, trust, ownership and write-gate asks stay | `test_host_guard` (opaque passes in every host, authority file still asks), `shell-policy.test.mjs` |
+| Every write in a long BigHero session asked for an approved decision ("high-risk wording; critical never auto-approves") | The user's master directive was longer than 8000 characters, so no signed authority was recorded and the CRITICAL class was never lowered | rc.44: cap raised to 400000; a long directive carries the same signed 6 h authority | `test_ceo.UserAuthority.test_a_long_master_directive_carries_the_users_authority_too` |
+| A Turkish website-design prompt selected debugging, code-review and brand skills | Turkish vocabulary map had 44 trading words; the dotless i split "tasarimi" into "tasar"+"m"; ranking was lexical so API/e2e skills outranked front-end skills; one front-end skill per need | rc.45: Turkish stem matching, dotless-i folding, UI-intent ranking, build + design skill pair, "page" alone no longer pulls docx | `test_skill_routing_turkish` (skipped where the skills are not installed) |
+| `eos state prune` crashed reading the process list | `text=True` without an encoding decoded a non-cp1252 command line as cp1252 | rc.45: utf-8 with replacement, empty output tolerated | `test_state_prune` |
+| NEXUS showed "catalog 6" for a session whose workspace holds 211 skills | NEXUS described the newest-by-time file in `state/skill-index`; the installed engine keeps one index per (version, workspace), so a scratch workspace with 6 skills hid the real one | rc.46: this engine version and observed workspaces first, largest index wins | `nexus/test_observer.InstalledIndexChoiceTest` |
+| Unstable cargo test `a_failed_update_restores_every_byte` | Not reproduced in 52 runs; the snapshot helper could panic on a directory deleted in the background (known Windows transient) | rc.41+: helper skips vanishing directories | 6 full cargo runs 21/21 |
+
+### Not proven (stated, not claimed)
+
+| Item | Status |
+| --- | --- |
+| A selected skill is applied by the model | NOT_PROVEN as a guarantee: EOS names the skills and tells the model to call the host Skill tool; `loaded` is counted only after that call, so a model that skips it shows `loaded 0` honestly |
+| Interactive OpenCode TUI continuation | NOT_PROVEN in a driven TUI; 20 real `completion.gate_blocked` events exist in recorded OpenCode streams |
+| Remote CI and release dry-run | NOT_PROVEN: GitHub Actions jobs do not start (account billing); local regression is complete |
+| NEXUS 60 FPS under load, p95/p99 frame time | NOT_PROVEN in this run |
+| Acceptance matrix A-J on real projects with the three hosts | NOT_PROVEN as a full matrix; only the scenarios named in this table were exercised on real data |

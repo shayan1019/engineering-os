@@ -62,6 +62,27 @@ class SkillCounterTest(unittest.TestCase):
             self.assertNotIn("counters", read_registry(Path(t))["SKILL_INDEX"])
 
 
+class InstalledIndexChoiceTest(unittest.TestCase):
+    """The installed engine keeps one skill index per version and workspace; a small, newer scratch index must not
+    stand for the real workspace."""
+    def test_the_observed_workspaces_full_index_beats_a_newer_scratch_index(self):
+        import hashlib, os, time
+        with tempfile.TemporaryDirectory() as t:
+            home = Path(t); engine = home / "versions" / "9.9.9-rc.1" / "engine"; engine.mkdir(parents=True)
+            workspace = home / "real"; workspace.mkdir()
+            folder = home / "state" / "skill-index"; folder.mkdir(parents=True)
+            key = hashlib.sha256(os.path.normcase(os.path.abspath(str(workspace))).encode()).hexdigest()[:16]
+            def write(name, count):
+                entries = [{"name": f"s{i}", "source": "project-agents", "scope": "project", "sha256": "0" * 64} for i in range(count)]
+                (folder / name).write_text(json.dumps({"count": count, "entries": entries, "collisions": []}), encoding="utf-8")
+            write(f"9.9.9-rc.1-{key}.json", 211)
+            time.sleep(0.05)
+            write("9.9.9-rc.1-0000scratch000000.json", 6)
+            chosen = read_registry(engine, [workspace])["SKILL_INDEX"]["counters"]
+            self.assertEqual(chosen["entries"], 211)
+            self.assertEqual(read_registry(engine)["SKILL_INDEX"]["counters"]["entries"], 211)
+
+
 class StreamFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

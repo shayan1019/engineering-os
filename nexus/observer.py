@@ -286,7 +286,40 @@ def skill_counters(document: dict) -> dict:
     }
 
 
-def read_registry(engine: Path) -> dict:
+def skill_index_files(engine: Path, roots) -> list[Path]:
+    """The index files NEXUS may describe, best first.
+
+    The installed engine writes one index per (version, workspace). The newest file by time is whatever workspace
+    touched its index last, often a scratch or acceptance folder with a handful of skills, which then stood for
+    every session on the screen. The index of this engine version and of a workspace NEXUS observes comes first,
+    and the largest of those wins, so a small catalog never hides the real one."""
+    folder = engine.parent.parent.parent / "state" / "skill-index"
+    found = list_candidates(folder, ".json", Counter())
+    version = engine.parent.name
+    keys = set()
+    for root in roots or ():
+        try:
+            text = os.path.normcase(os.path.abspath(str(root)))
+            keys.add(hashlib.sha256(text.encode("utf-8")).hexdigest()[:16])
+        except (OSError, ValueError):
+            continue
+
+    def entries(path: Path) -> int:
+        try:
+            return int(json.loads(bounded_bytes(path, MAX_REGISTRY).decode("utf-8-sig")).get("count") or 0)
+        except (OSError, ValueError, TypeError, RecursionError):
+            return 0
+
+    current = [(m, p) for m, p, _ in found if p.name.startswith(version + "-")]
+    observed = [(m, p) for m, p in current if p.stem.rsplit("-", 1)[-1] in keys]
+    ordered = []
+    for group in (observed, current, [(m, p) for m, p, _ in found]):
+        ordered.extend(p for _m, p in sorted(group, key=lambda row: (-entries(row[1]), -row[0])))
+    seen = set()
+    return [p for p in ordered if not (p in seen or seen.add(p))]
+
+
+def read_registry(engine: Path, roots=()) -> dict:
     engine = local_path(engine)
     result = {}
     required = ("AGENT_REGISTRY", "SKILL_INDEX", "HOSTS", "ORCHESTRATORS", "PROJECT_PROFILES")
@@ -319,7 +352,7 @@ def read_registry(engine: Path) -> dict:
     # An installed engine writes its skill index per workspace under the product
     # home; the newest one describes what routing actually saw.
     if engine.parent.parent.name == "versions":
-        for _, path, _ in list_candidates(engine.parent.parent.parent / "state" / "skill-index", ".json", Counter()):
+        for path in skill_index_files(engine, roots):
             try:
                 raw = bounded_bytes(path, MAX_REGISTRY)
                 value = json.loads(raw.decode("utf-8-sig"))
@@ -1055,7 +1088,7 @@ class Observer:
         if monotonic_now - self.refreshed >= 5:
             self.metadata_issues = Counter()
             self.projects = find_projects(self.eos_home, self.explicit, self.metadata_issues)
-            self.registry = read_registry(self.engine)
+            self.registry = read_registry(self.engine, [project.root for project in self.projects])
             self.graphify = {project.id: observation for project in self.projects
                              if (observation := graphify_observation(project, now)) is not None}
             self.gate_digests = {project.id: {} for project in self.projects}
