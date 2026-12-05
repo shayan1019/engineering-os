@@ -250,7 +250,11 @@ pub fn install(
 
 /// True when installing from `runtime_src` would replace a bundled active version with a system-Python one.
 pub fn would_drop_bundled_runtime(active_dir: Option<&Path>, runtime_src: &Path) -> bool {
-    active_dir.map_or(false, |dir| dir.join("runtime").join("python").is_dir()) && !runtime_src.join("python").is_dir()
+    let has = |base: &Path| {
+        let python = base.join("python");
+        python.join("python.exe").is_file() || python.join("bin").join("python3").is_file()
+    };
+    active_dir.map_or(false, |dir| has(&dir.join("runtime"))) && !has(runtime_src)
 }
 
 fn build_and_activate(
@@ -1307,7 +1311,9 @@ mod bundled_runtime_guard_tests {
         let source_with = base.join("with");
         let source_without = base.join("without");
         fs::create_dir_all(active.join("runtime").join("python")).unwrap();
+        fs::write(active.join("runtime").join("python").join("python.exe"), b"x").unwrap();
         fs::create_dir_all(source_with.join("python")).unwrap();
+        fs::write(source_with.join("python").join("python.exe"), b"x").unwrap();
         fs::create_dir_all(&source_without).unwrap();
         assert!(would_drop_bundled_runtime(Some(&active), &source_without));
         assert!(!would_drop_bundled_runtime(Some(&active), &source_with));

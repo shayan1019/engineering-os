@@ -94,7 +94,7 @@ Each one is known, measured or reasoned about, and does not block delivery.
 | A paste with no words of the user's own opens an objective when it reads as a request | The user's own pasted request is a request. A paste that reads as a finished report opens nothing. A host that wraps pastes in another tag defeats the split. |
 | `installs.jsonl`, approval files and the install lock sit in the user's EOS home | An agent that can write there outside the guard can reset the budget; the shell guard and runtime permissions deny agent writes to it, but this is not an OS boundary. |
 | Pre-release versions sort after their final release in `state_prune.py` | Active and previous versions are always kept; only the extra versions retained can differ. |
-| NEXUS frame rate is not measured directly | There is no frame counter; responsiveness (UI message latency, CPU under load) is measured instead. |
+| NEXUS frame rate under a real model session | Measured on the demo scene and under six idle-priority CPU burners (rc.49 below); not measured while a live host streams events for hours. |
 | No automatic deletion of old versions | `state_prune.py` runs only when the user asks, dry run first. |
 
 ## User authority (rc.34)
@@ -134,10 +134,10 @@ Each row: the defect seen in real use, the root cause proven from real data, the
 
 | Item | Status |
 | --- | --- |
-| A selected skill is applied by the model | NOT_PROVEN as a guarantee: EOS names the skills and tells the model to call the host Skill tool; `loaded` is counted only after that call, so a model that skips it shows `loaded 0` honestly |
+| A selected skill is applied by the model | NOT_PROVEN as a guarantee (a model can still load a skill and ignore it). rc.49: the Stop hook asks once per request for selected skills that were neither loaded nor skipped with a reason; loading is the host Skill tool or a verified Read of a real SKILL.md (`mechanism=read-fallback`) |
 | Interactive OpenCode TUI continuation | NOT_PROVEN in a driven TUI; 20 real `completion.gate_blocked` events exist in recorded OpenCode streams |
 | Remote CI and release dry-run | NOT_PROVEN: GitHub Actions jobs do not start (account billing); local regression is complete |
-| NEXUS 60 FPS under load, p95/p99 frame time | NOT_PROVEN in this run |
+| NEXUS 60 FPS under load, p95/p99 frame time | MEASURED in rc.49 (see below) |
 | Acceptance matrix A-J on real projects with the three hosts | NOT_PROVEN as a full matrix; only the scenarios named in this table were exercised on real data |
 
 
@@ -155,3 +155,35 @@ A read-only reviewer found these in the rc.42-46 changes; each is closed in rc.4
 | UI-intent ranking penalised QA skills and boosted UI for backend prompts | Needs two UI core words; a task word that is a prefix of a plumbing skill name cancels the penalty | `test_skill_routing_turkish` |
 
 Known and accepted: the JS and Python authority-file lists are still two copies (kept in step by this table and the tests); the unreadable-command waiver is a convenience, not a sandbox.
+
+
+## Real-use acceptance and fixes (rc.48 - rc.50)
+
+Real `claude -p` runs in isolated projects registered as EOS workspaces (p1 debug, p2 frontend design plus a follow-up request, p4 security), hooks from the installed engine.
+
+| Observation (real data) | Root cause | Fix | Regression |
+| --- | --- | --- | --- |
+| 54 `skill.selected`, 0 `skill.loaded` across real Claude sessions | Selection was advice only; nothing asked the model again | Stop hook asks once per request (marker written first, so a failed write cannot cause an unbounded block) | `test_skill_gate` (gap, skip, namespace, no-stamp, marker) |
+| Real p4 run: `skill.selected` -> `skill.load_requested` -> `Skill` call -> `skill.loaded code-review`; 1 of 2 selected skills loaded | The gate asks once per request | Documented limit | n/a |
+| Real p2 run: `Skill` answered "Unknown skill" for `.agents/skills` content; the model could not satisfy the gate; the suggested `skill_usage.py skipped` command was blocked by host_guard | Host skill list does not include workspace `.agents/skills`; the command text named the engine `versions` path | Read of a real `SKILL.md` counts (`read-fallback`); `eos skills skipped\|used` launcher command; real run afterwards: both skills `skill.loaded` | `test_skill_gate.ReadFallback` |
+| Installing from a source without `runtime/python` locked every guarded host tool (Bash, PowerShell, Write, Edit) | The installer accepted a system-Python version; host_guard fails closed without a bundled interpreter | Installer refuses to replace a bundled active version with one lacking `python.exe`; rollback verified | cargo `bundled_runtime_guard_tests` |
+| Independent review and security audit of rc.49 | Forgeable evidence: any file named `skills/x/SKILL.md`, `--workspace` and `--path` unchecked, old evidence cleared the gate without a routed marker, `plugin:name` skills never matched | Read evidence only inside this workspace, user or engine skills folders; CLI confined to the current workspace and real skill folders; namespace stripped | `test_skill_gate` (forged and foreign files, scope, edges) |
+
+### NEXUS measurement (rc.49 build, Windows, 12 logical CPUs)
+
+| Scenario | FPS | Frame gap p50/p95/p99 | Paint cost p50/p95/p99 | CPU of machine | RAM |
+| --- | --- | --- | --- | --- | --- |
+| Animated demo, 27 s | 63.2 | 16.0 / 17.8 / 19.6 ms | 1.15 / 1.71 / 1.95 ms | 0.11% | 61 MB |
+| Animated demo with six idle-priority CPU burners, 22 s | 64.0 | 16.2 / 17.8 / 19.2 ms | 1.10 / 1.57 / 1.84 ms | 0.01% | 58 MB |
+
+Heartbeat gap maximum 254 ms is the 250 ms timer, not a freeze. The disconnected and live scenes do not animate by design.
+
+### Still not proven
+
+| Item | Status |
+| --- | --- |
+| Remote CI and release dry-run | NOT_PROVEN (GitHub Actions billing) |
+| Full A-J matrix with Codex and OpenCode real model runs | NOT_PROVEN; only Claude Code ran the scenarios above |
+| Data-analysis, long-running-task, recovery and missing-skill acquisition scenarios as real model runs | NOT_PROVEN |
+| Headless runs could not execute tests (permission prompts), so p1/p2/p4 verification was static | Host limitation |
+| A new project has an empty skill catalog until skills are placed in its `.agents/skills` | Design: the catalog is per workspace |

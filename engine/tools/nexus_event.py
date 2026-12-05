@@ -149,6 +149,19 @@ def auto_open(workspace, session, host):
         return
 
 
+def real_skill_file(workspace, value):
+    """A read counts only for a SKILL.md inside a skills folder of this workspace, the user or the engine."""
+    try:
+        target = Path(str(value)).resolve(strict=True)
+        home = Path(os.path.expanduser("~"))
+        roots = [Path(workspace) / ".agents" / "skills", Path(workspace) / ".claude" / "skills",
+                 Path(workspace) / ".opencode" / "skills", home / ".agents" / "skills",
+                 home / ".claude" / "skills", Path(ep.ENGINE_ROOT) / "skills"]
+        return target.is_file() and any(target.is_relative_to(root.resolve()) for root in roots if root.exists())
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def observe_hook(host, payload):
     workspace = hook_workspace(payload)
     if workspace is None:
@@ -178,7 +191,7 @@ def observe_hook(host, payload):
         if event == "PostToolUse" and tool == "Read" and isinstance(tool_input, dict):
             read = re.fullmatch(r"(?:.*[\\/])?skills[\\/]([A-Za-z0-9][A-Za-z0-9._-]{0,63})[\\/]SKILL\.md",
                                 str(tool_input.get("file_path") or ""), re.I)
-            skill = identifier(read.group(1)) if read else None
+            skill = identifier(read.group(1)) if read and real_skill_file(workspace, tool_input.get("file_path")) else None
             if skill:
                 emit(workspace, session, host, "skill.loaded", skill=skill, correlation=correlation,
                      mechanism="read-fallback")

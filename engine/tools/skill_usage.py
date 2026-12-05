@@ -80,6 +80,13 @@ def validate_skill(path: str, skill: str) -> tuple:
     return absolute, ""
 
 
+def _relative(absolute: str, workspace: str) -> str:
+    try:
+        return os.path.relpath(absolute, workspace).replace("\\", "/")
+    except ValueError:  # another drive
+        return absolute.replace("\\", "/")
+
+
 def cmd_used(args) -> int:
     workspace = ep.resolve_workspace(args.workspace)
     absolute, problem = validate_skill(args.path, args.skill)
@@ -87,7 +94,7 @@ def cmd_used(args) -> int:
         print(f"BLOCKED: {problem}")
         return 1
     event = {"verdict": "USED", "skill": args.skill,
-             "path": os.path.relpath(absolute, workspace).replace("\\", "/"),
+             "path": _relative(absolute, workspace),
              "sha256": sha256_file(absolute), "source": "skill_usage"}
     path = append_event(workspace, args.session, event)
     print(json.dumps({"ok": True, "evidence": path, **event}, ensure_ascii=True)
@@ -220,6 +227,30 @@ def selftest() -> int:
     return 0 if failed == 0 else 1
 
 
+def skill_roots(workspace: str) -> list:
+    home = os.path.expanduser("~")
+    return [os.path.join(workspace, ".agents", "skills"), os.path.join(workspace, ".claude", "skills"),
+            os.path.join(workspace, ".opencode", "skills"), os.path.join(home, ".agents", "skills"),
+            os.path.join(home, ".claude", "skills"), os.path.join(ep.ENGINE_ROOT, "skills")]
+
+
+def inside(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.realpath(path), os.path.realpath(root)]) == os.path.realpath(root)
+    except ValueError:
+        return False
+
+
+def scope_problem(args) -> str:
+    """The command line may only record evidence for the caller's own workspace, from a real skill folder."""
+    own = ep.resolve_workspace("")
+    if getattr(args, "workspace", "") and os.path.realpath(ep.resolve_workspace(args.workspace)) != os.path.realpath(own):
+        return "--workspace must be the current workspace"
+    if getattr(args, "path", "") and not any(inside(args.path, root) for root in skill_roots(own)):
+        return "--path must be a SKILL.md under a skills folder of this workspace, the user or the engine"
+    return ""
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="skill_usage.py", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -245,6 +276,10 @@ def main() -> int:
     p = sub.add_parser("selftest")
     p.set_defaults(func=lambda _args: selftest())
     args = parser.parse_args()
+    problem = scope_problem(args)
+    if problem:
+        print(f"BLOCKED: {problem}")
+        return 1
     return int(args.func(args))
 
 

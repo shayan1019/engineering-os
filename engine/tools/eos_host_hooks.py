@@ -965,7 +965,7 @@ def skill_load_gap(root, host, session):
         name = e.get("skill")
         if e.get("kind") == "skill.selected" and name and name != "fable-5-1" and name not in selected:
             selected.append(name)
-    handled = {e.get("skill") for e in window if e.get("kind") in ("skill.loaded", "skill.used", "skill.completed",
+    handled = {str(e.get("skill") or "").split(":")[-1] for e in window if e.get("kind") in ("skill.loaded", "skill.used", "skill.completed",
                                                                      "skill.unavailable", "skill.failed")}
     asked = any(e.get("kind") == "skill.load_requested" for e in window)
     try:
@@ -976,7 +976,7 @@ def skill_load_gap(root, host, session):
                     record = json.loads(line)
                 except ValueError:
                     continue
-                if record.get("verdict") in ("USED", "SKIPPED") and str(record.get("ts") or "") >= stamp.rstrip("Z")[:19]:
+                if stamp and record.get("verdict") in ("USED", "SKIPPED")                         and str(record.get("ts") or "") >= stamp.rstrip("Z")[:19]:
                     handled.add(record.get("skill"))
     except OSError:
         pass
@@ -1020,8 +1020,11 @@ def stop(host):
             if quiet and not event.get("stop_hook_active"):
                 missing, asked = skill_load_gap(root, host, event.get("session_id"))
                 if missing and not asked:
-                    skill_block = skill_gate_reason(missing, root)
-                    nexus_event.emit(root, f"{host}-{quiet}", host, "skill.load_requested", reason="selected-not-loaded")
+                    # Block only when the once-per-request marker was really written; a failed write must not
+                    # leave an unbounded block.
+                    failed = nexus_event.emit(root, f"{host}-{quiet}", host, "skill.load_requested",
+                                              reason="selected-not-loaded")
+                    skill_block = "" if failed else skill_gate_reason(missing, root)
         except Exception:  # noqa: BLE001 - the skill check never blocks the turn on its own failure
             skill_block = ""
         if skill_block:

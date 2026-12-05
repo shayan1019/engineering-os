@@ -74,25 +74,72 @@ class SkillGate(unittest.TestCase):
 
 
 class ReadFallback(unittest.TestCase):
-    def run_hook(self, tool, path):
+    def run_hook(self, tool, rel, create=True, outside=False):
         import nexus_event
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as ws:
-            with mock.patch.object(nexus_event.ep, "EOS_HOME", home),                  mock.patch.object(nexus_event, "hook_workspace", lambda payload: Path(ws)),                  mock.patch.object(nexus_event, "auto_open", lambda *a: None):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as other:
+            base = Path(other if outside else ws)
+            target = base / rel
+            if create:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("---\nname: tdd\n---\n", encoding="utf-8")
+            with mock.patch.object(nexus_event.ep, "EOS_HOME", home), \
+                 mock.patch.object(nexus_event, "hook_workspace", lambda payload: Path(ws)), \
+                 mock.patch.object(nexus_event, "auto_open", lambda *a: None):
                 nexus_event.observe_hook("claude", {"hook_event_name": "PostToolUse", "session_id": "abc",
                                                     "tool_name": tool, "tool_use_id": "t1",
-                                                    "tool_input": {"file_path": path}})
-                found = list(Path(home).rglob("claude-*.jsonl"))
-                rows = [json.loads(l) for f in found for l in f.read_text().splitlines()]
+                                                    "tool_input": {"file_path": str(target)}})
+                rows = [json.loads(l) for f in Path(home).rglob("claude-*.jsonl") for l in f.read_text().splitlines()]
         return [r for r in rows if r["kind"] == "skill.loaded"]
 
-    def test_reading_a_skill_file_records_a_labelled_load(self):
-        for path in (r"C:\p\.agents\skills\tdd\SKILL.md", "/p/.agents/skills/tdd/SKILL.md"):
-            rows = self.run_hook("Read", path)
-            self.assertEqual([(r["skill"], r["mechanism"]) for r in rows], [("tdd", "read-fallback")])
+    def test_reading_a_real_workspace_skill_records_a_labelled_load(self):
+        rows = self.run_hook("Read", ".agents/skills/tdd/SKILL.md")
+        self.assertEqual([(r["skill"], r["mechanism"]) for r in rows], [("tdd", "read-fallback")])
 
-    def test_other_reads_record_nothing(self):
-        self.assertEqual(self.run_hook("Read", "/p/.agents/skills/tdd/references/x.md"), [])
-        self.assertEqual(self.run_hook("Read", "/p/docs/SKILL.md"), [])
+    def test_forged_or_foreign_files_record_nothing(self):
+        self.assertEqual(self.run_hook("Read", "skills/tdd/SKILL.md"), [])
+        self.assertEqual(self.run_hook("Read", ".agents/skills/tdd/SKILL.md", outside=True), [])
+        self.assertEqual(self.run_hook("Read", ".agents/skills/tdd/SKILL.md", create=False), [])
+        self.assertEqual(self.run_hook("Read", ".agents/skills/tdd/references/x.md"), [])
+
+
+class GateEdges(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.stream = self.root / "s.jsonl"
+        p = mock.patch.object(hooks, "events_file", lambda r, h, s: [str(self.stream)])
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_namespaced_skill_load_clears_the_plain_name(self):
+        write(self.stream, [{"kind": "query.routed", "ts": "2026-12-05T10:00:00.000Z"},
+                            {"kind": "skill.selected", "skill": "tdd"},
+                            {"kind": "skill.loaded", "skill": "plugin:tdd"}])
+        self.assertEqual(hooks.skill_load_gap(self.root, "claude", "s")[0], [])
+
+    def test_without_a_routed_marker_old_evidence_clears_nothing(self):
+        write(self.stream, [{"kind": "skill.selected", "skill": "tdd"}])
+        write(self.root / ".agents" / "evidence" / "skills" / "u.jsonl",
+              [{"verdict": "USED", "skill": "tdd", "ts": "2026-01-01T00:00:00Z"}])
+        self.assertEqual(hooks.skill_load_gap(self.root, "claude", "s")[0], ["tdd"])
+
+
+class UsageScope(unittest.TestCase):
+    def test_workspace_and_path_are_confined(self):
+        import argparse
+        import skill_usage
+        with tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as other:
+            skill = Path(ws) / ".agents" / "skills" / "tdd" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("name: tdd\n")
+            stray = Path(other) / "SKILL.md"
+            stray.write_text("name: tdd\n")
+            with mock.patch.object(skill_usage.ep, "resolve_workspace", lambda value="": ws if not value else str(value)):
+                ok = argparse.Namespace(workspace="", path=str(skill))
+                self.assertEqual(skill_usage.scope_problem(ok), "")
+                self.assertIn("--workspace", skill_usage.scope_problem(argparse.Namespace(workspace=other, path="")))
+                self.assertIn("--path", skill_usage.scope_problem(argparse.Namespace(workspace="", path=str(stray))))
 
 
 if __name__ == "__main__":
