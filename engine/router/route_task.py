@@ -107,7 +107,7 @@ _SENTENCE_SPLIT = re.compile(r"(?<=[.;!?])\s+|\n+|\s+(?:but|however|instead|ama|
 TASK_NEEDS = [
     ("debug", r"\b(bug|bugs|error|errors|exception|traceback|crash|crashes|crashing|fails?|failing|failure|broken|hata|çalışmıyor|calismiyor|düzelt|duzelt)\b|\bfix(?:es|ed|ing)?\s+(?:a\s+|an\s+|the\s+|this\s+|that\s+|my\s+)?(?:\w+\s+){0,2}?(?:bug|error|crash|exception|failure|issue|problem|regression)|keyerror|typeerror|nullpointer",
      ["debugging-and-error-recovery", "systematic-debugging", "diagnosing-bugs", "fix-bug"]),
-    ("ui", r"\b(ui|ux|frontend|front-end|dashboard|component|components|layout|responsive|css|accessibility|a11y|arayüz|arayuz|tasarım|tasarim|landing page)\b",
+    ("ui", r"\b(ui|ux|frontend|front-end|dashboard|component|components|layout|responsive|css|accessibility|a11y|arayüz\w*|arayuz\w*|tasarım\w*|tasarim\w*|landing\s*page|landing|web\s*sitesi\w*|web\s*site\w*|website|websites|animasyon\w*|tipografi\w*|görsel tasar\w*|gorsel tasar\w*|hero\s+section|hero)\b",
      ["frontend-ui-engineering", "frontend-design", "ui-ux-pro-max", "ui-styling", "visual-design"]),
     ("api", r"\b(api|apis|endpoint|endpoints|restful|graphql|openapi|grpc|interface|sdk)\b|\brest\s+(?:api|endpoint|service)|\bapi\s+contract",
      ["api-and-interface-design", "design-an-interface"]),
@@ -813,9 +813,12 @@ def main():
             break
         if any(name in primary for name in candidates):
             continue
-        pick = next((name for name in candidates if name not in suppressed
-                     and (name in loadable if loadable else name in installed)), "")
-        if pick:
+        picks = [name for name in candidates if name not in suppressed
+                 and (name in loadable if loadable else name in installed)]
+        # A visual request needs the build skill and the design skill: one front-end skill alone is half a team.
+        for pick in picks[:2 if need == "ui" else 1]:
+            if len([x for x in primary if x != "fable-5-1"]) >= 4 or len(primary) >= 8:
+                break
             primary.append(pick)
             selection_reasons[pick] = "task-need:" + need
     # Relevance beyond the project and the phrase map: a loadable skill whose own name is a
@@ -829,7 +832,7 @@ def main():
         if not name or name in primary or name in suppressed or (loadable and name not in loadable):
             continue
         hits = [str(reason) for reason in row.get("reasons") or [] if str(reason).startswith("name match:")]
-        if not hits:
+        if not hits or any(str(reason).startswith("ui intent: code-plumbing") for reason in row.get("reasons") or []):
             continue
         # A long compound name ("alpaca-broker-trading-orders") matching on one common word is a coincidence.
         matched = hits[0].split(":", 1)[1].replace(",", " ").split()

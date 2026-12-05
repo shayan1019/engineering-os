@@ -65,8 +65,34 @@ TR_EN = {
 }
 
 
+# Turkish words are agglutinative ("tasarımı", "animasyonlu", "sitesi"): a skill description is English, so a
+# word is matched by its stem. Keys are ASCII (see normalize) and at least four letters, so a stem never
+# swallows an unrelated word; the longest stem wins.
+TR_STEMS = {
+    "tasar": ["design", "ui"], "arayuz": ["interface", "ui"], "sayfa": ["page"], "site": ["website", "web"],
+    "animasyon": ["animation", "motion"], "hareket": ["motion"], "renk": ["color", "palette"],
+    "tipografi": ["typography", "font"], "yazitip": ["font"], "gorsel": ["visual", "design"],
+    "kullanici": ["user"], "deneyim": ["ux", "experience"], "mobil": ["mobile", "responsive"],
+    "duyarli": ["responsive"], "uyumlu": ["responsive"], "galeri": ["gallery"], "buton": ["button"],
+    "tema": ["theme"], "marka": ["brand"], "kurumsal": ["brand", "corporate"], "luks": ["premium", "luxury"],
+    "stil": ["style", "css"], "arkaplan": ["background"], "gecis": ["transition"], "yerlesim": ["layout"],
+    "sablon": ["template"], "prototip": ["prototype"], "ikon": ["icon"], "resim": ["image"],
+    "erisilebilir": ["accessibility"], "kod": ["code"], "incele": ["review"], "denetle": ["review", "audit"],
+    "ayikla": ["debug"], "hata": ["bug", "error"], "guvenlik": ["security"], "veritaban": ["database"],
+    "sorgu": ["query"], "belge": ["documentation"], "dokuman": ["documentation"], "rapor": ["report"],
+    "sunum": ["presentation", "slides"], "tablo": ["spreadsheet", "table"], "grafik": ["chart"],
+    "panel": ["dashboard", "panel"], "performans": ["performance"], "yavas": ["performance", "slow"],
+    "optimiz": ["optimization", "performance"], "yayin": ["release", "deploy"], "dagit": ["deploy"],
+    "fikir": ["idea"], "planla": ["plan"], "temizle": ["cleanup"], "strateji": ["strategy"],
+    "kurulum": ["install", "setup"], "derle": ["build", "compile"], "arastir": ["research"],
+    "duzelt": ["fix"], "dogrula": ["verify"], "yaz": ["write"], "olustur": ["create", "build"],
+    "gelistir": ["develop", "build"], "uygulama": ["app", "application"], "ekran": ["screen", "ui"],
+    "menu": ["menu"], "iletisim": ["contact", "form"], "bolum": ["section"],
+}
+
+
 def normalize(text: str) -> str:
-    table = str.maketrans("şığüöçİŞĞÜÖÇ", "siguocISGUOC")
+    table = str.maketrans("şığüöçıİŞĞÜÖÇ", "siguociISGUOC")
     return text.translate(table).lower()
 
 
@@ -427,6 +453,9 @@ def tokens(text: str):
     mapped = set()
     for t in raw:
         v = TR_EN.get(t)
+        if v is None and len(t) >= 4:
+            hit = max((k for k in TR_STEMS if t.startswith(k)), key=len, default=None)
+            v = TR_STEMS[hit] if hit else None
         if isinstance(v, list):
             mapped.update(v)
         elif v:
@@ -440,6 +469,28 @@ FILLER_WORDS = frozenset(
     "has have had its our out per via who how what why where which while will would should could may might "
     "about over under also only each more most such other some one two new set get make makes made work works "
     "task tasks file files user users like need needs report reports want".split())
+
+
+# A request to build something people look at ("website", "landing page", "responsive") is a visual-design task.
+# Lexical overlap alone ranks "api-and-interface-design" and "e2e-testing-mobile" beside the front-end skills,
+# so a task with clear UI intent lifts the skills named for UI work and lowers the ones named for code plumbing.
+UI_INTENT = frozenset("website web ui ux landing page pages responsive css typography palette animation animations "
+                      "layout hero visual frontend interface mobile theme brand design screen".split())
+UI_CORE = frozenset("website web landing responsive css typography palette animation animations hero frontend "
+                    "visual".split())
+UI_SKILL_NAME = frozenset("frontend ui ux visual animations styling web".split())
+PLUMBING_NAME = frozenset("api codebase e2e mcp testing".split())
+
+
+def ui_adjust(entry, task_tokens):
+    if len(task_tokens & UI_INTENT) < 3 or not (task_tokens & UI_CORE):
+        return 0.0, ""
+    name = set(re.split(r"[^a-z0-9]+", normalize(entry["name"])))
+    if name & UI_SKILL_NAME:
+        return 3.0, "ui intent: front-end skill"
+    if (name & PLUMBING_NAME) and not (name & task_tokens):
+        return -2.5, "ui intent: code-plumbing skill"
+    return 0.0, ""
 
 
 def score(entry, task_tokens, project_domains, preferred, name_dupes):
@@ -543,6 +594,10 @@ def resolve(task: str, project: str = "", k: int = 3, rebuild: bool = False):
     scored = []
     for e in unique:
         s, reasons = score(e, task_tokens, project_domains, preferred, dupes)
+        delta, why = ui_adjust(e, task_tokens)
+        if delta:
+            s += delta
+            reasons.append(why)
         scored.append((s, e, reasons))
     scored.sort(key=lambda x: (-x[0], x[1]["name"]))
     positive = [x for x in scored if x[0] > 0]

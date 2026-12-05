@@ -56,6 +56,7 @@ jobs:
           python engine/router/test_project_preference.py
           python engine/router/test_project_context.py
           python engine/tools/test_skill_command_only.py
+          python engine/tools/test_skill_routing_turkish.py
       - name: Activation plugin test (automatic EOS activation)
         run: node engine/host-plugins/opencode/eos-activation.test.mjs
       - name: Guard and engine-resolution plugin tests
