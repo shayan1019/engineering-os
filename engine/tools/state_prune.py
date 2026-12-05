@@ -38,9 +38,11 @@ def busy_versions(home: Path, names: list) -> set:
         if os.name == "nt":
             out = subprocess.run(["powershell", "-NoProfile", "-Command",
                                   "Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath + ' ' + $_.CommandLine }"],
-                                 capture_output=True, text=True, timeout=30).stdout
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 timeout=30).stdout or ""
         else:
-            out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, timeout=30).stdout
+            out = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                 timeout=30).stdout or ""
     except (OSError, subprocess.SubprocessError):
         return set(names)  # cannot tell: treat everything as busy rather than guess
     text = out.lower().replace("/", "\\")
