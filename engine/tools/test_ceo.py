@@ -574,6 +574,55 @@ class UserAuthority(unittest.TestCase):
         self.assertEqual(ws.open_objective(self.root, 'q')['status'], 'open')
         self.assertFalse(ws.authorised(ws.open_objective(self.root, 'q')))
 
+    def test_a_blocker_stops_its_item_not_the_objective(self):
+        task = '1. fix the heartbeat check' + chr(10) + '2. restart the server' + chr(10) + '3. compare the vps release'
+        ws.note_objective(self.root, 'p', task, 's1', authority=True)
+        common = dict(workspace=self.root, project='p', session='s1', add=[], next='', task='', file=[],
+                      decision='', json=False, action='block', reason='restart needs the owner')
+        refused = ws.cmd_objective(argparse.Namespace(
+            done=[], evidence='error: access denied to the service', **common))
+        self.assertEqual(refused, 1)
+        self.assertIsNone(ws.open_objective(self.root, 'p').get('blocked'))
+        ok = ws.cmd_objective(argparse.Namespace(
+            done=[2], evidence='restart the server failed: access denied to the service', **common))
+        self.assertEqual(ok, 0)
+        objective = ws.open_objective(self.root, 'p')
+        self.assertEqual(objective['blocked']['items'], [2])
+        reason = hooks.stop_reason(objective, 's1')
+        self.assertIn('2 unticked', reason)
+        self.assertNotIn('2. restart the server', reason)
+
+    def test_eos_own_continuation_text_is_never_the_users_request(self):
+        gate = ('EOS completion gate: the open objective still has 1 unticked item(s).' + chr(10) +
+                '[ ] 1. P1 replay harness' + chr(10) + chr(10) +
+                '1. fix a' + chr(10) + '2. fix b' + chr(10) +
+                'CEO (off objective): delegate now')
+        self.assertEqual(hooks.request_text(gate), '')
+        self.assertEqual(hooks.request_text('CEO (failing tests): delegate now with the Agent tool'), '')
+        self.assertTrue(hooks.request_text('1. fix a' + chr(10) + '2. fix b').startswith('1.'))
+        hooks.open_objective_for_prompt(self.root, 'g', gate, 's1')
+        self.assertIsNone(ws.open_objective(self.root, 'g'))
+
+    def test_evidence_that_says_the_work_is_pending_does_not_prove_it(self):
+        task = '1. compare the transition replay variants A B C' + chr(10) + '2. report the result'
+        ws.note_objective(self.root, 'e', task, 's1', authority=True)
+        for text in ('P1 started. Replay harness run. A/B/C comparison pending feature reconstruction.',
+                     'transition replay variants comparison incomplete: not implemented yet',
+                     'Faz 1 replay comparison henüz tamamlanmadı'):
+            self.assertTrue(ws.evidence_covers('compare the transition replay variants A B C', text))
+            self.assertIn('pending, incomplete', ws.evidence_covers('compare the transition replay variants', text))
+        good = 'transition replay variants A B C compared: 14 symbols, net +246R, 0 pending, tests pass'
+        self.assertEqual(ws.evidence_covers('compare the transition replay variants A B C', good), '')
+
+    def test_stage_headings_are_items_of_the_objective(self):
+        task = ('# directive' + chr(10) + 'P1 transition replay harness' + chr(10) + 'P2: adaptive expiry check' +
+                chr(10) + '## P3 - direction comparison')
+        items = ws.task_items(task)
+        self.assertEqual(len(items), 3, items)
+        self.assertTrue(items[0].startswith('P1') and items[2].startswith('P3'))
+        self.assertTrue(ws.is_multi_step(task))
+        self.assertEqual(ws.task_items('1. one' + chr(10) + '2. two'), ['one', 'two'])
+
     def test_a_turkish_report_that_hands_the_work_back_is_caught(self):
         self.assertTrue(ceo.asks_permission("Gereken canlı müdahale (kullanıcı yetkisiyle): ölç. Bu görev canlı sistem erişimi ve müdahale yetkisi gerektirir."))
         self.assertFalse(ceo.asks_permission("Gerçek hesapta emir açmamı onaylıyor musunuz? onay gerek"))

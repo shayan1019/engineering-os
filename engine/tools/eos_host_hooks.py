@@ -305,12 +305,17 @@ REPORT_MARKERS = re.compile(
     r"confidence[ 	]*[:0-9]|\b(partial|plan modu|doğruladım|düzelttim|yeniden ürettim|verified|reproduced)\b)", re.I | re.M)
 
 
+GENERATED_PROMPT = re.compile(r"\s*(?:EOS completion gate|EOS gate|CEO \(|<eos-)", re.I)
+
+
 def request_text(task):
     """What the user asked, apart from what they pasted. Pasted text is transferred information or an earlier
     result: the words outside the outermost paste tags are the request, so a closing tag forged inside a paste
     cannot turn the rest of it into the user's words. A paste with no words of their own opens an objective only
     when it reads as a request, never when it reads as a finished report."""
     task = (task or "")[:PASTE_CAP]
+    if GENERATED_PROMPT.match(task):
+        return ""  # EOS's own continuation text, sent back to the session as a prompt, is never the user's request
     match = PASTE_RE.search(task)
     if not match:
         opened = PASTE_TAG.search(task)
@@ -685,16 +690,22 @@ def stop_reason(objective, session, last_prompt=""):
     if blocked:
         # A self-declared blocker releases the gate, but only for the freshness window.
         block_age = _age((blocked or {}).get("at"))
-        if block_age is not None and block_age <= STOP_FRESH_SECONDS:
+        covered = set((blocked or {}).get("items") or [])
+        # a blocker releases the gate only for what it blocks: other pending items keep the turn going
+        if block_age is not None and block_age <= STOP_FRESH_SECONDS and (
+                not covered or all(number in covered for number, _ in pending)):
             return ""
+        if covered:
+            pending = [(n, t) for n, t in pending if n not in covered]
     age = _age(objective.get("updated_at"))
     if age is None or age > STOP_FRESH_SECONDS:
         return ""
     lines = [f"EOS completion gate: the open objective still has {len(pending)} unticked item(s).",
              *(_line(f"[ ] {n}. {text}", 200) for n, text in pending[:6]),
-             "Continue with the next item now. Stopping is valid only when: a person's decision or approval "
-             "is required, a security boundary blocks you, a quota or external dependency blocks you (run "
-             "`work_state.py objective block --reason <text>`), or the user dropped it (`abandon --reason`). "
+             "Continue with the next item now. One obstacle (a person's decision, a security boundary, a quota, "
+             "an external dependency, an action only the user can take) blocks its own item, not the objective: "
+             "record it with `work_state.py objective block --done N --reason <text> --evidence <output>` and "
+             "keep working the other items; stop only when the user dropped it (`abandon --reason`). "
              "Context size or session capacity is not a reason: the host compacts. Tick finished items with "
              "`objective checkpoint --done N --evidence <proof of item N>`; close with `objective done --evidence <proof>`."]
     return "\n".join(lines)

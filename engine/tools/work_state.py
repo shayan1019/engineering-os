@@ -255,6 +255,9 @@ def guard_owner(state: dict, session: str, takeover: bool, reason: str) -> bool:
 
 # ------------------------------------------------------------- durable objective
 ITEM_RE = re.compile(r"^\s{0,6}\d{1,2}[.)]\s+(\S.*)$", re.M)
+# A stage heading (P1, Phase 2, Faz 3) starts a unit of work the same way a number does.
+STAGE_RE = re.compile(r"^\s{0,6}#{0,4}[ \t]*((?:P|Phase|Stage|Faz|A[sş]ama)[ ]?\d{1,2}(?!\d)[ \t]*[-:.)—]?[ \t]*\S.*)$",
+                      re.M | re.I)
 MAX_ITEMS = 40
 MAX_ITEM_CHARS = 240
 
@@ -266,7 +269,9 @@ def objective_path(workspace: str, project: str) -> str:
 def task_items(task: str) -> list:
     """The numbered lines of a request, verbatim and bounded. Bullets are not
     items: in practice they are pasted status, not work."""
-    return [item.strip()[:MAX_ITEM_CHARS] for item in ITEM_RE.findall(task or "")][:MAX_ITEMS]
+    found = [(m.start(), m.group(1)) for m in ITEM_RE.finditer(task or "")]
+    found += [(m.start(), m.group(1)) for m in STAGE_RE.finditer(task or "")]
+    return [item.strip()[:MAX_ITEM_CHARS] for _, item in sorted(found)][:MAX_ITEMS]
 
 
 def is_multi_step(task: str) -> bool:
@@ -573,6 +578,15 @@ def scope_tokens(text: str) -> set:
     return found
 
 
+UNFINISHED_EVIDENCE = re.compile(
+    r"(pending|incomplete|not (?:yet )?(?:implemented|done|finished|complete|completed|started)|unfinished|"
+    r"to ?do|in progress|(?:just |only )?started|requires? (?:more|further)|still (?:needs|missing|open)|"
+    r"bekliyor|bekleniyor|eksik|tamamlanmad|yap[ıi]lmad|hen[üu]z|devam ediyor|ba[şs]lat[ıi]ld[ıi])", re.I)
+FINISHED_NEGATION = re.compile(
+    r"((?<![a-z0-9])(?:no|zero|0|none|not any|hi[çc]|yok)[ -]+(?:pending|incomplete|todo|unfinished|eksik|bekleyen)|"
+    r"(?:pending|incomplete|todo|unfinished|eksik|bekleyen)[ =:]+(?:0|none|no|yok)(?![a-z0-9]))", re.I)
+
+
 def evidence_covers(subject: str, evidence: str, context: str = "") -> str:
     """"" when the evidence plausibly proves the subject; otherwise the reason it does not.
 
@@ -581,6 +595,10 @@ def evidence_covers(subject: str, evidence: str, context: str = "") -> str:
     evidence = str(evidence or "").strip()
     if not evidence:
         return "no evidence given"
+    if UNFINISHED_EVIDENCE.search(evidence) and not FINISHED_NEGATION.search(evidence):
+        return ("the evidence itself says the work is pending, incomplete or only started; evidence proves "
+                "finished work. Finish it, or if one obstacle stops this item record it with `objective block "
+                "--done N --reason <text> --evidence <output>` and continue the other items")
     if PRODUCT_SELF.search(evidence) and not PRODUCT_TOPIC.search(f"{subject} {context}"):
         return "evidence about the EOS product itself does not prove work that is not about EOS"
     wanted = scope_tokens(subject)  # an item of filler words only has nothing specific to match against
@@ -758,7 +776,14 @@ def _objective(args, workspace: str) -> int:
         if problem:
             print("BLOCKED: " + problem)
             return 1
-        value["blocked"] = {"reason": args.reason.strip()[:300], "evidence": (args.evidence or "").strip()[:300],
+        named = sorted(set(args.done or []))
+        others = [n for n, _ in pending_items(value) if n not in named]
+        if not named and len(pending_items(value)) > 1:
+            print("BLOCKED: name the blocked item(s) with --done N. One obstacle stops its own item, not the "
+                  "objective; the other pending items stay open and the work on them continues "
+                  f"(pending: {', '.join(str(n) for n, _ in pending_items(value))})")
+            return 1
+        value["blocked"] = {"items": named, "unblocked_pending": others,"reason": args.reason.strip()[:300], "evidence": (args.evidence or "").strip()[:300],
                             "at": utc_now(), "by": args.session}
     elif args.action == "unblock":
         value.pop("blocked", None)

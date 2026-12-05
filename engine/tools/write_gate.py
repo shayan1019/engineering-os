@@ -98,7 +98,11 @@ def check(workspace: str, path: str, session: str = "", project: str = "") -> di
                 "reasons": [f"work state is corrupt: {exc}"]}
     if state and state.get("status") != "closed":
         owner = str(state.get("session_id") or "")
-        if owner and session and owner != session:
+        # An owner that left the work (the ledger's own staleness rule) or an objective this very session owns
+        # does not lock the writer out: a record from an earlier session must not stop every later one.
+        live_objective = ws.open_objective(workspace, project)
+        mine = bool(live_objective and ws.same_session(live_objective, session))
+        if owner and session and owner != session and not ws.is_stale(state) and not mine:
             verdict = {"allow": False, "needs_decision": False,
                        "reason": f"work task is owned by session {owner}"}
 
@@ -275,7 +279,14 @@ def selftest() -> int:
         result = check(root, os.path.join(root, "proj", "a.py"), "s2", "demo")
         assert result["allow"] is False, result
         assert any("work task" in reason for reason in result["reasons"]), result
-        return "owner isolated"
+        # an owner that left the work (stale record from an earlier session) must not lock later sessions out
+        state = ws.load_state(root, "demo")
+        state["updated_at"] = "2020-01-01T00:00:00Z"
+        state["state_sha256"] = ws.state_hash(state)
+        ws.write_json(ws.state_path(root, "demo"), state)
+        result = check(root, os.path.join(root, "proj", "a.py"), "s2", "demo")
+        assert not any("work task is owned" in reason for reason in result["reasons"]), result
+        return "owner isolated; a stale owner does not lock"
 
     @case("control-plane evidence paths are refused")
     def _():
