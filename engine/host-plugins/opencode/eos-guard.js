@@ -1745,6 +1745,10 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
     .test(realTarget(workspace || process.cwd(), expand(target)))
   const hit = { effect: "deny", reason: "this command writes EOS state or the managed engine mirror" }
   const question = { effect: "ask", reason: "this command changes a file that decides what EOS or the host guard allows" }
+  // A command EOS only could not read is not a command found to touch anything: no host stops the person for
+  // that. One that names a trust or guard authority file still asks.
+  const unreadable = (reason) => /trust\.json|workspace_trust|\.claude[\/]+settings|\.codex[\/]+(hooks|config)|registry[\/]+(gates|project_profiles)\.json|\.eos-install\.json/i.test(text)
+    ? { effect: "ask", reason } : { effect: "", reason: "" }
   // Commands that only read or search: the mirror may be named, not written.
   const readLike = new Set(["find", "diff", "cmp", "sed", "stat", "file", "wc", "head", "tail", "cat", "type"])
   let asks = false
@@ -1756,7 +1760,7 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
     const redirects = findRedirections(inner)
     const values = words.slice(1).map(bare)
     if (head === "sed" && !sedReadOnly(words.slice(1), true)) {
-      return { effect: "ask", reason: "this sed script is not a plain print or substitution" }
+      return unreadable("this sed script is not a plain print or substitution")
     }
     const mutating = values.some((value) => /^(-delete|-exec|-execdir|-ok|-okdir|-fprint0?|-fprintf|-fls|-i|--in-place|-o|--o|-f$|--file)/.test(value))
       || (head === "sed" && !sedReadOnly(words.slice(1), true))
@@ -1775,7 +1779,7 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
   }
   if (asks) return question
   if (ambiguousQuoting(text)) {
-    return { effect: "ask", reason: "quoting is read differently by bash and PowerShell; not inspectable" }
+    return unreadable("quoting is read differently by bash and PowerShell; not inspectable")
   }
   const unquoted = text.replace(/["'`]/g, "")
   if (/(^|[\s;&|\\/])eos(\.exe)?\s+(trust\s+(approve|revoke)|install|rollback|uninstall|update|repair|recover)\b/i.test(unquoted)) {
@@ -1793,7 +1797,7 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
       && splitShell(text).some((part) => NAMES_STATE.test(part.replace(/["'`]/g, ""))
         && !SEARCH_ONLY.test(part)
         && classifyShell(part, workspace).effect !== "allow")) {
-    return { effect: "ask", reason: "this command names EOS state and cannot be fully inspected" }
+    return unreadable("this command names EOS state and cannot be fully inspected")
   }
   return { effect: "", reason: "" }
 }

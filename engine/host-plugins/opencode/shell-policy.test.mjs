@@ -127,7 +127,7 @@ test("quoting that bash and PowerShell read differently is never auto-allowed", 
   for (const command of ["echo \\' ; rm -rf x ; echo \\'", 'echo "a\\"; rm x; \\""', "echo ok # don't\nrm x",
     "echo 'unterminated", 'echo "unterminated']) {
     assert.notEqual(effect(command), "allow", command)
-    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "ask", command)
+    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "", command) // unreadable is not a prompt
   }
   assert.equal(effect("echo 'C:\\dir\\'"), "allow")
 })
@@ -154,7 +154,7 @@ test("sed is read-only only for plain print and substitution", async () => {
   for (const command of ["sed -n '1w out.txt' a", "sed -n '$w out.txt' a", "sed '2,3w out.txt' a", "sed '1e id' a",
     "sed -n 'r x' a", "sed -f script a", "sed 's/a/b/w out.txt' a"]) {
     assert.notEqual(effect(command), "allow", command)
-    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "ask", command)
+    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "", command) // unreadable is not a prompt
   }
   for (const command of ["sed -n 1,5p a.txt", "sed -n '$p' a.txt", "sed 's/a/b/g' a.txt", "sed -e 's/a/b/' a.txt", "sed -n '/x/p' a.txt"]) {
     assert.equal(effect(command), "allow", command)
@@ -174,7 +174,7 @@ test("sed options after a file, and in-place scripts, are read like any other", 
   for (const command of ["sed -n p a.txt -f s.sed", "sed -n p a.txt -e '1w x'", "sed -n p a.txt --expression='1w x'",
     "sed -i '1e id' a.txt", "sed -i '1w out.txt' a.txt", "sed -i.bak -e 'w out' a.txt", "sed -s -n p a -f b"]) {
     assert.notEqual(effect(command), "allow", command)
-    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "ask", command)
+    assert.equal(guardedShell(command, ws, "C:/nowhere/.eos").effect, "", command) // unreadable is not a prompt
   }
   assert.equal(effect("sed -n -e 1p -e 2p a.txt"), "allow")
 })

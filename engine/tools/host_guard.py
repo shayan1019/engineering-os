@@ -249,7 +249,7 @@ def shell(command: str, workspace: str, kind: str = "", host: str = "") -> None:
             value = json.loads(result.stdout)
         except ValueError:
             raise Verdict("deny", f"EOS could not inspect this command: {result.stderr[-300:]}")
-        if (host == "claude" and value.get("effect") == "ask" and OPACITY_ASK.search(str(value.get("reason", "")))
+        if (value.get("effect") == "ask" and OPACITY_ASK.search(str(value.get("reason", "")))
                 and not AUTHORITY_FILES.search(command)):
             # The command only could not be read, it was not found to touch anything: stopping the person for
             # that is a prompt on every inline script. Writes to EOS state and the guard files are decided by
