@@ -234,7 +234,7 @@ def gate(workspace: str, path: str, session: str) -> str:
 
 
 # ------------------------------------------------------------------------ shell
-def shell(command: str, workspace: str, kind: str = "") -> None:
+def shell(command: str, workspace: str, kind: str = "", host: str = "") -> None:
     node = nexus_node(workspace)
     script = os.path.join(TOOLS, "shell_surface.mjs")
     if node:
@@ -249,6 +249,12 @@ def shell(command: str, workspace: str, kind: str = "") -> None:
             value = json.loads(result.stdout)
         except ValueError:
             raise Verdict("deny", f"EOS could not inspect this command: {result.stderr[-300:]}")
+        if (host == "claude" and value.get("effect") == "ask" and OPACITY_ASK.search(str(value.get("reason", "")))
+                and not AUTHORITY_FILES.search(command)):
+            # The command only could not be read, it was not found to touch anything: stopping the person for
+            # that is a prompt on every inline script. Writes to EOS state and the guard files are decided by
+            # the verdicts above (deny / authority ask), which stay.
+            return
         if value.get("effect") in {"deny", "ask"}:
             raise Verdict(value["effect"], str(value.get("reason", "")))
         return
@@ -256,6 +262,13 @@ def shell(command: str, workspace: str, kind: str = "") -> None:
         raise Verdict("ask", "Node.js is not available, so EOS cannot inspect a command naming its own state")
 
 
+OPACITY_ASK = re.compile(
+    r"names EOS state and cannot be fully inspected|sed script is not a plain print or substitution|"
+    r"quoting is read differently by bash and PowerShell")
+# Files whose content decides what is trusted or allowed: an unreadable command naming one still asks.
+AUTHORITY_FILES = re.compile(
+    r"trust\.json|workspace_trust|\.claude[\\/]+settings|\.codex[\\/]+(?:hooks|config)|"
+    r"registry[\\/]+(?:gates|project_profiles)\.json|\.eos-install\.json", re.I)
 READ_ONLY_HEAD = re.compile(
     r"^\s*(?:ls|dir|cat|type|head|tail|wc|pwd|echo|grep|rg|diff|cmp|stat|file|which|where|"
     r"git\s+(?:status|diff|log|show|rev-parse|ls-files|blame))(?=\s|$)")
@@ -418,7 +431,7 @@ def judge(host: str, payload: dict) -> None:
                 # the signing key and the grant writers belong to the hooks: a shell that names them is trying to
                 # read the key or mint the user's authority
                 raise Verdict("deny", "EOS keeps the grant signing key and the grant writers to its own hooks")
-            shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""))
+            shell(resource, workspace or cwd, {"Bash": "bash", "PowerShell": "powershell"}.get(tool, ""), host)
             shell_ownership(resource, cwd, session)
             decision = ""
             if PATCH_INVOCATION.search(resource):

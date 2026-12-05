@@ -182,12 +182,13 @@ class HostGuard(unittest.TestCase):
         self.assertEqual(self.call("Bash", {"command": commented})[0], "", commented)
         powershell = "Get-ChildItem | Select-String " + quote + "a`" + quote + "b" + quote
         self.assertEqual(self.call("PowerShell", {"command": powershell})[0], "", powershell)
-        self.assertEqual(self.call("local_shell", {"command": escaped})[0], "ask", "codex shell name stays conservative")
+        self.assertEqual(self.call("local_shell", {"command": escaped}, host="codex")[0], "deny", "codex shell name stays conservative")
         # Nothing about this loosens the real boundaries.
         state = os.path.join(self.home, "state", "trust.json").replace("\\", "/")
         hidden = "grep -rn " + quote + "x" + backslash + quote + "y" + quote + " . && echo x > " + quote + state + quote
         self.assertEqual(self.call("Bash", {"command": hidden})[0], "deny", hidden)
-        self.assertEqual(self.call("Bash", {"command": "echo " + quote + "unterminated"})[0], "ask")
+        self.assertEqual(self.call("Bash", {"command": "echo " + quote + "unterminated"})[0], "", "opaque is not a prompt in Claude")
+        self.assertEqual(self.call("local_shell", {"command": "echo " + quote + "unterminated"}, host="codex")[0], "deny")
 
     def test_inline_python_that_only_reads_state_is_not_stopped(self):
         registry = ".agents/registry/PROJECT_PROFILES.json"
@@ -204,6 +205,13 @@ class HostGuard(unittest.TestCase):
         )
         for command in writing:
             self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"), command)
+
+    def test_an_unreadable_command_does_not_stop_claude_unless_it_names_an_authority_file(self):
+        opaque = "python -c \"import os;print(os.environ.get('X'))\" ; sed -e 'w out.txt' app.py"
+        self.assertEqual(self.call("Bash", {"command": opaque})[0], "", opaque)
+        named = "python -c \"import os;os.replace('a','.agents/registry/GATES.json')\" ; sed -e 'w o' app.py"
+        self.assertIn(self.call("Bash", {"command": named})[0], ("ask", "deny"), named)
+        self.assertEqual(self.call("local_shell", {"command": opaque}, host="codex")[0], "deny")
 
 
 if __name__ == "__main__":
