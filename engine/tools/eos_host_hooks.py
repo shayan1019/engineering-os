@@ -359,6 +359,20 @@ def abandon_on_stop(root, project, task, session):
         pass
 
 
+def grant_for_prompt(root, project, task, session):
+    """The short, signed grant for an engineering instruction, without opening an objective."""
+    if not (project and session):
+        return
+    try:
+        import work_state  # noqa: PLC0415
+        task = request_text(task)
+        if (task and not task.rstrip().endswith("?") and WORK_VERBS.search(task) and not stop_requested(task)
+                and len(task) <= 8000):
+            work_state.record_prompt_authority(str(root), project, task, session)
+    except (OSError, ValueError, SystemExit):
+        pass
+
+
 def open_objective_for_prompt(root, project, task, session):
     """Open or advance the durable objective from the user's own message. Claude Code and Codex have
     no write-time recorder, so without this the Stop gate would have nothing to hold the turn to."""
@@ -984,13 +998,18 @@ def intent(host):
         return
     session_key = str(event.get("session_id") or "")
     routed = route(routing_text(task, "", root, event), root, event.get("cwd"))
-    project = (nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id"))
-               or identity_project(root, event.get("cwd")))
+    routed_project = nexus_event.identifier(((routed or {}).get("resolved") or {}).get("project_id"))
+    # The session works under the project its activation block names, which is the workspace identity; the router
+    # may resolve another project from a word in the prompt. The objective lives under the first, and the short
+    # grant is recorded under both so an edit judged under either one finds the user's authority.
+    project = identity_project(root, event.get("cwd")) or routed_project
     for step in (abandon_on_stop, open_objective_for_prompt):
         try:
             step(root, project, task, session_key)
         except Exception:  # noqa: BLE001
             pass
+    if routed_project and routed_project != project:
+        grant_for_prompt(root, routed_project, task, session_key)
 
 
 def main():
