@@ -695,8 +695,14 @@ mod tests {
         /// Everything a version switch may change, byte for byte.
         fn snapshot(&self) -> BTreeMap<String, String> {
             fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, String>) {
-                for entry in fs::read_dir(dir).unwrap().flatten() {
+                // A directory the version switch is deleting in the background may vanish between listing and
+                // reading; that is the same transient as the `*.removing` launcher, not product state.
+                let Ok(entries) = fs::read_dir(dir) else { return };
+                for entry in entries.flatten() {
                     let path = entry.path();
+                    if entry.file_name().to_string_lossy().to_lowercase().contains(".removing") {
+                        continue;
+                    }
                     if path.is_dir() {
                         walk(&path, base, out);
                     } else if !path.ends_with("activation.lock") {
