@@ -292,6 +292,8 @@ def who(held: dict) -> str:
 
 
 def foreign_owner(workspace: str, session: str) -> dict:
+    if not os.path.isdir(workspace):
+        return {}  # a workspace that is gone (or never existed) holds no task: do not crash the guard on it
     return run_tool(workspace, "write_gate.py", "owner", "--workspace", workspace, "--session", session)
 
 

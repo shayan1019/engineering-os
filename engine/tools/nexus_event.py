@@ -156,7 +156,8 @@ def real_skill_file(workspace, value):
         home = Path(os.path.expanduser("~"))
         roots = [Path(workspace) / ".agents" / "skills", Path(workspace) / ".claude" / "skills",
                  Path(workspace) / ".opencode" / "skills", home / ".agents" / "skills",
-                 home / ".claude" / "skills", Path(ep.ENGINE_ROOT) / "skills"]
+                 home / ".claude" / "skills", home / ".codex" / "skills", Path(ep.ENGINE_ROOT) / "skills"]
+        roots += [Path(path) for _id, path in ep.library_roots(str(workspace))]
         return target.is_file() and any(target.is_relative_to(root.resolve()) for root in roots if root.exists())
     except (OSError, ValueError, RuntimeError):
         return False

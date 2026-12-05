@@ -404,6 +404,16 @@ pub fn activate(_guard: &Guard, mut cfg: Config, version: &str, staged: Option<&
         return Err(format!("version {version} is recorded but missing: {}", source_dir.display()));
     }
     verify_dir(&source_dir, version)?;
+    if staged.is_some() {
+        // A new version must prove itself before anything on disk changes; rollback and recover never run this
+        // so they cannot be blocked by a damaged candidate.
+        let active = cfg
+            .active_version
+            .as_ref()
+            .and_then(|a| cfg.versions.iter().find(|v| &v.version == a))
+            .map(|v| PathBuf::from(&v.dir));
+        preflight(active.as_deref(), &source_dir)?;
+    }
     let plugins = plan_plugins(&cfg, version, &source_dir, &final_dir)?;
 
     // Moves. Read the directory rather than the config: an unrecorded leftover
@@ -570,6 +580,83 @@ fn apply(
         return Err("config.json does not name the activated version".into());
     }
     checkpoint("verify")
+}
+
+/// Components the active version ships that a candidate must also ship.
+const COMPONENTS: [&str; 4] = [
+    "runtime/python/python.exe",
+    "engine/nexus/desktop/EOS.Nexus.exe",
+    "engine/nexus/observer.py",
+    "engine/nexus/runtime.sha256",
+];
+
+pub fn missing_components(active: Option<&Path>, candidate: &Path) -> Vec<String> {
+    active
+        .map(|a| {
+            COMPONENTS
+                .iter()
+                .filter(|c| a.join(c).is_file() && !candidate.join(c).is_file())
+                .map(|c| c.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Import the hook modules with the candidate's own interpreter, bounded in time.
+pub fn smoke(candidate: &Path) -> Result<(), String> {
+    let python = candidate.join("runtime/python/python.exe");
+    if !python.is_file() {
+        return Ok(());
+    }
+    let tools = candidate.join("engine").join("tools");
+    let code = format!(
+        "import sys; sys.path.insert(0, r'{}'); import host_guard, eos_host_hooks, nexus_event, skill_usage",
+        tools.display()
+    );
+    let mut command = std::process::Command::new(&python);
+    command
+        .args(["-I", "-c", &code])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command.spawn().map_err(|e| format!("candidate interpreter does not start: {e}"))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                let mut text = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = err.read_to_string(&mut text);
+                }
+                let tail: String = text.lines().last().unwrap_or("").chars().take(160).collect();
+                return Err(format!("candidate hook modules do not import: {tail}"));
+            }
+            Ok(None) if started.elapsed().as_secs() < 60 => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                return Err("candidate smoke test timed out".into());
+            }
+            Err(e) => return Err(format!("candidate smoke test failed: {e}")),
+        }
+    }
+}
+
+pub fn preflight(active: Option<&Path>, candidate: &Path) -> Result<(), String> {
+    let missing = missing_components(active, candidate);
+    if !missing.is_empty() {
+        return Err(format!(
+            "the candidate lacks components the active version has ({}); nothing was changed",
+            missing.join(", ")
+        ));
+    }
+    smoke(candidate)
 }
 
 fn verify_dir(dir: &Path, version: &str) -> Result<(), String> {
@@ -932,5 +1019,59 @@ mod tests {
         let _h = home();
         let _held = begin().unwrap();
         assert!(begin().err().unwrap().contains("another EOS version change"));
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("eos-pre-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn touch(base: &Path, rel: &str) {
+        let p = base.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, b"x").unwrap();
+    }
+
+    #[test]
+    fn a_candidate_missing_a_shipped_component_is_refused() {
+        let active = dir("active");
+        let candidate = dir("candidate");
+        for rel in COMPONENTS {
+            touch(&active, rel);
+        }
+        assert_eq!(missing_components(Some(&active), &candidate).len(), COMPONENTS.len());
+        touch(&candidate, "runtime/python/python.exe");
+        let missing = missing_components(Some(&active), &candidate);
+        assert!(!missing.iter().any(|m| m.contains("python.exe")));
+        assert!(missing.iter().any(|m| m.contains("EOS.Nexus.exe")));
+        assert!(preflight(Some(&active), &candidate).unwrap_err().contains("nothing was changed"));
+        assert!(missing_components(None, &candidate).is_empty());
+        for rel in COMPONENTS {
+            touch(&candidate, rel);
+        }
+        assert!(missing_components(Some(&active), &candidate).is_empty());
+    }
+
+    #[test]
+    fn a_system_mode_candidate_skips_the_interpreter_smoke() {
+        let candidate = dir("system");
+        assert!(smoke(&candidate).is_ok());
+    }
+
+    #[test]
+    fn an_interpreter_that_cannot_import_the_hooks_is_refused() {
+        let candidate = dir("broken");
+        let python = candidate.join("runtime/python/python.exe");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::copy(std::env::current_exe().unwrap(), &python).unwrap();
+        fs::create_dir_all(candidate.join("engine/tools")).unwrap();
+        assert!(smoke(&candidate).is_err());
     }
 }

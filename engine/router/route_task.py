@@ -838,8 +838,9 @@ def main():
         matched = hits[0].split(":", 1)[1].replace(",", " ").split()
         if len([part for part in re.split(r"[-_]", name) if part]) >= 3 and len(set(matched)) < 2:
             continue
+        corroborated = any(str(reason).startswith("description match:") for reason in row.get("reasons") or [])
         distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
-                       if len(word) >= 5 and word not in generic]
+                       if word not in generic and (len(word) >= 5 or (len(word) >= 3 and corroborated))]
         if distinctive:
             primary.append(name)
             selection_reasons[name] = "task-relevance"

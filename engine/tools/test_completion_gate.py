@@ -83,9 +83,9 @@ class StopHook(unittest.TestCase):
             hooks.stop("claude")
         return out.getvalue()
 
-    def test_blocks_with_decision_json(self):
+    def test_open_items_never_produce_a_decision(self):
         out = self.run_stop({"hook_event_name": "Stop", "session_id": "s1"}, objective())
-        self.assertEqual(json.loads(out)["decision"], "block")
+        self.assertEqual(out, "")
 
     def test_stop_hook_active_never_loops(self):
         out = self.run_stop({"hook_event_name": "Stop", "stop_hook_active": True}, objective())
@@ -220,7 +220,7 @@ class Resilience(unittest.TestCase):
             result = subprocess.run([sys.executable, "-B", str(Path(hooks.__file__)), "stop", "claude"],
                                     input=event.encode(), capture_output=True, env=env, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr.decode()[:300])
-            self.assertEqual(json.loads(result.stdout)["decision"], "block")
+            self.assertEqual(result.stdout, b"")
             repeat = json.dumps({"hook_event_name": "Stop", "session_id": "s1", "cwd": root,
                                  "stop_hook_active": True, "last_assistant_message": "m"})
             for _ in range(2):

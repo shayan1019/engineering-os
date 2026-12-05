@@ -222,5 +222,11 @@ class HostGuard(unittest.TestCase):
         self.assertIn(self.call("local_shell", {"command": trick}, host="codex")[0], ("ask", "deny"), trick)
 
 
+class MissingWorkspace(unittest.TestCase):
+    def test_a_workspace_that_no_longer_exists_does_not_crash_or_lock_the_guard(self):
+        import host_guard
+        self.assertEqual(host_guard.foreign_owner("C:/definitely/not/here/workspace", "s1"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,7 +160,7 @@ class ObserverStreamTest(StreamFixture):
         snap = self.observer.scan(self.now)
         self.assertEqual(snap['mode'], 'live')
         self.assertEqual({row['status'] for row in snap['events'] if row['family'] == 'skill'},
-                         {'SELECTED', 'LOADED', 'IN_USE', 'COMPLETED'})
+                         {'RECOMMENDED', 'LOADED', 'IN_USE', 'COMPLETED'})
         denied = next(row for row in snap['events'] if row['family'] == 'security')
         self.assertEqual(denied['verdict'], 'DENY')
         model = next(row for row in snap['events'] if row['family'] == 'model')
@@ -196,7 +196,7 @@ class ObserverStreamTest(StreamFixture):
             self.row('gate.verified', 'c-verified', verdict='PASS', artifact_sha256='a' * 64),
         ]))
         snap = self.observer.scan(self.now)
-        self.assertEqual([row['status'] for row in snap['events']], ['SELECTED', 'LOADED', 'OBSERVED', 'REPORTED_PASS'])
+        self.assertEqual([row['status'] for row in snap['events']], ['RECOMMENDED', 'LOADED', 'OBSERVED', 'REPORTED_PASS'])
         self.assertEqual(snap['events'][-1]['artifact_sha256'], 'a' * 64)
 
     def test_future_receipt_cannot_establish_live(self):
@@ -406,7 +406,7 @@ class MissionControlContractTest(StreamFixture):
         ]))
         stats = self.stats(self.observer.scan(self.now))
         by_id = {row['id']: row for row in stats['skills']}
-        self.assertEqual(by_id['code-quality']['state'], 'SELECTED')
+        self.assertEqual(by_id['code-quality']['state'], 'RECOMMENDED')
         self.assertNotIn('loaded', by_id['code-quality'])
         self.assertEqual(by_id['code-quality']['selected']['reason'], 'routing-map')
         self.assertEqual(by_id['code-quality']['selected']['task'], 'review-task')
@@ -414,7 +414,7 @@ class MissionControlContractTest(StreamFixture):
         self.assertEqual(by_id['other-skill']['loaded']['mechanism'], 'native-skill-tool')
         self.assertEqual(by_id['bad-skill']['failure'], 'not-installed')
         self.assertEqual(by_id['broken-skill']['failure'], 'not-reported')
-        self.assertEqual(stats['skillCounts'], {'SELECTED': 1, 'LOADED': 1, 'REJECTED': 1, 'FAILED': 1})
+        self.assertEqual(stats['skillCounts'], {'RECOMMENDED': 1, 'LOADED': 1, 'REJECTED': 1, 'FAILED': 1})
         self.assertEqual(stats['skillTally'], {'selected': 2, 'loaded': 1, 'used': 0, 'completed': 0})
         self.assertEqual(stats['skillTotal'], 4)
         self.assertEqual([row['id'] for row in stats['skills']][:2], ['code-quality', 'other-skill'])

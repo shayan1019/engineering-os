@@ -159,7 +159,13 @@ def catalog_cover(task: str, workspace: str) -> dict:
     ranked = skill_index.resolve(task, "", 3)
     chosen = ranked.get("chosen") if isinstance(ranked, dict) else None
     top = (chosen or [{}])[0] if chosen else {}
-    return {"covered": bool(top) and float(top.get("score") or 0) >= COVER_SCORE,
+    reasons = [str(r) for r in top.get("reasons") or []]
+    hit = {w.strip() for r in reasons if r.startswith(("name match:", "description match:"))
+           for w in r.split(":", 1)[1].split(",") if w.strip()}
+    key = {w for w in words(task) if w not in skill_index.FILLER_WORDS and len(w) >= 4}
+    # One shared word ("versioning", "optimize") is not coverage: the skill must speak to at least half of what the task names.
+    strong = any(r.startswith("task domain:") for r in reasons) or (bool(key) and len(hit & key) * 2 >= len(key))
+    return {"covered": bool(top) and float(top.get("score") or 0) >= COVER_SCORE and strong,
             "best": top.get("name"), "score": top.get("score")}
 
 
@@ -1169,7 +1175,7 @@ def main() -> int:
     common.add_argument("--workspace", default=os.environ.get("EOS_WORKSPACE") or os.getcwd())
     common.add_argument("--session", default="")
     p = sub.add_parser("need", parents=[common]); p.add_argument("--task", required=True)
-    p = sub.add_parser("search", parents=[common]); p.add_argument("--query", required=True)
+    p = sub.add_parser("search", parents=[common]); p.add_argument("--query", required=True); p.add_argument("--repo", action="append", default=[])
     p = sub.add_parser("auto", parents=[common]); p.add_argument("--task", default=""); p.add_argument("--task-stdin", action="store_true"); p.add_argument("--job", default="")
     p.add_argument("--repo", action="append", default=[])
     p = sub.add_parser("fetch", parents=[common]); p.add_argument("--repo", required=True)

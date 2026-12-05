@@ -629,7 +629,7 @@ def prompt(host):
     if signal.get("active"):
         lines.append("methodology depth: fable-5-1 active" + (f" ({_line(signal.get('reason'), 60)})" if signal.get("reason") else ""))
     if names:
-        lines.append("task skills (invoke the Skill tool for each one the work needs; a skill counts as loaded only after that call): " + ", ".join(names))
+        lines.append("recommended skills (advice only; use the ones the work needs with the Skill tool, ignore the rest): " + ", ".join(names))
     try:
         record_user_approval(root, task, session_key)
     except Exception:  # noqa: BLE001 - a hook must not crash the prompt
@@ -954,8 +954,8 @@ def stream_events(root, host, session):
 
 
 def skill_load_gap(root, host, session):
-    """Skills selected for the latest prompt that were neither loaded, used nor skipped with a reason, and
-    whether the model was already asked once for this prompt. Selection alone proves nothing."""
+    """Skills recommended for the latest prompt that were neither loaded nor used, and whether this was
+    already observed for the prompt. A recommendation is advice: this feeds telemetry, never a gate."""
     events = stream_events(root, host, session)
     start = max((i for i, e in enumerate(events) if e.get("kind") == "query.routed"), default=-1)
     window = events[start + 1:]
@@ -967,7 +967,7 @@ def skill_load_gap(root, host, session):
             selected.append(name)
     handled = {str(e.get("skill") or "").split(":")[-1] for e in window if e.get("kind") in ("skill.loaded", "skill.used", "skill.completed",
                                                                      "skill.unavailable", "skill.failed")}
-    asked = any(e.get("kind") == "skill.load_requested" for e in window)
+    asked = any(e.get("kind") == "skill.not_used" for e in window)
     try:
         folder = Path(root) / ".agents" / "evidence" / "skills"
         for item in sorted(folder.glob("*.jsonl"), key=lambda f: f.stat().st_mtime)[-6:]:
@@ -983,24 +983,15 @@ def skill_load_gap(root, host, session):
     return [n for n in selected if n not in handled][:SKILL_GATE_CAP], asked
 
 
-def skill_gate_reason(missing, root):
-    launcher = os.path.join(str(ep.EOS_HOME), "bin", "eos.exe" if os.name == "nt" else "eos").replace("\\", "/")
-    names = ", ".join(missing)
-    return ("EOS skill gate: the skills selected for this request were not loaded: " + names + ". Selection is not use. "
-            "Call the Skill tool for each one the work needs and apply it, then finish. If the Skill tool answers "
-            "unknown skill, Read that skill's SKILL.md (under .agents/skills/<name>/ in this project) instead. "
-            "For one that does not apply, run: "
-            f'"{launcher}" skills skipped --skill <name> --reason "<why it does not apply>". '
-            "This check runs once per request.")
-
-
 def datetime_now():
     from datetime import datetime, timezone  # noqa: PLC0415
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def stop(host):
-    """Stop hook. Fails open on any problem. A continuation repeats only while it makes progress."""
+    """Stop hook: a non-blocking event collector. It records what it observed (skills recommended but not
+    used, objective items still open) for NEXUS and never returns a decision, a reason or a continuation, so
+    it cannot hold back the agent's answer. Fails silent on any problem."""
     raw = sys.stdin.buffer.read(nexus_event.MAX_HOOK_BYTES + 1)
     if len(raw) > nexus_event.MAX_HOOK_BYTES:
         return
@@ -1009,61 +1000,21 @@ def stop(host):
         if not isinstance(event, dict) or event.get("hook_event_name") != "Stop":
             return
         root = nexus_event.hook_workspace(event)
-        if root is None:
+        quiet = nexus_event.opaque(event.get("session_id"))
+        if root is None or not quiet:
             return
-        # The record names its owner, so the session finds its objective without resolving a project
-        # from a working directory (a hub root is not itself a project).
-        project, objective = owned_objective(root, event.get("session_id"))
-        skill_block = ""
-        try:
-            quiet = nexus_event.opaque(event.get("session_id"))
-            if quiet and not event.get("stop_hook_active"):
-                missing, asked = skill_load_gap(root, host, event.get("session_id"))
-                if missing and not asked:
-                    # Block only when the once-per-request marker was really written; a failed write must not
-                    # leave an unbounded block.
-                    failed = nexus_event.emit(root, f"{host}-{quiet}", host, "skill.load_requested",
-                                              reason="selected-not-loaded")
-                    skill_block = "" if failed else skill_gate_reason(missing, root)
-        except Exception:  # noqa: BLE001 - the skill check never blocks the turn on its own failure
-            skill_block = ""
-        if skill_block:
-            print(json.dumps({"decision": "block", "reason": skill_block}), flush=True)
-            return
-        if not objective:
-            if OBJECTIVE_ERRORS:
-                # A broken record disables the gate; say so instead of passing silently.
-                quiet = nexus_event.opaque(event.get("session_id"))
-                if quiet:
-                    nexus_event.emit(root, f"{host}-{quiet}", host, "completion.gate_unavailable")
-                print(json.dumps({"systemMessage": "EOS completion gate unavailable: "
-                                  + "; ".join(OBJECTIVE_ERRORS[:2])}), flush=True)
-            return
-        last = ""
-        try:
-            import host_guard  # noqa: PLC0415
-            last = host_guard.task_for(str(event.get("session_id") or ""))
-        except (OSError, ImportError):
-            pass
-        reason, verdict = gate_decision(root, project, objective, event.get("session_id"), event, last, host)
-    except Exception:  # noqa: BLE001 - a gate that cannot decide must let the turn end
+        stream = f"{host}-{quiet}"
+        missing, noted = skill_load_gap(root, host, event.get("session_id"))
+        if missing and not noted:
+            for name in missing:
+                nexus_event.emit(root, stream, host, "skill.not_used", skill=name, reason="recommended-not-used")
+        _project, objective = owned_objective(root, event.get("session_id"))
+        if objective:
+            pending = [item for item in (objective.get("items") or []) if isinstance(item, dict) and not item.get("done")]
+            if pending:
+                nexus_event.emit(root, stream, host, "completion.pending", reason=f"{len(pending)}-items-open")
+    except Exception:  # noqa: BLE001 - an observer must never disturb the turn
         return
-    session = nexus_event.opaque(event.get("session_id"))
-    if verdict == "stalled" and session:
-        nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_stalled")
-    if session and LAST_DECISION.get("specialist"):
-        nexus_event.emit(root, f"{host}-{session}", host, "ceo.decision", agent=LAST_DECISION["specialist"],
-                         reason=LAST_DECISION.get("klass", "no_progress").replace("_", "-"))
-    if session and LAST_DECISION.get("delegation") in ("ran", "ignored"):
-        nexus_event.emit(root, f"{host}-{session}", host,
-                         "ceo.delegation_ran" if LAST_DECISION["delegation"] == "ran" else "ceo.delegation_ignored")
-    if verdict == "unavailable" and session:
-        nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_unavailable")
-    if verdict != "block":
-        return
-    print(json.dumps({"decision": "block", "reason": reason}), flush=True)
-    if session:
-        nexus_event.emit(root, f"{host}-{session}", host, "completion.gate_blocked")
 
 
 def intent(host):

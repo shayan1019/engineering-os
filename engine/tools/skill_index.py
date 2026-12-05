@@ -168,6 +168,8 @@ SOURCES = _dedupe_sources([
     ("global-opencode", os.path.join(HOME, ".config", "opencode", "skills"), "global"),
     ("global-claude", os.path.join(HOME, ".claude", "skills"), "global"),
 ])
+SOURCES = _dedupe_sources(SOURCES + [("global-codex", os.path.join(HOME, ".codex", "skills"), "global")]
+                          + [(sid, path, "library") for sid, path in ep.library_roots(WORKSPACE)])
 if os.path.isdir(os.path.join(ep.ENGINE_ROOT, "skills")):
     SOURCES = _dedupe_sources(SOURCES + [("engine", os.path.join(ep.ENGINE_ROOT, "skills"), "engine")])
 
@@ -175,7 +177,7 @@ if os.path.isdir(os.path.join(ep.ENGINE_ROOT, "skills")):
 # .claude/skills is a generated mirror; .opencode/skills is a project-local override.
 # Runtime load order is verified separately; this ordering is for EOS reporting.
 PRECEDENCE = {"project-agents": 0, "project-opencode": 1, "project-claude": 2,
-              "global-opencode": 3, "global-agents": 4, "global-claude": 5}
+              "global-opencode": 3, "global-agents": 4, "global-claude": 5, "global-codex": 6}
 
 
 def sha256_file(path: str) -> str:
@@ -267,6 +269,8 @@ def collect_entries():
                 continue
             fm, _body = parse_frontmatter(text)
             meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
+            if scope == "library" and "private" in (str(fm.get("visibility", "")) + str(meta.get("visibility", ""))).lower():
+                continue
             name = str(fm.get("name") or dir_name).strip()
             curated = known.get(name, {})
             domains = split_list(meta.get("domains") or meta.get("domain") or fm.get("domains"))
@@ -509,7 +513,7 @@ def score(entry, task_tokens, project_domains, preferred, name_dupes):
     if entry["name"] in preferred:
         s += 2.0
         reasons.append("project preferred skill")
-    name_hits = [t for t in tokens(entry["name"]) if t in task_tokens]
+    name_hits = [t for t in tokens(entry["name"]) if t in task_tokens and t not in FILLER_WORDS]
     if name_hits:
         s += 2.0 * len(name_hits)
         reasons.append(f"name match: {', '.join(sorted(name_hits))}")

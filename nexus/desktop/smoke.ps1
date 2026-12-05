@@ -236,7 +236,7 @@ if ($m.gates -notmatch 'UNVERIFIED') { throw 'Gate panel does not separate unver
 if ($m.skillRows -lt 1 -or $m.skillHeader -notmatch 'selected 2' -or $m.skillHeader -notmatch 'loaded 1' -or $m.skillHeader -notmatch 'showing') {
     throw "Skill Intelligence header is inconsistent: $($m.skillHeader)"
 }
-if ($m.skillTop[0] -notmatch '^LOADED\s+EOS Unified Engineering Discipline' -or $m.skillTop[1] -notmatch '^SELECTED\s+code-quality') {
+if ($m.skillTop[0] -notmatch '^LOADED\s+EOS Unified Engineering Discipline' -or $m.skillTop[1] -notmatch '^RECOMMENDED\s+code-quality') {
     throw "Loaded and selected skills are not pinned on top: $($m.skillTop -join ' / ')"
 }
 if ($m.skillProbe.searchRows -ne 1) { throw 'Skill search did not narrow the list.' }

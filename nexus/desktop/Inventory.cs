@@ -203,8 +203,9 @@ namespace Eos.Nexus
             {
                 case "IN_USE": return 0;
                 case "LOADED": return 1;
-                case "SELECTED": return 2;
+                case "RECOMMENDED": return 2;
                 case "COMPLETED": return 3;
+                case "NOT_USED": return 3;
                 case "FAILED": return 4;
                 case "REJECTED": return 5;
                 case "UNAVAILABLE": return 6;
@@ -257,7 +258,7 @@ namespace Eos.Nexus
             {
                 if (!scope.Available) return null;
                 if (scope.Single) return Wire.Count(Wire.Map(Wire.Get(scope.Sessions[0].Stats, "skillTally")), key);
-                return union.Values.Count(x => key == "selected" ? x.WasSelected || x.State == "SELECTED"
+                return union.Values.Count(x => key == "selected" ? x.WasSelected || x.State == "RECOMMENDED"
                     : key == "loaded" ? x.WasLoaded : key == "used" ? x.State == "IN_USE" || x.State == "COMPLETED"
                     : x.State == "COMPLETED");
             };
@@ -419,8 +420,8 @@ namespace Eos.Nexus
         private static string DetailSkills(Snapshot snapshot, ScopeInfo scope, CardData card, Func<string, string, string> t)
         {
             var sb = new StringBuilder(Header(card, scope, t));
-            sb.AppendLine(t("Selected is a router/host choice. LOADED, IN_USE and COMPLETED require host evidence.",
-                "SELECTED yönlendirici/host seçimidir. LOADED, IN_USE ve COMPLETED host kanıtı gerektirir."));
+            sb.AppendLine(t("RECOMMENDED is advice from the router. LOADED, IN_USE and COMPLETED require host evidence; NOT_USED is an observation, not an error.",
+                "RECOMMENDED yönlendirici önerisidir. LOADED, IN_USE ve COMPLETED host kanıtı gerektirir; NOT_USED hata değil gözlemdir."));
             var counters = Wire.Map(Wire.Get(Wire.Map(Wire.Get(snapshot.Registries, "SKILL_INDEX")), "counters"));
             if (counters != null && Wire.Count(counters, "entries") != null)
             {
@@ -653,9 +654,9 @@ namespace Eos.Nexus
 
     internal sealed class SkillModel
     {
-        internal static readonly string[] Filters = { "ALL", "DISCOVERED", "SELECTED", "LOADED", "IN_USE", "COMPLETED",
+        internal static readonly string[] Filters = { "ALL", "DISCOVERED", "RECOMMENDED", "LOADED", "IN_USE", "NOT_USED", "COMPLETED",
             "REJECTED", "FAILED", "UNAVAILABLE", "UNKNOWN" };
-        private static readonly string[] Known = { "DISCOVERED", "SELECTED", "LOADED", "IN_USE", "COMPLETED", "REJECTED",
+        private static readonly string[] Known = { "DISCOVERED", "RECOMMENDED", "LOADED", "IN_USE", "NOT_USED", "COMPLETED", "REJECTED",
             "FAILED", "UNAVAILABLE" };
         internal readonly List<SkillItem> Items = new List<SkillItem>();
         internal string Label = "", Mode = "session";
@@ -707,13 +708,13 @@ namespace Eos.Nexus
                     Source = meta == null ? "UNKNOWN" : meta[1],
                     Scope = meta == null ? "UNKNOWN" : meta[2], Revision = meta == null || meta[3].Length == 0 ? "UNKNOWN" : meta[3],
                     Observed = seen };
-                item.Pinned = state == "SELECTED" || state == "LOADED" || state == "IN_USE";
+                item.Pinned = state == "RECOMMENDED" || state == "LOADED" || state == "IN_USE";
                 model.Items.Add(item);
             }
             model.Items.Sort(Compare);
             if (kind != "catalog")
             {
-                model.Selected = model.Items.Count(x => x.Observed != null && (x.Observed.WasSelected || x.State == "SELECTED"));
+                model.Selected = model.Items.Count(x => x.Observed != null && (x.Observed.WasSelected || x.State == "RECOMMENDED"));
                 model.Loaded = model.Items.Count(x => x.Observed != null && x.Observed.WasLoaded);
                 model.InUse = model.Items.Count(x => x.State == "IN_USE" || x.State == "COMPLETED");
                 model.Completed = model.Items.Count(x => x.State == "COMPLETED");
@@ -727,8 +728,9 @@ namespace Eos.Nexus
             {
                 case "IN_USE": return 0;
                 case "LOADED": return 1;
-                case "SELECTED": return 2;
+                case "RECOMMENDED": return 2;
                 case "COMPLETED": return 3;
+                case "NOT_USED": return 3;
                 case "FAILED": return 4;
                 case "REJECTED": return 5;
                 case "UNAVAILABLE": return 6;

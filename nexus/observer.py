@@ -50,7 +50,7 @@ EVENT_STATES = {
     "session.resumed": "ACTIVE", "session.idle": "IDLE", "session.ended": "COMPLETED",
     "agent.selected": "SELECTED", "agent.started": "ACTIVE", "agent.completed": "COMPLETED",
     "agent.failed": "FAILED", "agent.denied": "DENIED", "agent.stopped": "STOPPED",
-    "skill.discovered": "DISCOVERED", "skill.selected": "SELECTED",
+    "skill.discovered": "DISCOVERED", "skill.selected": "RECOMMENDED", "skill.not_used": "NOT_USED",
     "skill.loaded": "LOADED", "skill.used": "IN_USE", "skill.completed": "COMPLETED",
     "skill.rejected": "REJECTED", "skill.unavailable": "UNAVAILABLE", "skill.failed": "FAILED",
     "tool.started": "ACTIVE", "tool.completed": "COMPLETED", "tool.failed": "FAILED",
@@ -922,7 +922,7 @@ def update_stats(stats: dict, event: dict) -> None:
             row["state"] = "RUNNING"
 
 
-PINNED = {"SELECTED": 0, "IN_USE": 1, "LOADED": 2}
+PINNED = {"SELECTED": 0, "RECOMMENDED": 0, "IN_USE": 1, "LOADED": 2}
 
 
 def gate_matches(digest: object, known: dict) -> bool:

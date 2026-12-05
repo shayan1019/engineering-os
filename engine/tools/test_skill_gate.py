@@ -1,4 +1,4 @@
-"""Selected is not loaded: the Stop hook asks once per request for skills that were neither loaded nor skipped."""
+"""Skills are advice: the Stop hook only observes, it never blocks, continues or demands evidence."""
 import json
 import sys
 import tempfile
@@ -57,20 +57,12 @@ class SkillGate(unittest.TestCase):
               [{"verdict": "SKIPPED", "skill": "tdd", "reason": "x", "ts": "2026-12-05T09:00:00Z"}])
         self.assertIn("tdd", hooks.skill_load_gap(self.root, "claude", "s")[0])
 
-    def test_asked_once_is_remembered_for_this_request_only(self):
-        self.rows({"kind": "skill.load_requested"})
+    def test_observation_is_remembered_for_this_request_only(self):
+        self.rows({"kind": "skill.not_used"})
         self.assertTrue(hooks.skill_load_gap(self.root, "claude", "s")[1])
-        write(self.stream, [{"kind": "skill.load_requested"}, {"kind": "query.routed"},
+        write(self.stream, [{"kind": "skill.not_used"}, {"kind": "query.routed"},
                             {"kind": "skill.selected", "skill": "tdd"}])
         self.assertFalse(hooks.skill_load_gap(self.root, "claude", "s")[1])
-
-    def test_reason_names_skills_and_the_skip_command(self):
-        text = hooks.skill_gate_reason(["tdd"], self.root)
-        self.assertIn("tdd", text)
-        self.assertIn("skills skipped", text)
-        self.assertNotIn("versions", text)
-        self.assertIn("Read that skill's SKILL.md", text)
-        self.assertIn("once per request", text)
 
 
 class ReadFallback(unittest.TestCase):
@@ -140,6 +132,59 @@ class UsageScope(unittest.TestCase):
                 self.assertEqual(skill_usage.scope_problem(ok), "")
                 self.assertIn("--workspace", skill_usage.scope_problem(argparse.Namespace(workspace=other, path="")))
                 self.assertIn("--path", skill_usage.scope_problem(argparse.Namespace(workspace="", path=str(stray))))
+
+
+class StopNeverBlocks(unittest.TestCase):
+    """Regression 01-04: recommended skills not used, missing skill file, open ledger items, broken records."""
+
+    def run_stop(self, rows, objective=None, payload_extra=None, fail_owned=False):
+        import io
+        import nexus_event
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as ws:
+            stream = Path(ws) / "claude-x.jsonl"
+            write(stream, rows)
+            payload = {"hook_event_name": "Stop", "session_id": "abc", "cwd": ws}
+            payload.update(payload_extra or {})
+            def owned(root, session):
+                if fail_owned:
+                    raise RuntimeError("broken ledger")
+                return ("p", objective)
+            buffer = io.StringIO()
+            with mock.patch.object(nexus_event.ep, "EOS_HOME", home),                  mock.patch.object(nexus_event, "hook_workspace", lambda p: Path(ws)),                  mock.patch.object(hooks, "events_file", lambda r, h, s: [str(stream)]),                  mock.patch.object(hooks, "owned_objective", owned),                  mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(json.dumps(payload).encode()))),                  redirect_stdout(buffer):
+                hooks.stop("claude")
+            seen = [json.loads(l) for f in Path(home).rglob("claude-*.jsonl") for l in f.read_text().splitlines()]
+        return buffer.getvalue(), seen
+
+    ROWS = [{"kind": "query.routed", "ts": "2026-12-05T10:00:00.000Z"}] + [
+        {"kind": "skill.selected", "skill": n} for n in ("confidence", "critical", "research", "tradingview")]
+
+    def test_four_recommended_skills_none_loaded_never_blocks_and_is_observed(self):
+        out, seen = self.run_stop(self.ROWS)
+        self.assertEqual(out, "")
+        self.assertEqual(sorted(e["skill"] for e in seen if e["kind"] == "skill.not_used"),
+                         ["confidence", "critical", "research", "tradingview"])
+
+    def test_one_used_skill_leaves_the_rest_optional(self):
+        out, seen = self.run_stop(self.ROWS + [{"kind": "skill.loaded", "skill": "research"}])
+        self.assertEqual(out, "")
+        self.assertNotIn("research", [e.get("skill") for e in seen if e["kind"] == "skill.not_used"])
+
+    def test_open_ledger_items_stay_visible_but_never_block(self):
+        objective = {"items": [{"text": "a", "done": False}, {"text": "b", "done": True}]}
+        out, seen = self.run_stop(self.ROWS, objective=objective, payload_extra={"stop_hook_active": False})
+        self.assertEqual(out, "")
+        self.assertIn("1-items-open", [e.get("reason") for e in seen if e["kind"] == "completion.pending"])
+
+    def test_a_broken_record_or_stream_never_blocks_or_prints(self):
+        self.assertEqual(self.run_stop(self.ROWS, fail_owned=True)[0], "")
+        self.assertEqual(self.run_stop([])[0], "")
+
+    def test_the_stop_hook_source_contains_no_block_decision(self):
+        source = Path(hooks.__file__).read_text(encoding="utf-8")
+        body = source[source.index("def stop(host):"):source.index("def intent(host):")]
+        self.assertNotIn('"decision"', body)
+        self.assertNotIn("block", body.replace("non-blocking", "").replace("never block", ""))
 
 
 if __name__ == "__main__":

@@ -231,7 +231,8 @@ def skill_roots(workspace: str) -> list:
     home = os.path.expanduser("~")
     return [os.path.join(workspace, ".agents", "skills"), os.path.join(workspace, ".claude", "skills"),
             os.path.join(workspace, ".opencode", "skills"), os.path.join(home, ".agents", "skills"),
-            os.path.join(home, ".claude", "skills"), os.path.join(ep.ENGINE_ROOT, "skills")]
+            os.path.join(home, ".claude", "skills"), os.path.join(home, ".codex", "skills"),
+            os.path.join(ep.ENGINE_ROOT, "skills")] + [path for _id, path in ep.library_roots(workspace)]
 
 
 def inside(path: str, root: str) -> bool:

@@ -875,10 +875,10 @@ function noteSpoken(event) {
 }
 const CONTINUE_SESSION_CAP = 12
 
-// On by default: the decision is bounded (two idle rounds without progress, twelve continuations a
-// session, never after a user abort) and was exercised against a real OpenCode server. `0` switches it off.
+// Off by default. EOS observes the end of a turn and never asks the agent to continue; the engine's Stop
+// collector returns no decision. `1` re-enables the legacy continuation loop for the plugin's own tests only.
 function continuationEnabled() {
-  return process.env.EOS_OPENCODE_CONTINUE !== "0"
+  return process.env.EOS_OPENCODE_CONTINUE === "1"
 }
 
 // The user's own message authorises the work it asks for. Claude Code and Codex record that in their prompt

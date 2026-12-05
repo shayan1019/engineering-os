@@ -187,3 +187,20 @@ Heartbeat gap maximum 254 ms is the 250 ms timer, not a freeze. The disconnected
 | Data-analysis, long-running-task, recovery and missing-skill acquisition scenarios as real model runs | NOT_PROVEN |
 | Headless runs could not execute tests (permission prompts), so p1/p2/p4 verification was static | Host limitation |
 | A new project has an empty skill catalog until skills are placed in its `.agents/skills` | Design: the catalog is per workspace |
+
+## rc.51–rc.55: non-blocking reform (2026-12-05)
+
+Skills are advice. The Stop hook only observes: it writes `skill.not_used` / `completion.pending` telemetry and never prints a decision, continues a turn or demands evidence. OpenCode continuation is off unless `EOS_OPENCODE_CONTINUE=1`.
+
+| Item | Result | Evidence |
+|---|---|---|
+| Stop hook never blocks (4 recommended skills unused, open ledger, broken record) | PASS | `test_skill_gate.py` StopNeverBlocks, `test_completion_gate.py` |
+| Activation preflight refuses a candidate without NEXUS/runtime; install keeps last healthy version | PASS | `eos install` BLOCKED on a stripped candidate; cargo 25/25 |
+| rc.55 installed, `doctor --product` PRODUCT READY | PASS | `eos version` = 1.0.10-rc.55 |
+| Real Claude session, empty new project, library skills discovered without copying | PASS | p5: fixed bug, no Stop-hook text, events recorded |
+| Real OpenCode session | PASS | fixed `app/calc.py`, test ok |
+| Skill in another registered folder (scenario B) | PASS after router fix | description-corroborated short names now selected |
+| Skill missing locally, acquired from internet (scenario C) | PARTIAL | search/fetch/vet ran against openai/plugins; verdict NEEDS_APPROVAL (license not verified); not installed without approval |
+| Real Codex session | NOT_PROVEN | account usage limit reached |
+| Guard crash on a vanished workspace path | FIXED | `test_host_guard.py` MissingWorkspace |
+| Remote CI, A–J matrix remainder, resume/compaction, NEXUS low-resource smoke root cause | NOT_PROVEN | not run |

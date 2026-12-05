@@ -308,6 +308,44 @@ STATE_DIR = os.path.join(EOS_HOME, "state")
 USER_EVIDENCE = os.path.join(EOS_HOME, "evidence")
 
 
+def library_roots(current: str = "") -> list:
+    """Skill folders of the user's other registered workspaces, as (id, path), for every project to discover.
+
+    One contract for the index, the router, hook evidence and host activation. `EOS_HOME/library.json`
+    ({"roots": [...]}) replaces the automatic list; an empty list turns sharing off. Only the folder is
+    listed: nothing is copied, and a skill marked `visibility: private` is skipped by the index."""
+    import json  # noqa: PLC0415
+    home = EOS_HOME
+    here = os.path.normcase(os.path.realpath(current)) if current else ""
+    found = []
+    try:
+        with open(os.path.join(home, "library.json"), encoding="utf-8-sig") as handle:
+            declared = json.load(handle).get("roots")
+    except (OSError, ValueError, AttributeError):
+        declared = None
+    if isinstance(declared, list):
+        paths = [str(p) for p in declared if isinstance(p, str)]
+    else:
+        paths = []
+        try:
+            with open(os.path.join(home, "workspaces.json"), encoding="utf-8-sig") as handle:
+                for item in json.load(handle).get("workspaces", [])[:256]:
+                    if isinstance(item, dict) and not item.get("missing") and isinstance(item.get("path"), str):
+                        paths.append(os.path.join(item["path"], ".agents", "skills"))
+        except (OSError, ValueError, AttributeError):
+            pass
+    seen = set()
+    for path in paths:
+        if not os.path.isabs(path) or not os.path.isdir(path):
+            continue
+        real = os.path.normcase(os.path.realpath(path))
+        if real in seen or (here and real.startswith(os.path.join(here, ".agents") + os.sep)):
+            continue
+        seen.add(real)
+        found.append(("library-%d" % len(found), path))
+    return found
+
+
 def evidence_dir(name: str, legacy_rel: str) -> str:
     override = os.environ.get("EOS_EVIDENCE_DIR")
     if override:

@@ -16,10 +16,14 @@ PREFERRED = ["backtest", "backtesting", "mt5-trading", "mql-developer", "qc-audi
 OTHER = ["review-changes", "debugging-and-error-recovery", "tdd"]
 
 
+_HOME = tempfile.mkdtemp(prefix="eos-pref-home-")
+Path(_HOME, "library.json").write_text('{"roots": []}', encoding="utf-8")  # hermetic: no shared user library
+
+
 def route(workspace, task):
     run = subprocess.run([sys.executable, "-B", str(ROUTER), "--task", task, "--root", workspace, "--cwd", workspace],
                          capture_output=True, text=True, encoding="utf-8", timeout=60,
-                         env={**os.environ, "PYTHONIOENCODING": "utf-8", "EOS_WORKSPACE": workspace})
+                         env={**os.environ, "PYTHONIOENCODING": "utf-8", "EOS_WORKSPACE": workspace, "EOS_HOME": _HOME})
     return json.loads(run.stdout)["skills"]["primary"]
 
 
@@ -149,6 +153,16 @@ class TaskNeedsAreProjectIndependent(unittest.TestCase):
             picked = route(tmp, "Design a responsive dashboard UI and fix the bug")
             self.assertIn("frontend-ui-engineering", picked)
             self.assertNotIn("debugging-and-error-recovery", picked)  # not installed here: never suggested
+
+    def test_a_skill_the_router_has_never_heard_of_is_found_by_its_name_and_description(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skill = Path(tmp) / ".agents" / "skills" / "csv-profiling"
+            skill.mkdir(parents=True)
+            text = "---\nname: csv-profiling\ndescription: Profile a CSV file: missing values, column statistics and outliers.\n---\n"
+            (skill / "SKILL.md").write_text(text, encoding="utf-8")
+            picked = route(tmp, "Analyse and profile sales.csv: missing values, statistics, outliers")
+            self.assertIn("csv-profiling", picked)
+            self.assertNotIn("api-and-interface-design", picked)  # "and" in a name is not evidence
 
 
 if __name__ == "__main__":
