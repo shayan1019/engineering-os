@@ -622,7 +622,21 @@ function toolObservation(cwd, event, mode, children, pendingSkills) {
   }
 }
 
+// A subagent's prompt is written by the agent that spawned it, never by the user, so it is never recorded as the
+// user's authority. Child sessions are learned from their creation event, whichever event shape the host uses.
+const childSessions = new Set()
+function noteChildSession(event) {
+  const data = event?.data || event?.properties || {}
+  const id = data.sessionID || data.info?.id
+  const parent = data.parentID || data.info?.parentID
+  if (event?.type === "session.created" && id && parent) {
+    if (childSessions.size >= 512) childSessions.delete(childSessions.values().next().value)
+    childSessions.add(String(id))
+  }
+}
+
 function observeRuntime(cwd, event, children, steps, activeAgents) {
+  noteChildSession(event)
   const data = event?.data || event?.properties || {}
   const location = event?.location?.directory || data.location?.directory
   const normalized = (path) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path)
@@ -787,7 +801,7 @@ async function install(ctx) {
       const known = activations.get(key)
       if (!known || known.task !== task) {
         activationFor(key, task, cwd, key)
-        recordIntent(cwd, key, task)
+        if (!childSessions.has(key)) recordIntent(cwd, key, task)
       }
     } catch (error) {
       debug(error)

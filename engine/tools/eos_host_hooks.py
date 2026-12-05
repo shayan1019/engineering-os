@@ -305,7 +305,7 @@ REPORT_MARKERS = re.compile(
     r"confidence[ 	]*[:0-9]|\b(partial|plan modu|doğruladım|düzelttim|yeniden ürettim|verified|reproduced)\b)", re.I | re.M)
 
 
-GENERATED_PROMPT = re.compile(r"\s*(?:EOS completion gate|EOS gate|CEO \(|<eos-)", re.I)
+GENERATED_PROMPT = re.compile(r"\s*(?:EOS completion gate|EOS gate|CEO \(|<eos-|You are a (?:sub-?agent|delegate))", re.I)
 
 
 def request_text(task):

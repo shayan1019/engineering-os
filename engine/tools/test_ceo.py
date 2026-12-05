@@ -599,6 +599,10 @@ class UserAuthority(unittest.TestCase):
                 'CEO (off objective): delegate now')
         self.assertEqual(hooks.request_text(gate), '')
         self.assertEqual(hooks.request_text('CEO (failing tests): delegate now with the Agent tool'), '')
+        sub = 'You are a subagent spawned by another session.' + chr(10) + '1. create a' + chr(10) + '2. create b'
+        self.assertEqual(hooks.request_text(sub), '')
+        hooks.open_objective_for_prompt(self.root, 'sub', sub, 's2')
+        self.assertIsNone(ws.open_objective(self.root, 'sub'))
         self.assertTrue(hooks.request_text('1. fix a' + chr(10) + '2. fix b').startswith('1.'))
         hooks.open_objective_for_prompt(self.root, 'g', gate, 's1')
         self.assertIsNone(ws.open_objective(self.root, 'g'))
