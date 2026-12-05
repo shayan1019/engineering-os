@@ -670,8 +670,20 @@ class UserAuthority(unittest.TestCase):
         import auto_decision  # noqa: PLC0415
         directive = "Complete the existing trading system and fix the order engine. " + ("Keep the current behaviour. " * 900)
         self.assertGreater(len(directive), 20000)
-        hooks.open_objective_for_prompt(self.root, 'p', directive, 's1')
+        hooks.open_objective_for_prompt(self.root, 'p', '<pasted_content id="1">' + directive + '</pasted_content>', 's1')
         self.assertTrue(auto_decision.user_authorized(self.root, 'p', 's1'))
+
+    def test_long_text_without_the_hosts_paste_marking_or_with_generated_markers_carries_no_authority(self):
+        import auto_decision  # noqa: PLC0415
+        body = "Fix the order engine and implement the test. " + ("Keep the current behaviour. " * 700)
+        hooks.open_objective_for_prompt(self.root, 'u', body, 's1')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'u', 's1'))
+        hooks.open_objective_for_prompt(self.root, 'v', "This session is being continued from a previous conversation. " + body, 's1')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'v', 's1'))
+        hooks.open_objective_for_prompt(self.root, 'w', "<task-notification>" + body + "</task-notification>", 's1')
+        self.assertFalse(auto_decision.user_authorized(self.root, 'w', 's1'))
+        hooks.open_objective_for_prompt(self.root, 'x', '<pasted_content id="1">' + body + '</pasted_content>', 's1')
+        self.assertTrue(auto_decision.user_authorized(self.root, 'x', 's1'))
 
     def test_the_short_grant_expires_and_cannot_be_forged(self):
         import auto_decision  # noqa: PLC0415

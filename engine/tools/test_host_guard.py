@@ -206,12 +206,20 @@ class HostGuard(unittest.TestCase):
         for command in writing:
             self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"), command)
 
-    def test_an_unreadable_command_does_not_stop_claude_unless_it_names_an_authority_file(self):
-        opaque = "python -c \"import os;print(os.environ.get('X'))\" ; sed -e 'w out.txt' app.py"
+    def test_an_unreadable_command_does_not_stop_a_host_unless_it_can_act_on_guarded_state(self):
+        quote = '"'
+        opaque = "echo " + quote + "unterminated"
         self.assertEqual(self.call("Bash", {"command": opaque})[0], "", opaque)
-        named = "python -c \"import os;os.replace('a','.agents/registry/GATES.json')\" ; sed -e 'w o' app.py"
-        self.assertIn(self.call("Bash", {"command": named})[0], ("ask", "deny"), named)
         self.assertEqual(self.call("local_shell", {"command": opaque}, host="codex")[0], "")
+        state = os.path.join(self.home, "state", "x", "objective.json").replace("\\", "/")
+        for command in (
+            "python -c " + quote + "import os;os.replace('a','.agents/registry/GATES.json')" + quote + " ; echo " + quote + "b",
+            "sed -n '1e id' app.py", "sed -n 'w out.txt' app.py", "sed -i '$d' " + state,
+        ):
+            self.assertIn(self.call("Bash", {"command": command})[0], ("ask", "deny"), command)
+        # A host that names no shell cannot tell which of bash and PowerShell reads the quotes: the redirect may run.
+        trick = "echo " + quote + "a" + chr(92) + quote + " > ~/.eos/state/x/objective.json; echo " + chr(92) + quote + "b" + quote
+        self.assertIn(self.call("local_shell", {"command": trick}, host="codex")[0], ("ask", "deny"), trick)
 
 
 if __name__ == "__main__":

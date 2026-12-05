@@ -139,3 +139,19 @@ Each row: the defect seen in real use, the root cause proven from real data, the
 | Remote CI and release dry-run | NOT_PROVEN: GitHub Actions jobs do not start (account billing); local regression is complete |
 | NEXUS 60 FPS under load, p95/p99 frame time | NOT_PROVEN in this run |
 | Acceptance matrix A-J on real projects with the three hosts | NOT_PROVEN as a full matrix; only the scenarios named in this table were exercised on real data |
+
+
+### Independent review of rc.42 - rc.46 (rc.47 fixes)
+
+A read-only reviewer found these in the rc.42-46 changes; each is closed in rc.47 with a test.
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| The opacity waiver dropped the older list of EOS state paths (state, versions, config, workspaces registry, signing key) | The waiver never applies when the text names any of them | `test_host_guard` |
+| A sed script with e, w, r, W, R, a script file or in-place editing (runs commands, writes files) was waived | Those sed forms keep the ask | `test_host_guard`, `shell-policy.test.mjs` |
+| An unrelated ask joined by `;` with an opacity reason (`pip install ...; sed ...`) was swallowed | Waived only when every part of the reason is an opacity reason | `test_host_guard` |
+| Long generated text (continuation summary, task notification, system reminder, hook feedback, subagent report) could mint signed authority or open an objective once the 8000 cap rose | Long text counts only when the host marked it as the user's paste; generated markers anywhere are refused; the dead 400000 constant is gone; objective opening uses the same rule | `test_ceo` |
+| Turkish stems matched unrelated words (tasarruf, yazilim, hatirla, temas) | Explicit exception prefixes | `test_skill_routing_turkish` |
+| UI-intent ranking penalised QA skills and boosted UI for backend prompts | Needs two UI core words; a task word that is a prefix of a plumbing skill name cancels the penalty | `test_skill_routing_turkish` |
+
+Known and accepted: the JS and Python authority-file lists are still two copies (kept in step by this table and the tests); the unreadable-command waiver is a convenience, not a sandbox.

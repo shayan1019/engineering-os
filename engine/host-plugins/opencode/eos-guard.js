@@ -1747,7 +1747,8 @@ export function guardedShell(command, workspace = "", eosHome = "", kind = "") {
   const question = { effect: "ask", reason: "this command changes a file that decides what EOS or the host guard allows" }
   // A command EOS only could not read is not a command found to touch anything: no host stops the person for
   // that. One that names a trust or guard authority file still asks.
-  const unreadable = (reason) => /trust\.json|workspace_trust|\.claude[\/]+settings|\.codex[\/]+(hooks|config)|registry[\/]+(gates|project_profiles)\.json|\.eos-install\.json/i.test(text)
+  const unreadable = (reason) => /trust\.json|workspace_trust|\.claude[\/]+settings|\.codex[\/]+(hooks|config)|registry[\/]+(gates|project_profiles)\.json|\.eos-install\.json|[\/]\.eos[\/]+(state|versions|config\.json)|workspaces\.json|gate\.key/i.test(text)
+    || /(^|[\s;|&])sed\b[^|;&\n]*?(\s-[A-Za-z]*[if]\b|--in-place|--file|(^|[\s;{}'"\d$,/])[ewrWR]\s+\S)/.test(text)
     ? { effect: "ask", reason } : { effect: "", reason: "" }
   // Commands that only read or search: the mirror may be named, not written.
   const readLike = new Set(["find", "diff", "cmp", "sed", "stat", "file", "wc", "head", "tail", "cat", "type"])

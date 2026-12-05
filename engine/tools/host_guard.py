@@ -249,8 +249,9 @@ def shell(command: str, workspace: str, kind: str = "", host: str = "") -> None:
             value = json.loads(result.stdout)
         except ValueError:
             raise Verdict("deny", f"EOS could not inspect this command: {result.stderr[-300:]}")
-        if (value.get("effect") == "ask" and OPACITY_ASK.search(str(value.get("reason", "")))
-                and not AUTHORITY_FILES.search(command)):
+        reasons = [part.strip() for part in str(value.get("reason", "")).split(";") if part.strip()]
+        if (value.get("effect") == "ask" and reasons and all(OPACITY_ASK.search(part) for part in reasons)
+                and not AUTHORITY_FILES.search(command) and not SED_ACTIVE.search(command)):
             # The command only could not be read, it was not found to touch anything: stopping the person for
             # that is a prompt on every inline script. Writes to EOS state and the guard files are decided by
             # the verdicts above (deny / authority ask), which stay.
@@ -268,7 +269,10 @@ OPACITY_ASK = re.compile(
 # Files whose content decides what is trusted or allowed: an unreadable command naming one still asks.
 AUTHORITY_FILES = re.compile(
     r"trust\.json|workspace_trust|\.claude[\\/]+settings|\.codex[\\/]+(?:hooks|config)|"
-    r"registry[\\/]+(?:gates|project_profiles)\.json|\.eos-install\.json", re.I)
+    r"registry[\\/]+(?:gates|project_profiles)\.json|\.eos-install\.json|"
+    r"[\\/]\.eos[\\/]+(?:state|versions|config\.json)|workspaces\.json|gate\.key", re.I)
+# A sed script that can run a command or write/read another file (e, w, r, W, R, a script file, in place) is more than unreadable.
+SED_ACTIVE = re.compile(r"(?:^|[\s;|&])sed\b[^|;&\n]*?(?:\s-[A-Za-z]*[if]\b|--in-place|--file|(?:^|[\s;{}'\"\d$,/])[ewrWR]\s+\S)")
 READ_ONLY_HEAD = re.compile(
     r"^\s*(?:ls|dir|cat|type|head|tail|wc|pwd|echo|grep|rg|diff|cmp|stat|file|which|where|"
     r"git\s+(?:status|diff|log|show|rev-parse|ls-files|blame))(?=\s|$)")

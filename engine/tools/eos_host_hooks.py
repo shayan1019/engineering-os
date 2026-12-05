@@ -305,7 +305,9 @@ REPORT_MARKERS = re.compile(
     r"confidence[ 	]*[:0-9]|\b(partial|plan modu|doğruladım|düzelttim|yeniden ürettim|verified|reproduced)\b)", re.I | re.M)
 
 
-GENERATED_PROMPT = re.compile(r"\s*(?:EOS completion gate|EOS gate|CEO \(|<eos-|You are a (?:sub-?agent|delegate))", re.I)
+GENERATED_PROMPT = re.compile(r"\s*(?:EOS completion gate|EOS gate|CEO \(|<eos-|You are a (?:sub-?agent|delegate)|"
+                              r"This session is being continued|Stop hook feedback|\[Subagent hand-?back|\[SYSTEM NOTIFICATION)", re.I)
+GENERATED_TAGS = re.compile(r"<(?:task-notification|system-reminder|eos-route|eos-discipline)\b", re.I)
 
 
 def request_text(task):
@@ -314,7 +316,7 @@ def request_text(task):
     cannot turn the rest of it into the user's words. A paste with no words of their own opens an objective only
     when it reads as a request, never when it reads as a finished report."""
     task = (task or "")[:PASTE_CAP]
-    if GENERATED_PROMPT.match(task):
+    if GENERATED_PROMPT.match(task) or GENERATED_TAGS.search(task):
         return ""  # EOS's own continuation text, sent back to the session as a prompt, is never the user's request
     match = PASTE_RE.search(task)
     if not match:
@@ -359,9 +361,10 @@ def abandon_on_stop(root, project, task, session):
         pass
 
 
-# A master directive is the user's own request however long: a cap this low left the longest, most explicit instructions
-# without the authority a one-line "fix it" gets. The cap only bounds the hash and the verb scan.
-PROMPT_CAP = 400000
+def within_cap(raw, text):
+    """A short request, or a long one the host itself marked as the user's paste: a master directive is the user's own
+    request however long, but long text with no paste marking is a generated summary or a log, never authority."""
+    return len(text) <= 8000 or (bool(PASTE_TAG.search(raw or "")) and len(text) <= PASTE_CAP)
 
 
 def grant_for_prompt(root, project, task, session):
@@ -370,9 +373,9 @@ def grant_for_prompt(root, project, task, session):
         return
     try:
         import work_state  # noqa: PLC0415
-        task = request_text(task)
+        raw, task = task, request_text(task)
         if (task and not task.rstrip().endswith("?") and WORK_VERBS.search(task) and not stop_requested(task)
-                and len(task) <= PROMPT_CAP):
+                and within_cap(raw, task)):
             work_state.record_prompt_authority(str(root), project, task, session)
     except (OSError, ValueError, SystemExit):
         pass
@@ -385,11 +388,11 @@ def open_objective_for_prompt(root, project, task, session):
         return
     try:
         import work_state  # noqa: PLC0415
-        task = request_text(task)
+        raw, task = task, request_text(task)
         if (task and not task.rstrip().endswith("?") and WORK_VERBS.search(task) and not stop_requested(task)
-                and len(task) <= PROMPT_CAP):
+                and within_cap(raw, task)):
             work_state.record_prompt_authority(str(root), project, task, session)  # short or long: it is their request
-        kind = objective_wanted(task)
+        kind = objective_wanted(task) if within_cap(raw, task) else None
         if not kind:
             return
         handle, path, token = work_state.acquire_lock(str(root), project, session, session, timeout=3)

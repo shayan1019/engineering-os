@@ -68,6 +68,7 @@ TR_EN = {
 # Turkish words are agglutinative ("tasarımı", "animasyonlu", "sitesi"): a skill description is English, so a
 # word is matched by its stem. Keys are ASCII (see normalize) and at least four letters, so a stem never
 # swallows an unrelated word; the longest stem wins.
+STEM_EXCEPT = ("tasarruf", "yazilim", "hatirla", "temas", "kodak", "sitem", "stilet")
 TR_STEMS = {
     "tasar": ["design", "ui"], "arayuz": ["interface", "ui"], "sayfa": ["page"], "site": ["website", "web"],
     "animasyon": ["animation", "motion"], "hareket": ["motion"], "renk": ["color", "palette"],
@@ -453,7 +454,7 @@ def tokens(text: str):
     mapped = set()
     for t in raw:
         v = TR_EN.get(t)
-        if v is None and len(t) >= 4:
+        if v is None and len(t) >= 4 and not t.startswith(STEM_EXCEPT):
             hit = max((k for k in TR_STEMS if t.startswith(k)), key=len, default=None)
             v = TR_STEMS[hit] if hit else None
         if isinstance(v, list):
@@ -483,12 +484,13 @@ PLUMBING_NAME = frozenset("api codebase e2e mcp testing".split())
 
 
 def ui_adjust(entry, task_tokens):
-    if len(task_tokens & UI_INTENT) < 3 or not (task_tokens & UI_CORE):
+    if len(task_tokens & UI_INTENT) < 3 or len(task_tokens & UI_CORE) < 2:
         return 0.0, ""
     name = set(re.split(r"[^a-z0-9]+", normalize(entry["name"])))
     if name & UI_SKILL_NAME:
         return 3.0, "ui intent: front-end skill"
-    if (name & PLUMBING_NAME) and not (name & task_tokens):
+    named = any(part.startswith(word) for part in name & PLUMBING_NAME for word in task_tokens if len(word) >= 3)
+    if (name & PLUMBING_NAME) and not (name & task_tokens) and not named:
         return -2.5, "ui intent: code-plumbing skill"
     return 0.0, ""
 
