@@ -1222,10 +1222,14 @@ class Observer:
             heapq.heappush(self.events, entry)
         session_state = self.sessions.setdefault(session, {"id": session, "project": project, "host": host,
                                                             "lastSeen": None, "lifecycleAt": None,
-                                                            "lifecycleKind": None})
+                                                            "lifecycleKind": None, "activeAt": None})
         stamp = event.get("ts")
         if stamp and (not session_state["lastSeen"] or stamp > session_state["lastSeen"]):
             session_state["lastSeen"] = stamp
+        if source == "host" and stamp and event["family"] in ("session", "tool", "agent") and (
+            not session_state["activeAt"] or stamp > session_state["activeAt"]
+        ):
+            session_state["activeAt"] = stamp
         if source == "host" and event["family"] == "session" and (
             not session_state["lifecycleAt"] or stamp >= session_state["lifecycleAt"]
         ):
@@ -1247,10 +1251,15 @@ class Observer:
 
     @staticmethod
     def session_status(state: dict, now: datetime) -> dict:
+        # Hosts send no heartbeat, so a working session proves itself with its tool and agent events.
         active = state["lifecycleKind"] in {"session.started", "session.heartbeat", "session.resumed"}
+        seen = state["lifecycleAt"]
+        latest = state.get("activeAt")
+        if latest and seen and state["lifecycleKind"] != "session.ended" and latest > seen:
+            active, seen = True, latest
         mode = "stale"
-        if active and state["lifecycleAt"]:
-            age = now - datetime.fromisoformat(state["lifecycleAt"].replace("Z", "+00:00"))
+        if active and seen:
+            age = now - datetime.fromisoformat(seen.replace("Z", "+00:00"))
             if -timedelta(seconds=5) <= age <= timedelta(seconds=LIVE_SECONDS):
                 mode = "live"
         elif state["lifecycleKind"] == "session.ended":

@@ -188,6 +188,15 @@ class ObserverStreamTest(StreamFixture):
         self.assertEqual(fresh['sessions'][0]['mode'], 'disconnected')
         self.assertEqual(len(fresh['events']), 4)
 
+    def test_a_working_session_without_heartbeats_stays_live(self):
+        self.append(self.log, self.row('session.resumed'))
+        self.now += timedelta(seconds=LIVE_SECONDS * 3)
+        self.append(self.log, self.row('tool.started', tool='read'))
+        self.assertEqual(self.observer.scan(self.now)['sessions'][0]['mode'], 'live')
+        self.assertEqual(self.observer.scan(self.now + timedelta(seconds=LIVE_SECONDS + 1))['sessions'][0]['mode'], 'stale')
+        self.append(self.log, self.row('session.ended', 'end', ts=(self.now + timedelta(seconds=1)).isoformat()))
+        self.assertEqual(self.observer.scan(self.now + timedelta(seconds=2))['sessions'][0]['mode'], 'disconnected')
+
     def test_same_timestamp_order_and_gate_proof(self):
         self.append(self.log, b''.join([
             self.row('skill.selected', 'z-select', skill='code-quality'),
