@@ -567,8 +567,8 @@ def _merge(args, workspace: str) -> int:
     unfinished items become `carried`, its task, owner session and signed authority stay in `merged_from`, and its own
     ledger is closed as abandoned with a pointer back (its append-only log is untouched)."""
     source_project = (getattr(args, "from_project", "") or "").strip()
-    if not source_project or source_project == args.project:
-        print("BLOCKED: merge needs --from-project (a different project id)")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", source_project) or source_project.lower() == str(args.project).lower():
+        print("BLOCKED: merge needs --from-project (a different, plain project id)")
         return 1
     if not (args.reason or "").strip():
         print("BLOCKED: merge requires --reason (why both ledgers describe the same work)")
@@ -583,12 +583,19 @@ def _merge(args, workspace: str) -> int:
         if not target or not source:
             print("BLOCKED: both projects need an open objective")
             return 1
+        for held in (target, source):
+            if owner_mismatch(held, args.session):
+                print("BLOCKED: another live session owns an objective being merged; it takes that work over with "
+                      "`objective claim --reason` first, or waits until the owner is stale")
+                return 1
         pending = [text for _, text in pending_items(source)]
         carried = list(target.get("carried") or [])
         known = {item["text"] for item in target["items"]}
         carried = [text for text in dict.fromkeys(carried + pending) if text not in known][-MAX_ITEMS:]
         target["carried"] = carried
         merged = list(target.get("merged_from") or [])[-50:]
+        merged = [row for row in merged if not (row.get("project") == source_project
+                                                 and row.get("created_at") == source.get("created_at"))]
         merged.append({"project": source_project, "task": str(source.get("task", ""))[:600],
                        "task_sha256": hashlib.sha256(str(source.get("task", "")).encode("utf-8")).hexdigest(),
                        "session_id": source.get("session_id"), "created_at": source.get("created_at"),
@@ -599,7 +606,7 @@ def _merge(args, workspace: str) -> int:
         source["status"] = "abandoned"
         source["reason"] = f"merged into {args.project}: {args.reason.strip()[:200]}"
         source.pop("authority", None)
-        save_objective(workspace, source_project, source, "merged")
+        save_objective(workspace, source_project, source, "abandon")
         print(f"MERGE: {len(pending)} unfinished item(s) of {source_project} carried into {args.project}; "
               "the source ledger is closed with a pointer, its history is kept")
         return 0
@@ -1486,6 +1493,8 @@ def selftest() -> int:
         assert open_objective(root, "twin")
         assert objective(root, "merge", from_project="twin") == 1, "merge needs a reason"
         assert objective(root, "merge", from_project="demo", reason="x") == 1, "not itself"
+        assert objective(root, "merge", from_project="twin", reason="x", session="s2") == 1, "a live owner is not overridden"
+        assert objective(root, "merge", from_project="../x", reason="x") == 1, "plain ids only"
         assert objective(root, "merge", from_project="twin", reason="same workspace and session") == 0
         target = open_objective(root, "demo")
         assert target and "alpha work" in target["carried"] and "beta work" in target["carried"], target

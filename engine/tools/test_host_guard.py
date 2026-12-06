@@ -65,13 +65,21 @@ class HostGuard(unittest.TestCase):
         for command in ("grep -rn gate_key engine/tools",
                         "grep -c note_objective .agents/tools/work_state.py | head -3",
                         "cat .agents/evidence/work/p/authority.json",
-                        "Select-String -Pattern grant_approval -Path engine/tools/*.py | Select-Object -First 3"):
+                        "grep -E \"grant_authority|gate_key\" engine/tools/work_state.py",
+                        "Select-String -Pattern grant_approval -Path engine/tools/*.py | head -3"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
         for command in ("grep -rn x ~/.eos/state/gate.key",
                         "cat ~/.eos/state/gate.key | head -1",
                         "grep -rn gate_key engine > ~/x.txt",
                         "grep -rn gate_key engine; python -c \"import quality_gate as q; print(q.gate_key())\"",
                         "git log | python -c \"import work_state as w; w.note_objective('.','p','t','s')\"",
+                        "Get-Content (python -c \"import work_state\") note_objective",
+                        "grep grant_authority x.py | sort -o a.json",
+                        "git grep -Ocmd grant_approval",
+                        "git log --outp=x.txt note_objective",
+                        "cat ~/.eos/gate.k* authority.json",
+                        "ls (iex 'x') authority.json",
+                        "rg --pre python grant_approval .",
                         "grep -rn x skill-acquire/keys/a"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
 

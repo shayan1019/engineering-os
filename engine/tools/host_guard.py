@@ -413,12 +413,30 @@ AUTHORITY_FORGERY = re.compile(
     r"eos_host_hooks(?:\.py)?\s+(?:prompt|stop)|quality_gate\.signature", re.I)
 
 
-KEY_MATERIAL = re.compile(r"gate\.key|skill-acquire[/\\]+keys", re.I)
+KEY_MATERIAL = re.compile(r"gate\.key|skill-acquire[/\\]+keys|gate[^\s|]*[*?\[]|\.eos[/\\]+[^\s|]*[*?\[]", re.I)
+# Strict: a few search/list verbs only. Nothing that can run a program (sort, git, file, rg --pre, pagers) and no
+# shell syntax that evaluates (parentheses, $, @, %, braces, redirects, backticks) anywhere in the text.
 READ_SEGMENT = re.compile(
-    r"^\s*(?:grep|rg|egrep|fgrep|findstr|wc|head|tail|ls|dir|cat|type|stat|file|"
-    r"git\s+(?:log|show|diff|status|blame|grep)|Select-String|sls|Get-Content|gc|Get-ChildItem|gci|"
-    r"Select-Object|Sort-Object|Measure-Object|Select|Sort|Measure)(?=\s|$)", re.I)
-SEGMENT_UNSAFE = re.compile(r"[;&`<>\n\r{}]|\$\(|--output|--out-file|--pre\b|--ext-diff|-OutFile|Set-Content|Out-File", re.I)
+    r"^\s*(?:grep|egrep|fgrep|rg|wc|head|tail|ls|dir|cat|type|Select-String|sls|Get-Content|gc)(?=\s|$)", re.I)
+SEGMENT_UNSAFE = re.compile(r"[;&`<>\n\r{}()$@%]|--pre|--host|--search-zip|--output|--out-file|--compress|"
+                            r"(?:^|\s)-[A-Za-z]*z\b|-OutFile|-Command|-Exec|Invoke-|\biex\b", re.I)
+
+
+def split_pipes(command: str) -> list:
+    """Split on pipes that are outside quotes: a quoted `a|b` pattern is one argument."""
+    parts, current, quote = [], [], ""
+    for char in command:
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "|":
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return parts
 
 
 def plain_read(command: str) -> bool:
@@ -426,8 +444,7 @@ def plain_read(command: str) -> bool:
     function in a search pattern is not calling it; the key files stay refused for every command."""
     if SEGMENT_UNSAFE.search(command):
         return False
-    segments = [part for part in command.split("|")]
-    return bool(segments) and all(READ_SEGMENT.match(part) for part in segments)
+    return all(READ_SEGMENT.match(part) for part in split_pipes(command))
 
 
 def judge(host: str, payload: dict) -> None:
