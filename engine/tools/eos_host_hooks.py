@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import runpy
 import re
+import unicodedata
 import shlex
 import subprocess
 import sys
@@ -522,14 +523,20 @@ def skill_context(names, reasons, root):
                 text = handle.read(65536).decode("utf-8", "replace").lstrip("﻿")
         except OSError:
             continue
-        if text.startswith("---") and text.count("---") >= 2:
-            text = text.split("---", 2)[2]
+        try:
+            import skill_index
+            text = skill_index.parse_frontmatter(text)[1]
+        except Exception:  # noqa: BLE001
+            continue
         text = text.strip()
         if len(text) > SKILL_CONTEXT_CHARS:
             cut = text.rfind("\n", 0, SKILL_CONTEXT_CHARS)
             text = text[: cut if cut > SKILL_CONTEXT_CHARS // 2 else SKILL_CONTEXT_CHARS].rstrip()
             text += "\n[... truncated; read the full SKILL.md if the work needs it]"
-        text = text.replace("</eos-", "<\\/eos-").replace("<eos-", "<\\eos-")
+        text = "".join(ch for ch in text if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf"))
+        text = text.replace("<", "\u2039").replace(">", "\u203a")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", name):
+            continue
         blocks.append(f'<eos-skill name="{name}">\n{text}\n</eos-skill>')
         delivered.append(name)
     return blocks, delivered
@@ -546,9 +553,20 @@ def skill_file_path(name, root):
         pass
     for base in roots:
         candidate = os.path.join(base, name, "SKILL.md")
-        if os.path.isfile(candidate):
+        if os.path.isfile(candidate) and not private_skill(candidate):
             return candidate
     return ""
+
+
+def private_skill(path):
+    """True when the skill file marks itself private/internal/confidential (the index hides such library skills)."""
+    try:
+        import skill_index
+        with open(path, "rb") as handle:
+            text = handle.read(8192).decode("utf-8", "replace")
+        return bool(skill_index.marked_private(skill_index.parse_frontmatter(text)[0]))
+    except Exception:  # noqa: BLE001 - when unsure, treat it as private
+        return True
 
 
 def skill_read_path(name, root):
@@ -564,7 +582,7 @@ def skill_read_path(name, root):
         roots = [os.path.join(str(root), ".agents", "skills")]
     for base in roots:
         candidate = os.path.join(base, name, "SKILL.md")
-        if os.path.isfile(candidate):
+        if os.path.isfile(candidate) and not private_skill(candidate):
             return candidate
     return ""
 
@@ -743,11 +761,16 @@ def prompt(host):
         checkers = [name for name in specialists if name in CHECKER_AGENTS]
         before = [name for name in specialists if name in PLANNER_AGENTS]
         plan = []
+        builds = "implementer" in specialists or bool(re.search(
+            r"\b(build|write|create|implement|fix|add|develop|refactor|yaz|olu[sş]tur|d[uü]zelt|ekle|geli[sş]tir)",
+            str(routed.get("task") or "").lower()))
         if before:
             plan.append("before building, consult " + ", ".join(before))
-        plan.append("build it yourself")
+        if builds:
+            plan.append("build it yourself")
         if checkers:
-            plan.append("then run a fresh " + " and ".join(checkers) + " on the finished change and fold their findings in before you report")
+            plan.append(("then run" if builds else "run") + " a fresh " + " and ".join(checkers[:3])
+                        + (" on the finished change" if builds else " on the material") + " and fold their findings in before you report")
         lines.append("delegation plan (advice only; skip it for trivial work; run a specialist with the Agent tool, subagent_type=<name>, "
                      "independent ones in parallel): " + "; ".join(plan) + ". specialists: " + ", ".join(specialists))
     for step in (abandon_on_stop, open_objective_for_prompt):

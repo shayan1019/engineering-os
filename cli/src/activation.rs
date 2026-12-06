@@ -681,9 +681,9 @@ mod tests {
     use super::*;
     use crate::paths::VersionRecord;
     use std::collections::BTreeMap;
-    use std::sync::{Mutex, MutexGuard};
+    use std::sync::MutexGuard;
 
-    static ENV: Mutex<()> = Mutex::new(());
+    use crate::paths::TEST_ENV as ENV;
 
     struct Home {
         root: PathBuf,

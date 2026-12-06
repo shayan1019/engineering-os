@@ -189,15 +189,22 @@ def sha256_file(path: str) -> str:
     return h.hexdigest().upper()
 
 
+def marked_private(fm) -> bool:
+    """A library skill its author marked private/internal/confidential is never shared with another workspace."""
+    meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
+    visibility = (str(fm.get("visibility", "")) + str(meta.get("visibility", ""))).lower()
+    return any(w in visibility for w in ("private", "internal", "confidential")) or str(fm.get("private", "")).lower() == "true"
+
+
 def parse_frontmatter(text: str):
     """Minimal, dependency-free YAML subset parser for SKILL.md frontmatter (BOM, nested maps, > and | block scalars)."""
     text = text.lstrip("﻿")
     if not text.startswith("---"):
         return {}, text
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    closing = re.search(r"^---[ \t\r]*$", text[3:], re.M)
+    if not closing or text[3:4] not in ("\n", "\r", " ", "\t"):
         return {}, text
-    raw, body = parts[1], parts[2]
+    raw, body = text[3:3 + closing.start()], text[3 + closing.end():]
     data, key, nested = {}, None, {}
     lines = raw.splitlines()
     i = 0
@@ -282,7 +289,7 @@ def collect_entries():
                 continue
             fm, _body = parse_frontmatter(text)
             meta = fm.get("metadata") if isinstance(fm.get("metadata"), dict) else {}
-            if scope == "library" and (any(w in (str(fm.get("visibility", "")) + str(meta.get("visibility", ""))).lower() for w in ("private", "internal", "confidential")) or str(fm.get("private", "")).lower() == "true"):
+            if scope == "library" and marked_private(fm):
                 continue
             name = str(fm.get("name") or dir_name).strip()
             curated = known.get(name, {})

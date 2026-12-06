@@ -461,7 +461,7 @@ def word_commonness():
     ("api", "data") says little about which one fits; a rare one ("csv") does."""
     if _DOC_FREQ:
         return _DOC_FREQ["f"], _DOC_FREQ["n"]
-    counts, total = {}, 0
+    counts, total, ok = {}, 0, False
     try:
         tools_dir = os.path.join(_ENGINE_ROOT, "tools")
         if tools_dir not in sys.path:
@@ -471,9 +471,11 @@ def word_commonness():
             total += 1
             for word in skill_index.tokens(str(entry.get("name", "")) + " " + str(entry.get("description", ""))):
                 counts[word] = counts.get(word, 0) + 1
-    except Exception:  # noqa: BLE001 - routing must survive a broken index
+        ok = True
+    except Exception:  # noqa: BLE001 - routing must survive a broken index; a failure is not cached
         pass
-    _DOC_FREQ.update(f=counts, n=total)
+    if ok:
+        _DOC_FREQ.update(f=counts, n=total)
     return counts, total
 
 
@@ -877,7 +879,7 @@ def main():
         distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
                        if word not in generic and not is_common_word(word)
                        and (len(word) >= 5 or (len(word) >= 3 and corroborated))]
-        if distinctive or len(set(matched)) >= 2:
+        if distinctive or len([w for w in set(matched) if w not in generic]) >= 2:
             primary.append(name)
             selection_reasons[name] = "task-relevance"
     skills["primary"] = primary[:8]

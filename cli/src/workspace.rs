@@ -134,15 +134,32 @@ impl Default for Registry {
 
 pub fn load_registry() -> Registry {
     let path = paths::workspaces_path();
-    let mut r: Registry = match paths::read_json::<Registry>(&path) {
-        Ok(r) => r,
-        Err(_) if path.exists() => {
-            // A damaged file is set aside (never silently replaced by an empty list); the last good copy is used.
-            let aside = path.with_extension(format!("corrupt-{}", std::process::id()));
-            let _ = fs::rename(&path, aside);
-            paths::read_json::<Registry>(&path.with_extension("bak")).unwrap_or_default()
+    // A read error (sharing violation, antivirus, a replace in flight) is retried and never moves the file;
+    // only text that was read and does not parse counts as damage.
+    let mut text = None;
+    for attempt in 0..6 {
+        match fs::read_to_string(&path) {
+            Ok(t) => {
+                text = Some(t);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(40 * (attempt + 1))),
         }
-        Err(_) => Registry::default(),
+    }
+    let mut r: Registry = match text {
+        None if path.exists() => paths::read_json::<Registry>(&path.with_extension("bak")).unwrap_or_default(),
+        None => Registry::default(),
+        Some(t) => match serde_json::from_str::<Registry>(t.trim_start_matches('\u{feff}')) {
+            Ok(r) => r,
+            Err(_) => {
+                // A damaged file is set aside (never silently replaced by an empty list); the last good copy is used.
+                eprintln!("warning: the workspace registry was damaged; it was set aside and the last good copy is used");
+                let aside = path.with_extension(format!("corrupt-{}", std::process::id()));
+                let _ = fs::rename(&path, aside);
+                paths::read_json::<Registry>(&path.with_extension("bak")).unwrap_or_default()
+            }
+        },
     };
     if r.schema == 0 {
         r.schema = paths::SCHEMA;
@@ -178,11 +195,13 @@ pub fn save_registry(r: &Registry) -> Result<(), String> {
     })
 }
 
-struct RegistryLock(PathBuf);
+/// Holds the OS-level exclusive lock on the registry lock file; the OS releases it if the process dies,
+/// so there is no stale-lock takeover to race on.
+struct RegistryLock(fs::File);
 
 impl Drop for RegistryLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = self.0.unlock();
     }
 }
 
@@ -191,28 +210,24 @@ fn lock_registry() -> Result<RegistryLock, String> {
     if let Some(parent) = lock.parent() {
         let _ = fs::create_dir_all(parent);
     }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)
+        .map_err(|e| format!("cannot open the workspace registry lock: {e}"))?;
     let started = std::time::Instant::now();
     loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-            Ok(_) => return Ok(RegistryLock(lock)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // A holder that died leaves a lock behind: after 30 s it is taken over.
-                let stale = fs::metadata(&lock)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.elapsed().ok())
-                    .map(|age| age.as_secs() >= 30)
-                    .unwrap_or(false);
-                if stale {
-                    let _ = fs::remove_file(&lock);
-                    continue;
-                }
+        match file.try_lock() {
+            Ok(()) => return Ok(RegistryLock(file)),
+            Err(fs::TryLockError::WouldBlock) => {
                 if started.elapsed().as_secs() >= 20 {
                     return Err("workspace registry is busy: another EOS process holds the lock".to_string());
                 }
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
-            Err(e) => return Err(format!("cannot lock the workspace registry: {e}")),
+            Err(fs::TryLockError::Error(e)) => return Err(format!("cannot lock the workspace registry: {e}")),
         }
     }
 }
@@ -413,6 +428,7 @@ mod registry_tests {
 
     #[test]
     fn parallel_adds_lose_no_registration_and_a_damaged_file_recovers_from_the_backup() {
+        let _env = paths::TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = scratch("home");
         std::env::set_var("EOS_HOME", &home);
         let dirs: Vec<PathBuf> = (0..16).map(|i| { let d = scratch(&format!("ws{i}")); d }).collect();
@@ -431,12 +447,19 @@ mod registry_tests {
         fs::write(paths::workspaces_path(), b"{ not json").unwrap();
         let recovered = load_registry();
         assert!(recovered.workspaces.len() >= 16, "the backup was not used");
-        assert!(!lock_registry().is_err(), "a stale or free lock must be takeable");
+        {
+            let first = lock_registry().expect("a free lock must be takeable");
+            let second = fs::OpenOptions::new().read(true).write(true).open(paths::workspaces_path().with_extension("lock")).unwrap();
+            assert!(second.try_lock().is_err(), "a second holder got the lock while it was held");
+            drop(first);
+            assert!(second.try_lock().is_ok(), "the lock was not released on drop");
+        }
         std::env::remove_var("EOS_HOME");
     }
 
     #[test]
     fn library_flag_is_off_until_the_user_sets_it() {
+        let _env = paths::TEST_ENV.lock().unwrap_or_else(|e| e.into_inner());
         let home = scratch("home2");
         std::env::set_var("EOS_HOME", &home);
         let ws = scratch("lib");

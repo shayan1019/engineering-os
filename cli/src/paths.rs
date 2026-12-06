@@ -384,3 +384,7 @@ pub fn human_bytes(n: u64) -> String {
     }
     format!("{value:.1} {}", units[unit])
 }
+
+/// Tests that change process-wide environment variables (EOS_HOME ...) hold this for their whole run.
+#[cfg(test)]
+pub static TEST_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
