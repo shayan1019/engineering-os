@@ -329,6 +329,9 @@ class SkillIntelligence(unittest.TestCase):
             self.assertFalse(hooks.record_user_approval("C:/ws", "yes docx", "other-session"))
             self.assertFalse(hooks.record_user_approval("C:/ws", "Evet", "s1"))  # a bare yes names nothing
             self.assertFalse(hooks.record_user_approval("C:/ws", "yes install pdf", "s1"))  # another skill
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes but not docx", "s1"))  # negated
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes docx?", "s1"))  # a question
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes docx", ""))  # no session
             self.assertFalse(hooks.record_user_approval("C:/ws", "yes cccccccc", "s1"))  # another code
             self.assertFalse(skill_acquire.approval_granted("B" * 64))
             self.assertTrue(hooks.record_user_approval("C:/ws", "Evet docx kur", "s1"))

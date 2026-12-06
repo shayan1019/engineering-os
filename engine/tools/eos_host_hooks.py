@@ -451,18 +451,26 @@ AFFIRMATIVE = re.compile(r"^\W{0,8}(?:yes|yep|yeah|evet|olur|onay(?:l[ıi]yorum)
 def pending_offers(root, session):
     """Skills awaiting approval in this workspace and session, newest first: (finished_at, result)."""
     offers = []
+    if not session:
+        return offers  # an offer with no session cannot be tied to the person who answers
     folder = skill_job_dir()
     for seen in folder.glob("*.seen.json"):
-        run = folder / (seen.name[:-len(".seen.json")] + ".run")
-        owner = json.loads(run.read_text(encoding="utf-8")) if run.is_file() else {}
-        if str(owner.get("workspace")) != str(root) or str(owner.get("session")) != str(session):
+        try:  # one damaged file must not block the others
+            run = folder / (seen.name[:-len(".seen.json")] + ".run")
+            owner = json.loads(run.read_text(encoding="utf-8")) if run.is_file() else {}
+            if str(owner.get("workspace")) != str(root) or str(owner.get("session")) != str(session):
+                continue
+            record = json.loads(seen.read_text(encoding="utf-8"))
+            result = record.get("result") or {}
+            finished = float(record.get("finished_at") or 0)
+        except (OSError, ValueError, TypeError, AttributeError):
             continue
-        record = json.loads(seen.read_text(encoding="utf-8"))
-        result = record.get("result") or {}
-        finished = float(record.get("finished_at") or 0)
-        if result.get("status") == "needs_approval" and time.time() - finished < 1800:
+        if isinstance(result, dict) and result.get("status") == "needs_approval" and time.time() - finished < 1800:
             offers.append((finished, result))
     return sorted(offers, key=lambda item: -item[0])
+
+
+NEGATION = re.compile(r"\?|\b(?:not|no|don'?t|dont|never|but|without|cancel|stop|hay[ıi]r|de[gğ]il|kurma|yapma|olmaz)\b", re.I)
 
 
 def record_user_approval(root, task, session):
@@ -471,7 +479,7 @@ def record_user_approval(root, task, session):
     tied to a particular skill, source or content. The agent cannot produce a user prompt, so the install
     command depends on a real, specific answer."""
     text = task or ""
-    if len(text) > 120 or len(text.split()) > 8 or not AFFIRMATIVE.match(text):
+    if len(text) > 120 or len(text.split()) > 8 or not AFFIRMATIVE.match(text) or NEGATION.search(text) or not session:
         return False
     try:
         import skill_acquire  # noqa: PLC0415
@@ -480,7 +488,8 @@ def record_user_approval(root, task, session):
         for finished, result in pending_offers(root, session):
             code = str(result.get("code") or str(result.get("manifest") or "")[:8]).lower()
             skill = str(result.get("skill") or "").lower()
-            named = bool(skill) and re.search(r"(?<![\w-])" + re.escape(skill) + r"(?![\w-])", lowered)
+            # a short name or one that is itself an answer word ("yes", "go", "install") proves nothing: the code is needed
+            named = len(skill) >= 4 and not AFFIRMATIVE.match(skill) and re.search(r"(?<![\w-])" + re.escape(skill) + r"(?![\w-])", lowered)
             coded = len(code) == 8 and re.search(r"(?<![0-9a-f])" + re.escape(code) + r"(?![0-9a-f])", lowered)
             if named or coded:
                 matched.append(result)

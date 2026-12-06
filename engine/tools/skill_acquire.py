@@ -297,21 +297,19 @@ class _Limited:
         return data
 
 
-def _record_key() -> bytes:
-    """A per-installation secret kept in the EOS state folder; a fetch record is signed with it, so a record that
-    was edited or written by anything but this installation's fetch step fails verification."""
-    key_file = state_dir("keys") / "fetch-record.key"
-    try:
-        data = key_file.read_bytes()
-        if len(data) >= 32:
-            return data
-    except OSError:
-        pass
-    data = os.urandom(32)
-    tmp = key_file.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, key_file)
-    return data
+def _record_key(label: str = "fetch-record") -> bytes:
+    """Derived from the product's signing key, which sits in the EOS home that the shell guard keeps agents away from
+    (a shell command that names it is refused). A separate key file would be one more thing a shell could read or
+    replace."""
+    import hmac  # noqa: PLC0415
+    import quality_gate  # noqa: PLC0415
+    return hmac.new(quality_gate.gate_key(), ("eos-skill-acquire|" + label).encode("utf-8"), "sha256").digest()
+
+
+def _approval_mac(manifest: str, record: dict) -> str:
+    import hmac  # noqa: PLC0415
+    body = json.dumps({k: v for k, v in record.items() if k != "mac"}, sort_keys=True, separators=(",", ":"))
+    return hmac.new(_record_key("approval"), (manifest.lower() + "|" + body).encode("utf-8"), "sha256").hexdigest()
 
 
 def _record_signature(record: dict) -> str:
@@ -350,6 +348,16 @@ def cmd_fetch(args) -> int:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         print("BLOCKED: --ref must be a full commit SHA")
         return 2
+    if args.ref and args.ref != head_sha(repo)[1]:
+        # GitHub serves a fork's commits under the parent's URL: an explicit commit must be part of the default branch.
+        try:
+            branch = head_sha(repo)[0]
+            status = api(f"/repos/{repo}/compare/{branch}...{sha}").get("status")
+        except (urllib.error.URLError, ValueError, OSError):
+            status = None
+        if status not in ("behind", "identical"):
+            print(f"BLOCKED: --ref is not on the default branch of {repo} (or that could not be checked)")
+            return 2
     blob = http_get(f"https://codeload.github.com/{repo}/tar.gz/{sha}", "application/gzip", 60 << 20)
     name = path.rsplit("/", 1)[-1]
     staged = state_dir("staging") / f"{name}-{sha[:12]}"
@@ -429,12 +437,14 @@ def manifest(directory: Path) -> dict:
     return scan_tree(directory)[0]
 
 
+LICENSE_FILE_PREFIXES = ("license", "licence", "copying", "notice", "unlicense")
 RESTRICTIVE = re.compile(
     r"non-?\s?commercial|not for commercial|commercial use (?:is )?(?:prohibited|not permitted|forbidden|restricted)|"
     r"research (?:and evaluation )?(?:use )?only|personal use only|evaluation (?:use )?only|"
     r"may not be (?:sold|redistributed|used commercially)|(?:except|unless|provided that)[^.\n]{0,80}(?:commercial|proprietary)|"
     r"dual[- ]licen[sc]ed?|additional (?:terms|restrictions)\b|source[- ]available|business source|"
-    r"(?:proprietary|commercial) licen[sc]e", re.I)
+    r"(?:proprietary|commercial) licen[sc]e|commons clause|right to sell|no[- ]?derivatives?|may only be used|"
+    r"not (?:be )?used for|(?<![a-z])[al]?gpl(?![a-z])|advertising materials|good, not evil", re.I)
 
 
 def license_from_text(text: str) -> str:
@@ -495,8 +505,10 @@ def detect_license(directory: Path, meta: dict) -> str:
     declared = meta.get("license", "").strip()
     found = set()
     for item in sorted(directory.iterdir()):
-        if item.is_file() and not item.is_symlink() and item.name.lower().startswith(("license", "copying", "notice")):
-            found.add(license_from_text(item.read_text(encoding="utf-8", errors="replace")[:20000]))
+        if item.is_file() and not item.is_symlink() and item.name.lower().startswith(LICENSE_FILE_PREFIXES):
+            found.add(license_from_text(item.read_text(encoding="utf-8", errors="replace")[:MAX_FILE]))
+    if "" in found:
+        return "UNKNOWN"  # a license file we cannot classify outranks whatever the frontmatter claims
     found.discard("")
     if "PROPRIETARY" in found:
         return "PROPRIETARY"
@@ -587,7 +599,7 @@ def vet_directory(directory: Path, existing_names=()) -> dict:
                 break
     checks += ["size", "binaries", "encoding", "scripts", "dependencies", "injection", "eos-override", "secrets"]
     licence = detect_license(directory, meta)
-    own_license_file = any(item.is_file() and item.name.lower().startswith(("license", "copying", "notice"))
+    own_license_file = any(item.is_file() and item.name.lower().startswith(LICENSE_FILE_PREFIXES)
                            for item in directory.iterdir())
     repo_side = repo_license(directory) or (readme_evidence(directory) if readme_evidence(directory) in ACCEPTED_LICENSES else "")
     if licence in ("UNKNOWN", "") and not own_license_file and repo_side:
@@ -729,8 +741,10 @@ def grant_approval(manifest: str, workspace: str = "", skill: str = "", session:
         return False
     try:
         tmp = approval_path(manifest).with_suffix(".tmp")
-        tmp.write_text(json.dumps({"granted_at": time.time(), "workspace": str(workspace), "skill": skill,
-                                                 "session": str(session), "source": source}), encoding="utf-8")
+        record = {"granted_at": time.time(), "workspace": str(workspace), "skill": skill,
+                  "session": str(session), "source": source}
+        record["mac"] = _approval_mac(manifest, record)
+        tmp.write_text(json.dumps(record), encoding="utf-8")
         os.replace(tmp, approval_path(manifest))
         return True
     except OSError:
@@ -742,9 +756,14 @@ def approval_granted(manifest: str, workspace: str = "", skill: str = "") -> boo
         return False
     try:
         record = json.loads(approval_path(manifest).read_text(encoding="utf-8"))
+        import hmac  # noqa: PLC0415
+        if not hmac.compare_digest(str(record.get("mac") or ""), _approval_mac(manifest, record)):
+            return False  # not written by the prompt hook
+        if not record.get("skill") or not record.get("workspace"):
+            return False
         if workspace and os.path.realpath(str(record.get("workspace") or "<none>")).lower() != os.path.realpath(workspace).lower():
             return False  # no workspace on record, or a different one
-        if skill and record.get("skill") and record.get("skill") != skill:
+        if skill and record.get("skill") != skill:
             return False  # the yes named another skill
         return time.time() - float(record.get("granted_at", 0)) < APPROVAL_SECONDS
     except (OSError, ValueError, TypeError):
@@ -845,7 +864,7 @@ def cmd_install(args) -> int:
     if report["verdict"] == "NEEDS_APPROVAL" and not (args.approved and approval_granted(manifest, args.workspace, name)):
         blocked = args.approved
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL", "reasons": report["approve"],
-                          "manifest": manifest,
+                          "manifest": manifest, "name": name,
                           "next": ("no user approval is recorded for this exact content; the flag alone does not "
                                    "install it. Ask the user; their yes is recorded by the prompt hook"
                                    if blocked else "ask the user; their yes is recorded by the prompt hook, "
@@ -853,7 +872,13 @@ def cmd_install(args) -> int:
         emit(args.workspace, session, "skill.rejected", skill=name,
              reason="approval-missing" if blocked else "needs-approval")
         return 4
-    unattended = report["verdict"] == "PASS" and not (args.approved and approval_granted(manifest, args.workspace, name))
+    approved_now = bool(args.approved and approval_granted(manifest, args.workspace, name))
+    if approved_now:
+        try:
+            approval_path(manifest).unlink()  # one yes, one attempt: a failed install needs a new yes
+        except OSError:
+            pass
+    unattended = report["verdict"] == "PASS" and not approved_now
     if unattended and not reserve_auto_install(args.workspace, name):
         print(json.dumps({"installed": False, "verdict": "NEEDS_APPROVAL",
                           "reasons": [f"{AUTO_INSTALLS_PER_DAY} skills were already installed without approval today"],
@@ -883,7 +908,7 @@ def cmd_install(args) -> int:
             return 1
         provenance = {"installed_at": now(), "installed_by": "skill_acquire", "source": report.get("source"),
                       "license": report["license"], "verdict": report["verdict"],
-                      "approved": bool(args.approved and approval_granted(manifest, args.workspace, name)), "files": report["files"]}
+                      "approved": approved_now, "files": report["files"]}
         (installed / ".eos-provenance.json").write_text(json.dumps(provenance, indent=1), encoding="utf-8")
         if report["verdict"] == "PASS":
             (installed / ".eos-verified").write_text(json.dumps({
@@ -997,6 +1022,16 @@ def selftest() -> int:
         check("a proprietary license is rejected", verdict(prop) == "REJECT")
         mixed = _fixture(root / "f2", license_text=MIT + " for personal use. Commercial use requires a separate proprietary license.", source=PINNED)
         check("an open license with commercial restrictions is not accepted", verdict(mixed) == "NEEDS_APPROVAL")
+        custom = _fixture(root / "f4", license_text="Internal evaluation by individuals only. Business use needs a paid agreement.",
+                          source=PINNED, extra={})
+        (custom / "SKILL.md").write_text((custom / "SKILL.md").read_text(encoding="utf-8").replace("description:", "license: MIT" + chr(10) + "description:", 1), encoding="utf-8")
+        write_record(custom, PINNED)
+        check("an unrecognised license file is not rescued by a frontmatter claim", verdict(custom) != "PASS")
+        clause = _fixture(root / "f5", license_text=MIT + " Commons Clause: the License does not grant to you the right to Sell the Software.", source=PINNED)
+        check("a Commons Clause appended to MIT is not accepted", verdict(clause) == "NEEDS_APPROVAL")
+        forged_approval = "f" * 64
+        approval_path(forged_approval).write_text(json.dumps({"granted_at": time.time(), "workspace": str(root), "skill": "x"}), encoding="utf-8")
+        check("an approval file written by anything but the prompt hook is not honoured", not approval_granted(forged_approval, str(root), "x"))
         twofiles = _fixture(root / "f3", license_text=MIT, source=PINNED,
                             extra={"COPYING": "Apache License, Version 2.0, January 2004"})
         check("license files that disagree are not accepted", verdict(twofiles) == "NEEDS_APPROVAL")
@@ -1099,7 +1134,7 @@ def selftest() -> int:
         check("--approved alone does not install: the user's yes must be recorded", rc == 4)
         manifest = manifest_hash(vet_directory(script)["files"])
         check("an approval for other content does not apply", not approval_granted("0" * 64))
-        check("the prompt hook records the user's yes for this content", grant_approval(manifest, str(workspace)))
+        check("the prompt hook records the user's yes for this content", grant_approval(manifest, str(workspace), skill="script-skill"))
         with mock_quiet():
             rc = cmd_install(ns2)
         check("it installs after approval", rc == 0)
@@ -1225,7 +1260,8 @@ def _auto_inner(args) -> int:
             verdict = json.loads(out)
         except ValueError:
             verdict = {"installed": False, "verdict": "REJECT", "reasons": ["unreadable install result"]}
-        result = {"skill": name, "source": f"{candidate['repo']}@{candidate['sha'][:12]}", "staged": staged,
+        # The approval names the skill as vetted (its frontmatter name), which is what install checks.
+        result = {"skill": str(verdict.get("name") or name), "source": f"{candidate['repo']}@{candidate['sha'][:12]}", "staged": staged,
                   "verdict": verdict.get("verdict")}
         if verdict.get("installed"):
             result["status"] = "installed"
