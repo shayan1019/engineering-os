@@ -54,7 +54,7 @@ ALLOWLIST = ("anthropics/skills", "obra/superpowers", "vercel-labs/skills", "ver
 SPDX_PATTERNS = {
     "MIT": r"permission is hereby granted, free of charge",
     "Apache-2.0": r"apache license[\s,]+version 2\.0",
-    "BSD-3-Clause": r"redistribution and use in source and binary forms.*neither the name",
+    "BSD-3-Clause": r"redistribution and use in source and binary forms.{0,4000}neither the name",
     "BSD-2-Clause": r"redistribution and use in source and binary forms",
     "ISC": r"permission to use, copy, modify, and/or distribute this software",
     "Unlicense": r"this is free and unencumbered software released into the public domain",
@@ -377,7 +377,7 @@ def cmd_fetch(args) -> int:
                 if (member.isfile() and "/" not in inner and re.fullmatch(r"(?i)(license|copying)(\.[a-z]+)?", inner)
                         and member.size <= 65536 and not root_license):
                     root_license = license_from_text(
-                        archive.extractfile(member).read().decode("utf-8", errors="replace")[:20000])
+                        archive.extractfile(member).read().decode("utf-8", errors="replace"))
                 if (member.isfile() and "/" not in inner and re.fullmatch(r"(?i)readme(\.[a-z]+)?", inner)
                         and member.size <= 262144 and not readme_license):
                     readme_license = readme_license_id(
@@ -601,7 +601,17 @@ def vet_directory(directory: Path, existing_names=()) -> dict:
     licence = detect_license(directory, meta)
     own_license_file = any(item.is_file() and item.name.lower().startswith(LICENSE_FILE_PREFIXES)
                            for item in directory.iterdir())
-    repo_side = repo_license(directory) or (readme_evidence(directory) if readme_evidence(directory) in ACCEPTED_LICENSES else "")
+    root_raw = ""
+    try:
+        root_raw = str(json.loads(record_path(directory).read_text(encoding="utf-8")).get("repo_license", ""))
+    except (OSError, ValueError, AttributeError):
+        pass
+    if root_raw and root_raw not in ACCEPTED_LICENSES:
+        # the repository's own LICENSE is mixed, restricted or unrecognised: a README line cannot overrule it
+        approve.append(f"the repository license file is not a clean accepted license ({root_raw})")
+        repo_side = ""
+    else:
+        repo_side = repo_license(directory) or (readme_evidence(directory) if readme_evidence(directory) in ACCEPTED_LICENSES else "")
     if licence in ("UNKNOWN", "") and not own_license_file and repo_side:
         licence = repo_side  # the skill carries no license of its own: the repository's applies
     elif (not own_license_file and licence in ACCEPTED_LICENSES and meta.get("license", "").strip() == licence):
@@ -1029,6 +1039,8 @@ def selftest() -> int:
         check("an unrecognised license file is not rescued by a frontmatter claim", verdict(custom) != "PASS")
         clause = _fixture(root / "f5", license_text=MIT + " Commons Clause: the License does not grant to you the right to Sell the Software.", source=PINNED)
         check("a Commons Clause appended to MIT is not accepted", verdict(clause) == "NEEDS_APPROVAL")
+        rootbad = _fixture(root / "f6", name="rootbad", source={**PINNED, "repo_license": "MIXED", "readme_license": "MIT"})
+        check("a README line cannot overrule a mixed repository LICENSE", verdict(rootbad) != "PASS")
         forged_approval = "f" * 64
         approval_path(forged_approval).write_text(json.dumps({"granted_at": time.time(), "workspace": str(root), "skill": "x"}), encoding="utf-8")
         check("an approval file written by anything but the prompt hook is not honoured", not approval_granted(forged_approval, str(root), "x"))

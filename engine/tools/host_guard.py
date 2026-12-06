@@ -409,7 +409,7 @@ def record(workspace: str, session: str, host: str, action: str, resource: str, 
 
 AUTHORITY_FORGERY = re.compile(
     r"gate\.key|gate_key|record_prompt_authority|grant_authority|_authority_mac|note_objective|authority\.json|grant_approval|_approval_mac|write_signed_record|_record_key|"
-    r"skill-acquire[/\\]+(?:approvals|keys)|"
+    r"record_user_approval|pending_offers|skill-acquire[/\\]+(?:approvals|keys|jobs)|"
     r"eos_host_hooks(?:\.py)?\s+(?:prompt|stop)|quality_gate\.signature", re.I)
 
 

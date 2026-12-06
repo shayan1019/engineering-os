@@ -470,6 +470,8 @@ def pending_offers(root, session):
     return sorted(offers, key=lambda item: -item[0])
 
 
+ANSWER_WORDS = frozenset({"yes", "yep", "yeah", "evet", "olur", "onay", "onayliyorum", "onaylıyorum", "kur", "kurabilirsin", "install",
+                          "go", "ahead", "please", "lutfen", "lütfen", "it", "the", "skill", "this", "to", "kurun", "sure"})
 NEGATION = re.compile(r"\?|\b(?:not|no|don'?t|dont|never|but|without|cancel|stop|hay[ıi]r|de[gğ]il|kurma|yapma|olmaz)\b", re.I)
 
 
@@ -484,6 +486,11 @@ def record_user_approval(root, task, session):
     try:
         import skill_acquire  # noqa: PLC0415
         lowered = text.lower()
+        offers = pending_offers(root, session)
+        known = {t for _, r in offers for t in re.findall(r"[\w-]+", str(r.get("skill") or "").lower())}
+        known |= {str(r.get("code") or str(r.get("manifest") or "")[:8]).lower() for _, r in offers}
+        if any(token not in ANSWER_WORDS and token not in known for token in re.findall(r"[\w-]+", lowered)):
+            return False  # anything beyond an answer, "please" and the named skill or code is not a plain yes
         matched = []
         for finished, result in pending_offers(root, session):
             code = str(result.get("code") or str(result.get("manifest") or "")[:8]).lower()
