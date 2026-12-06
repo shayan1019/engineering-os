@@ -479,9 +479,18 @@ def word_commonness():
     return counts, total
 
 
+UBIQUITOUS = frozenset({"api", "app", "application", "code", "data", "file", "tool", "service", "system", "project", "user",
+                        "command", "notes", "note", "web", "model", "agent"})
+
+
 def is_common_word(word):
+    """A word that does not tell skills apart. Large catalogs measure it (document frequency); a small catalog
+    has too few documents to measure, so a word shared by a quarter of it, and the words every software request
+    uses, count as common there."""
     counts, total = word_commonness()
-    return total >= 40 and counts.get(word, 0) > max(6, total * 0.04)
+    if total >= 40:
+        return counts.get(word, 0) > max(6, total * 0.04)
+    return word in UBIQUITOUS or (counts.get(word, 0) >= 2 and counts.get(word, 0) / max(total, 1) >= 0.25)
 
 
 def catalog_match(catalog, domains):

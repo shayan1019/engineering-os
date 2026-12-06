@@ -67,7 +67,7 @@ class SkillGate(unittest.TestCase):
 
 class ReadFallback(unittest.TestCase):
     def run_hook(self, tool, rel, create=True, outside=False):
-        import nexus_event
+        nexus_event = hooks.nexus_event
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as ws, tempfile.TemporaryDirectory() as other:
             base = Path(other if outside else ws)
             target = base / rel
@@ -139,7 +139,7 @@ class StopNeverBlocks(unittest.TestCase):
 
     def run_stop(self, rows, objective=None, payload_extra=None, fail_owned=False):
         import io
-        import nexus_event
+        nexus_event = hooks.nexus_event
         from contextlib import redirect_stdout
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as ws:
             stream = Path(ws) / "claude-x.jsonl"
@@ -206,7 +206,7 @@ class StopNeverBlocks(unittest.TestCase):
 
 class SkillTextDelivery(unittest.TestCase):
     def deliver(self, body, reason="task-need:ui", name="demo", trusted=True):
-        import nexus_event
+        nexus_event = hooks.nexus_event
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root) / ".agents" / "skills" / name
             folder.mkdir(parents=True)
@@ -235,7 +235,7 @@ class SkillTextDelivery(unittest.TestCase):
         self.assertEqual(self.deliver("body", reason="project-preference"), ([], []))
 
     def test_a_stated_need_beats_a_phrase_map_suggestion(self):
-        import nexus_event
+        nexus_event = hooks.nexus_event
         with tempfile.TemporaryDirectory() as root:
             for name in ("a-map", "b-map", "c-need"):
                 folder = Path(root) / ".agents" / "skills" / name
@@ -247,7 +247,7 @@ class SkillTextDelivery(unittest.TestCase):
         self.assertEqual(names[0], "c-need")
 
     def deliver_demo(self, body, extra=""):
-        import nexus_event
+        nexus_event = hooks.nexus_event
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root) / ".agents" / "skills" / "demo"
             folder.mkdir(parents=True)

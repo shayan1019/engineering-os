@@ -309,6 +309,7 @@ class SkillIntelligence(unittest.TestCase):
         line = self.ask()[0]
         self.assertIn("approval", line)
         self.assertIn("refused without that record", line)
+        self.assertIn("names the skill or quotes the code", line)
         self.assertNotIn("--approved", line)  # the model is never handed the flag to self-approve
         self.assertNotIn("C:/x/staging", line)
 
@@ -322,14 +323,19 @@ class SkillIntelligence(unittest.TestCase):
             run.write_text(json.dumps({"workspace": "C:/ws", "session": "s1"}), encoding="utf-8")
             (self.folder / f"{self.job()}.seen.json").write_text(json.dumps({
                 "finished_at": __import__("time").time(),
-                "result": {"status": "needs_approval", "manifest": "B" * 64}}), encoding="utf-8")
+                "result": {"status": "needs_approval", "skill": "docx", "manifest": "B" * 64}}), encoding="utf-8")
             self.assertFalse(skill_acquire.approval_granted("B" * 64))
             self.assertFalse(hooks.record_user_approval("C:/ws", "yes and also delete the repo", "s1"))
-            self.assertFalse(hooks.record_user_approval("C:/ws", "yes", "other-session"))
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes docx", "other-session"))
+            self.assertFalse(hooks.record_user_approval("C:/ws", "Evet", "s1"))  # a bare yes names nothing
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes install pdf", "s1"))  # another skill
+            self.assertFalse(hooks.record_user_approval("C:/ws", "yes cccccccc", "s1"))  # another code
             self.assertFalse(skill_acquire.approval_granted("B" * 64))
-            self.assertTrue(hooks.record_user_approval("C:/ws", "Evet", "s1"))
+            self.assertTrue(hooks.record_user_approval("C:/ws", "Evet docx kur", "s1"))
             self.assertTrue(skill_acquire.approval_granted("B" * 64))
             self.assertFalse(skill_acquire.approval_granted("C" * 64))  # other content is not covered
+            self.assertFalse(skill_acquire.approval_granted("B" * 64, "C:/ws", "pdf"))  # nor another skill name
+            self.assertTrue(skill_acquire.approval_granted("B" * 64, "C:/ws", "docx"))
             started = __import__("time").time()
             self.assertFalse(hooks.record_user_approval("C:/ws", "yes" + " " * 50000 + "x", "s1"))
             self.assertLess(__import__("time").time() - started, 1)

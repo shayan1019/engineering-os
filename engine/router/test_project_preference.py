@@ -189,6 +189,13 @@ class NameCoincidenceIsNotRelevance(unittest.TestCase):
             picked = route(tmp, "Write a todo service with a small REST api and tests")
             self.assertNotIn("claude-api", picked)
 
+    def test_a_small_catalog_gets_the_same_protection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fixture(tmp, {"claude-api": "Reference for the Claude model endpoints, SDK parameters and streaming",
+                               "csv-profiling": "Profile a CSV file: missing values, column statistics and outliers"})
+            self.assertNotIn("claude-api", route(tmp, "Write a todo service with a small REST api and tests"))
+            self.assertIn("csv-profiling", route(tmp, "Profile sales.csv: missing values and outliers"))
+
     def test_a_rare_word_the_description_supports_still_selects(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.fixture(tmp, {"csv-profiling": "Profile a CSV file: missing values, column statistics and outliers"})

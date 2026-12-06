@@ -190,6 +190,51 @@ class ActivationTests(unittest.TestCase):
             self.assertIn("OPEN OBJECTIVE", context)
             self.assertIn("Read inventory", context)
 
+    def test_objective_and_discipline_survive_compaction_in_the_same_session(self):
+        """A compaction loses the earlier prompts: the next prompt must still carry the same discipline text and the
+        open objective, in the same session, with no new typed instruction."""
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            child = Path(root) / "reader"
+            child.mkdir()
+            (child / "Cargo.toml").write_text("[package]\n", encoding="ascii")
+            script = Path(eos_activate.ep.ENGINE_ROOT) / "tools" / "work_state.py"
+            opened = subprocess.run([sys.executable, "-B", str(script), "objective", "open", "--project", "auto-reader",
+                                     "--session", "long", "--task", "1. Read inventory\n2. Verify outcome"],
+                                    cwd=root, env={**os.environ, "EOS_HOME": home, "EOS_WORKSPACE": root},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(opened.returncode, 0, opened.stdout + opened.stderr)
+            base = {"cwd": str(child), "session_id": "long"}
+            before, first = self.run_hook(eos_host_hooks.prompt, {**base, "hook_event_name": "UserPromptSubmit",
+                                                                 "prompt": "continue"}, root, home)
+            self.run_hook(eos_host_hooks.context, {**base, "hook_event_name": "SessionStart", "source": "compact"}, root, home)
+            after, second = self.run_hook(eos_host_hooks.prompt, {**base, "hook_event_name": "UserPromptSubmit",
+                                                                 "prompt": "continue"}, root, home)
+            for output in (before, after):
+                context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("OPEN OBJECTIVE", context)
+                self.assertIn("Read inventory", context)
+                self.assertIn("Verify outcome", context)
+                self.assertIn("project: auto-reader", context)
+            hashes = {row.get("content_sha256") for row in second if row["kind"] == "discipline.context_emitted"}
+            self.assertEqual(len(hashes), 1, hashes)  # the same discipline text before and after the compaction
+            self.assertNotIn('"decision": "block"', before + after)  # the observer never blocks
+
+    def test_a_project_named_in_the_prompt_does_not_split_the_ledger(self):
+        """The router may resolve another project from a word in the prompt; the objective still lives under the
+        workspace identity, so the session's own commands find it."""
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as home:
+            (Path(root) / ".eos").mkdir()
+            (Path(root) / ".eos" / "project.json").write_text(json.dumps({"id": "ws-identity"}), encoding="utf-8")
+            routed = {"resolved": {"project_id": "named-in-prompt"}, "risk": {"level": "low"}, "skills": {}, "agents": {}}
+            task = "1. Fix the panel layout\n2. Verify the outcome\n3. Report it"
+            with patch.object(eos_host_hooks, "route", return_value=routed), patch.dict(os.environ, {"EOS_HOME": home}):
+                output, _ = self.run_hook(eos_host_hooks.prompt, {"cwd": root, "session_id": "s",
+                                                                  "hook_event_name": "UserPromptSubmit", "prompt": task}, root, home)
+            self.assertIn("project: ws-identity", json.loads(output)["hookSpecificOutput"]["additionalContext"])
+            work = Path(root) / ".agents" / "evidence" / "work"
+            self.assertTrue((work / "ws-identity" / "objective.json").is_file())
+            self.assertFalse((work / "named-in-prompt" / "objective.json").exists())
+
     def test_prompt_routing_is_silent_outside_a_workspace(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as other, \
                 tempfile.TemporaryDirectory() as home:
