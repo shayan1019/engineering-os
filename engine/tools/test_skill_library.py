@@ -31,14 +31,19 @@ class LibraryRoots(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def register(self, *paths, missing=()):
-        rows = [{"path": str(p), "missing": str(p) in missing} for p in paths]
+    def register(self, *paths, missing=(), library=None):
+        rows = [{"path": str(p), "missing": str(p) in missing, "library": library is None or str(p) in library}
+                for p in paths]
         (self.home / "workspaces.json").write_text(json.dumps({"workspaces": rows}), encoding="utf-8")
 
     def test_a_new_project_sees_the_registered_hub_library(self):
         self.register(self.hub, self.fresh)
         roots = [Path(p) for _id, p in ep.library_roots(str(self.fresh))]
         self.assertEqual(roots, [self.hub / ".agents" / "skills"])
+
+    def test_an_unmarked_workspace_shares_nothing(self):
+        self.register(self.hub, self.fresh, library=())
+        self.assertEqual(ep.library_roots(str(self.fresh)), [])
 
     def test_a_workspace_never_lists_its_own_library_twice(self):
         self.register(self.hub, self.fresh)
@@ -67,7 +72,7 @@ class IndexUsesTheLibrary(unittest.TestCase):
             fresh.mkdir()
             skill(hub, "debugging")
             skill(hub, "secret-ops", "visibility: private\n")
-            (home / "workspaces.json").write_text(json.dumps({"workspaces": [{"path": str(hub)}, {"path": str(fresh)}]}))
+            (home / "workspaces.json").write_text(json.dumps({"workspaces": [{"path": str(hub), "library": True}, {"path": str(fresh)}]}))
             import os
             import subprocess
             env = dict(os.environ, EOS_HOME=str(home), EOS_WORKSPACE=str(fresh), HOME=str(base), USERPROFILE=str(base))

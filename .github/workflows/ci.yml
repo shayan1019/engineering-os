@@ -49,6 +49,7 @@ jobs:
           python engine/tools/test_completion_gate.py
           python engine/tools/test_skill_gate.py
           python engine/tools/test_skill_library.py
+          python engine/tools/test_skill_license.py
           python engine/tools/test_ceo.py
           python engine/tools/test_version_consistency.py
           python engine/tools/test_state_prune.py

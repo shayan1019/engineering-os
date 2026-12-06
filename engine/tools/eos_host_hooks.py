@@ -491,6 +491,66 @@ def skill_blurbs(names, root=""):
     return out
 
 
+CHECKER_AGENTS = ("reviewer", "verifier", "security-auditor", "logic-reviewer", "bug-hunter", "test-engineer", "performance-engineer")
+PLANNER_AGENTS = ("architect", "researcher", "dependency-analyst", "evidence-analyst")
+SKILL_CONTEXT_REASONS = ("explicit-request", "task-need", "task-relevance", "routing-map")
+SKILL_CONTEXT_CHARS = 2600
+SKILL_CONTEXT_SKILLS = 2
+
+
+def skill_context(names, reasons, root):
+    """The opening of the most relevant skills' own text, handed to the model with the prompt (the host's native
+    hook-context channel), so a skill reaches the model even when it never calls the Skill tool.
+    Returns (text blocks, names whose text was delivered). Only files inside the skill roots count (same test as
+    the Read evidence), and a skill can never close the surrounding block."""
+    if os.environ.get("EOS_SKILL_CONTEXT") == "0":
+        return [], []
+    blocks, delivered = [], []
+    # What the request named or needs comes before what a phrase map suggests.
+    rank = {reason: position for position, reason in enumerate(SKILL_CONTEXT_REASONS)}
+    ordered = sorted(names, key=lambda n: rank.get(str(reasons.get(n) or "").split(":")[0], len(rank)))
+    for name in ordered:
+        if len(delivered) >= SKILL_CONTEXT_SKILLS:
+            break
+        if not str(reasons.get(name) or "").startswith(SKILL_CONTEXT_REASONS):
+            continue
+        path = skill_file_path(name, root)
+        try:
+            if not path or not nexus_event.real_skill_file(root, path):
+                continue
+            with open(path, "rb") as handle:
+                text = handle.read(65536).decode("utf-8", "replace").lstrip("﻿")
+        except OSError:
+            continue
+        if text.startswith("---") and text.count("---") >= 2:
+            text = text.split("---", 2)[2]
+        text = text.strip()
+        if len(text) > SKILL_CONTEXT_CHARS:
+            cut = text.rfind("\n", 0, SKILL_CONTEXT_CHARS)
+            text = text[: cut if cut > SKILL_CONTEXT_CHARS // 2 else SKILL_CONTEXT_CHARS].rstrip()
+            text += "\n[... truncated; read the full SKILL.md if the work needs it]"
+        text = text.replace("</eos-", "<\\/eos-").replace("<eos-", "<\\eos-")
+        blocks.append(f'<eos-skill name="{name}">\n{text}\n</eos-skill>')
+        delivered.append(name)
+    return blocks, delivered
+
+
+def skill_file_path(name, root):
+    home = os.path.expanduser("~")
+    roots = [os.path.join(str(root), ".agents", "skills"), os.path.join(str(root), ".claude", "skills"),
+             os.path.join(home, ".agents", "skills"), os.path.join(home, ".claude", "skills")]
+    try:
+        import _eos_paths as ep
+        roots += [p for _id, p in ep.library_roots(str(root))]
+    except Exception:  # noqa: BLE001
+        pass
+    for base in roots:
+        candidate = os.path.join(base, name, "SKILL.md")
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
 def skill_read_path(name, root):
     """The SKILL.md a model can Read when the host's Skill tool cannot see the skill (library / other-workspace skills)."""
     home = os.path.expanduser("~")
@@ -680,8 +740,16 @@ def prompt(host):
         except Exception:  # noqa: BLE001
             pass
     if specialists:
-        lines.append("specialists (advice only; for non-trivial work run them with the Agent tool, subagent_type=<name>: independent work in parallel, "
-                     "and a fresh reviewer/verifier on the finished change; trivial work stays inline): " + ", ".join(specialists))
+        checkers = [name for name in specialists if name in CHECKER_AGENTS]
+        before = [name for name in specialists if name in PLANNER_AGENTS]
+        plan = []
+        if before:
+            plan.append("before building, consult " + ", ".join(before))
+        plan.append("build it yourself")
+        if checkers:
+            plan.append("then run a fresh " + " and ".join(checkers) + " on the finished change and fold their findings in before you report")
+        lines.append("delegation plan (advice only; skip it for trivial work; run a specialist with the Agent tool, subagent_type=<name>, "
+                     "independent ones in parallel): " + "; ".join(plan) + ". specialists: " + ", ".join(specialists))
     for step in (abandon_on_stop, open_objective_for_prompt):
         try:
             step(root, project, task, session_key)
@@ -689,6 +757,13 @@ def prompt(host):
             pass
     lines.extend(ledger_for_prompt(root, project, session_key))
     lines.append("</eos-route>")
+    try:
+        skill_blocks, delivered = skill_context(names, reasons, root)
+    except Exception:  # noqa: BLE001 - advice must never break a prompt
+        skill_blocks, delivered = [], []
+    if skill_blocks:
+        lines.append("recommended skill text (advice only; the opening of each skill, delivered with this prompt):")
+        lines.extend(skill_blocks)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                             "additionalContext": core_context + "\n" + "\n".join(lines)}}), flush=True)
     record_context(host, root, event, discipline, "native-prompt-context")
@@ -705,6 +780,8 @@ def prompt(host):
         nexus_event.emit(root, stream, host, "skill.selected", skill=name, reason=reasons.get(name))
     for name in specialists:
         nexus_event.emit(root, stream, host, "agent.selected", agent=name)
+    for name in delivered:
+        nexus_event.emit(root, stream, host, "skill.loaded", skill=name, mechanism="hook-context")
 
 
 STOP_FRESH_SECONDS = 4 * 3600

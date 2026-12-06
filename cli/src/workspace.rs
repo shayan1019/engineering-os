@@ -112,6 +112,9 @@ pub struct WorkspaceEntry {
     pub last_open: Option<String>,
     #[serde(default)]
     pub missing: bool,
+    /// Only a workspace the user marked as a skill library shares its skills with other projects.
+    #[serde(default)]
+    pub library: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -130,7 +133,17 @@ impl Default for Registry {
 }
 
 pub fn load_registry() -> Registry {
-    let mut r: Registry = paths::read_json_or_default(&paths::workspaces_path());
+    let path = paths::workspaces_path();
+    let mut r: Registry = match paths::read_json::<Registry>(&path) {
+        Ok(r) => r,
+        Err(_) if path.exists() => {
+            // A damaged file is set aside (never silently replaced by an empty list); the last good copy is used.
+            let aside = path.with_extension(format!("corrupt-{}", std::process::id()));
+            let _ = fs::rename(&path, aside);
+            paths::read_json::<Registry>(&path.with_extension("bak")).unwrap_or_default()
+        }
+        Err(_) => Registry::default(),
+    };
     if r.schema == 0 {
         r.schema = paths::SCHEMA;
     }
@@ -138,7 +151,79 @@ pub fn load_registry() -> Registry {
 }
 
 pub fn save_registry(r: &Registry) -> Result<(), String> {
-    paths::write_json(&paths::workspaces_path(), r)
+    let path = paths::workspaces_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(r).map_err(|e| format!("serialize: {e}"))?;
+    // A temp name no other process shares, then an atomic replace; the previous good file stays as .bak.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("tmp-{}-{nanos}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut fh = fs::File::create(&tmp).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        fh.write_all(text.as_bytes()).map_err(|e| format!("write: {e}"))?;
+        fh.write_all(b"\n").map_err(|e| format!("write: {e}"))?;
+        fh.sync_all().ok();
+    }
+    if path.is_file() {
+        let _ = fs::copy(&path, path.with_extension("bak"));
+    }
+    fs::rename(&tmp, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("cannot replace {}: {e}", path.display())
+    })
+}
+
+struct RegistryLock(PathBuf);
+
+impl Drop for RegistryLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn lock_registry() -> Result<RegistryLock, String> {
+    let lock = paths::workspaces_path().with_extension("lock");
+    if let Some(parent) = lock.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let started = std::time::Instant::now();
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(_) => return Ok(RegistryLock(lock)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // A holder that died leaves a lock behind: after 30 s it is taken over.
+                let stale = fs::metadata(&lock)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .map(|age| age.as_secs() >= 30)
+                    .unwrap_or(false);
+                if stale {
+                    let _ = fs::remove_file(&lock);
+                    continue;
+                }
+                if started.elapsed().as_secs() >= 20 {
+                    return Err("workspace registry is busy: another EOS process holds the lock".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("cannot lock the workspace registry: {e}")),
+        }
+    }
+}
+
+/// Read, change and write the registry as one step no other process can interleave with.
+fn registry_txn<R>(change: impl FnOnce(&mut Registry) -> Result<R, String>) -> Result<R, String> {
+    let _guard = lock_registry()?;
+    let mut reg = load_registry();
+    let out = change(&mut reg)?;
+    save_registry(&reg)?;
+    Ok(out)
 }
 
 fn normalize(p: &Path) -> PathBuf {
@@ -161,49 +246,63 @@ pub fn add(path: &Path, name: Option<&str>, version: &str) -> Result<(WorkspaceE
         return Err(format!("not a directory: {}", abs.display()));
     }
     let (cfg, created) = ensure(&abs, name, version)?;
-    let mut reg = load_registry();
     let key = abs.to_string_lossy().to_lowercase();
-    if let Some(existing) = reg
-        .workspaces
-        .iter_mut()
-        .find(|w| w.path.to_lowercase() == key || w.project_id == cfg.id)
-    {
-        existing.path = abs.display().to_string();
-        existing.missing = false;
-        let entry = existing.clone();
-        save_registry(&reg)?;
-        return Ok((entry, created));
-    }
-    let entry = WorkspaceEntry {
-        id: uuid::Uuid::new_v4().to_string(),
-        path: abs.display().to_string(),
-        name: cfg.name.clone(),
-        added_at: paths::now_iso(),
-        project_id: cfg.id.clone(),
-        last_open: None,
-        missing: false,
-    };
-    reg.workspaces.push(entry.clone());
-    save_registry(&reg)?;
+    let entry = registry_txn(|reg| {
+        if let Some(existing) = reg
+            .workspaces
+            .iter_mut()
+            .find(|w| w.path.to_lowercase() == key || w.project_id == cfg.id)
+        {
+            existing.path = abs.display().to_string();
+            existing.missing = false;
+            return Ok(existing.clone());
+        }
+        let entry = WorkspaceEntry {
+            id: uuid::Uuid::new_v4().to_string(),
+            path: abs.display().to_string(),
+            name: cfg.name.clone(),
+            added_at: paths::now_iso(),
+            project_id: cfg.id.clone(),
+            last_open: None,
+            missing: false,
+            library: false,
+        };
+        reg.workspaces.push(entry.clone());
+        Ok(entry)
+    })?;
     Ok((entry, created))
 }
 
+/// Mark (or unmark) a registered workspace as a skill library other projects may read.
+pub fn set_library(id_or_path: &str, on: bool) -> Result<WorkspaceEntry, String> {
+    let key = normalize(Path::new(id_or_path)).to_string_lossy().to_lowercase();
+    let raw = id_or_path.to_lowercase();
+    registry_txn(|reg| {
+        let w = reg
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id.to_lowercase() == raw || w.path.to_lowercase() == raw || w.path.to_lowercase() == key)
+            .ok_or_else(|| format!("no registered workspace matches {id_or_path}"))?;
+        w.library = on;
+        Ok(w.clone())
+    })
+}
+
 pub fn remove(id_or_path: &str) -> Result<WorkspaceEntry, String> {
-    let mut reg = load_registry();
     let key = id_or_path.to_lowercase();
-    let idx = reg
-        .workspaces
-        .iter()
-        .position(|w| w.id.to_lowercase() == key || w.path.to_lowercase() == key)
-        .or_else(|| {
-            let n = normalize(Path::new(id_or_path));
-            let n = n.to_string_lossy().to_lowercase();
-            reg.workspaces.iter().position(|w| w.path.to_lowercase() == n)
-        })
-        .ok_or_else(|| format!("no registered workspace matches {id_or_path}"))?;
-    let entry = reg.workspaces.remove(idx);
-    save_registry(&reg)?;
-    Ok(entry)
+    registry_txn(|reg| {
+        let idx = reg
+            .workspaces
+            .iter()
+            .position(|w| w.id.to_lowercase() == key || w.path.to_lowercase() == key)
+            .or_else(|| {
+                let n = normalize(Path::new(id_or_path));
+                let n = n.to_string_lossy().to_lowercase();
+                reg.workspaces.iter().position(|w| w.path.to_lowercase() == n)
+            })
+            .ok_or_else(|| format!("no registered workspace matches {id_or_path}"))?;
+        Ok(reg.workspaces.remove(idx))
+    })
 }
 
 pub fn relocate(id: &str, new_path: &Path) -> Result<(WorkspaceEntry, ProjectConfig), String> {
@@ -211,6 +310,7 @@ pub fn relocate(id: &str, new_path: &Path) -> Result<(WorkspaceEntry, ProjectCon
     if !abs.is_dir() {
         return Err(format!("not a directory: {}", abs.display()));
     }
+    let _guard = lock_registry()?;
     let mut reg = load_registry();
     let key = id.to_lowercase();
     let idx = reg
@@ -255,26 +355,27 @@ pub fn relocate(id: &str, new_path: &Path) -> Result<(WorkspaceEntry, ProjectCon
 }
 
 pub fn mark_missing() -> usize {
-    let mut reg = load_registry();
-    let mut n = 0usize;
-    for w in reg.workspaces.iter_mut() {
-        let missing = !Path::new(&w.path).is_dir();
-        if missing {
-            n += 1;
+    registry_txn(|reg| {
+        let mut n = 0usize;
+        for w in reg.workspaces.iter_mut() {
+            let missing = !Path::new(&w.path).is_dir();
+            if missing {
+                n += 1;
+            }
+            w.missing = missing;
         }
-        w.missing = missing;
-    }
-    let _ = save_registry(&reg);
-    n
+        Ok(n)
+    })
+    .unwrap_or(0)
 }
 
 pub fn touch_open(id: &str) -> Result<(), String> {
-    let mut reg = load_registry();
-    if let Some(w) = reg.workspaces.iter_mut().find(|w| w.id == id) {
-        w.last_open = Some(paths::now_iso());
-        save_registry(&reg)?;
-    }
-    Ok(())
+    registry_txn(|reg| {
+        if let Some(w) = reg.workspaces.iter_mut().find(|w| w.id == id) {
+            w.last_open = Some(paths::now_iso());
+        }
+        Ok(())
+    })
 }
 
 /// Resolve `--project` style selectors: a registry id, a registry path, or a
@@ -298,4 +399,51 @@ pub fn resolve_selector(selector: &str) -> Result<(PathBuf, Option<ProjectConfig
         return Ok((found.0, Some(found.1)));
     }
     Err(format!("cannot resolve project '{selector}'"))
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("eos-reg-{tag}-{}-{}", std::process::id(), uuid::Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        base
+    }
+
+    #[test]
+    fn parallel_adds_lose_no_registration_and_a_damaged_file_recovers_from_the_backup() {
+        let home = scratch("home");
+        std::env::set_var("EOS_HOME", &home);
+        let dirs: Vec<PathBuf> = (0..16).map(|i| { let d = scratch(&format!("ws{i}")); d }).collect();
+        let handles: Vec<_> = dirs
+            .iter()
+            .cloned()
+            .map(|d| std::thread::spawn(move || add(&d, None, "test").map(|_| ())))
+            .collect();
+        for h in handles {
+            h.join().unwrap().unwrap();
+        }
+        assert_eq!(load_registry().workspaces.len(), 16, "a parallel add was lost");
+        // One more change makes the previous good file the backup, then the live file is damaged.
+        let extra = scratch("extra");
+        add(&extra, None, "test").unwrap();
+        fs::write(paths::workspaces_path(), b"{ not json").unwrap();
+        let recovered = load_registry();
+        assert!(recovered.workspaces.len() >= 16, "the backup was not used");
+        assert!(!lock_registry().is_err(), "a stale or free lock must be takeable");
+        std::env::remove_var("EOS_HOME");
+    }
+
+    #[test]
+    fn library_flag_is_off_until_the_user_sets_it() {
+        let home = scratch("home2");
+        std::env::set_var("EOS_HOME", &home);
+        let ws = scratch("lib");
+        let (entry, _) = add(&ws, None, "test").unwrap();
+        assert!(!entry.library);
+        assert!(set_library(&entry.path, true).unwrap().library);
+        assert!(!set_library(&entry.path, false).unwrap().library);
+        std::env::remove_var("EOS_HOME");
+    }
 }

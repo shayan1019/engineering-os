@@ -326,6 +326,7 @@ def cmd_fetch(args) -> int:
     staged.mkdir(parents=True)
     count = total = 0
     root_license = ""
+    readme_license = ""
     stream = _Limited(gzip.GzipFile(fileobj=io.BytesIO(blob)), MAX_ARCHIVE_INFLATED)
     try:
         with tarfile.open(fileobj=stream, mode="r|") as archive:
@@ -336,6 +337,10 @@ def cmd_fetch(args) -> int:
                         and member.size <= 65536 and not root_license):
                     root_license = license_from_text(
                         archive.extractfile(member).read().decode("utf-8", errors="replace")[:20000])
+                if (member.isfile() and "/" not in inner and re.fullmatch(r"(?i)readme(\.[a-z]+)?", inner)
+                        and member.size <= 262144 and not readme_license):
+                    readme_license = readme_license_id(
+                        archive.extractfile(member).read().decode("utf-8", errors="replace"))
                 if not (inner == path or inner.startswith(path + "/")):
                     continue
                 if member.issym() or member.islnk():
@@ -363,7 +368,8 @@ def cmd_fetch(args) -> int:
     files, _links = scan_tree(staged)
     record_path(staged).write_text(json.dumps(
         {"repo": repo, "path": path, "commit": sha, "fetched_at": now(),
-         "manifest_sha256": manifest_hash(files), "repo_license": root_license}), encoding="utf-8")
+         "manifest_sha256": manifest_hash(files), "repo_license": root_license,
+         "readme_license": readme_license}), encoding="utf-8")
     print(json.dumps({"staged": str(staged), "commit": sha, "files": count}))
     return 0
 
@@ -399,6 +405,25 @@ def license_from_text(text: str) -> str:
         if re.search(pattern, text, re.I | re.S):
             return spdx
     return ""
+
+
+def readme_license_id(text: str) -> str:
+    """The SPDX id a repository README states under a License heading, or "" (a statement, never a file)."""
+    found = re.search(r"(?im)^#{1,4}\s*licen[sc]e[^\n]*\n+\s*(?:[-*]\s*)?([^\n]{1,120})", text)
+    if not found:
+        return ""
+    line = re.sub(r"[`*_\[\]()]", " ", found.group(1)).strip()
+    for spdx in sorted(ACCEPTED_LICENSES, key=len, reverse=True):
+        if re.match(rf"(?i){re.escape(spdx)}(?![A-Za-z0-9.-])(?:\s+licen[sc]e)?", line):
+            return spdx
+    return "UNRECOGNISED" if line else ""
+
+
+def readme_evidence(staged: Path) -> str:
+    try:
+        return str(json.loads(record_path(staged).read_text(encoding="utf-8")).get("readme_license", ""))
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
 def repo_license(staged: Path) -> str:
@@ -505,8 +530,16 @@ def vet_directory(directory: Path, existing_names=()) -> dict:
     licence = detect_license(directory, meta)
     own_license_file = any(item.is_file() and item.name.lower().startswith(("license", "copying", "notice"))
                            for item in directory.iterdir())
-    if licence in ("UNKNOWN", "") and not own_license_file and repo_license(directory):
-        licence = repo_license(directory)  # the skill carries no license of its own: the repository's applies
+    repo_side = repo_license(directory) or (readme_evidence(directory) if readme_evidence(directory) in ACCEPTED_LICENSES else "")
+    if licence in ("UNKNOWN", "") and not own_license_file and repo_side:
+        licence = repo_side  # the skill carries no license of its own: the repository's applies
+    elif (not own_license_file and licence in ACCEPTED_LICENSES and meta.get("license", "").strip() == licence):
+        # A skill that only declares its own license is corroborated by the repository (LICENSE file or README
+        # statement) or it is not verified: the declaration alone is the party's word about itself.
+        if not repo_side:
+            licence = f"{licence} (declared by the skill only)"
+        elif repo_side != licence:
+            licence = f"conflicting declarations: skill {licence}, repository {repo_side}"
     if licence == "PROPRIETARY":
         reject.append("proprietary license")
     elif licence not in ACCEPTED_LICENSES:

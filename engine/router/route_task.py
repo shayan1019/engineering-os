@@ -453,6 +453,35 @@ def indexed_skill_names():
         return set()
 
 
+_DOC_FREQ = {}
+
+
+def word_commonness():
+    """(share of catalog skills whose name or description uses a word, catalog size): a word most skills use
+    ("api", "data") says little about which one fits; a rare one ("csv") does."""
+    if _DOC_FREQ:
+        return _DOC_FREQ["f"], _DOC_FREQ["n"]
+    counts, total = {}, 0
+    try:
+        tools_dir = os.path.join(_ENGINE_ROOT, "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import skill_index
+        for entry in skill_index.load_index().get("entries") or []:
+            total += 1
+            for word in skill_index.tokens(str(entry.get("name", "")) + " " + str(entry.get("description", ""))):
+                counts[word] = counts.get(word, 0) + 1
+    except Exception:  # noqa: BLE001 - routing must survive a broken index
+        pass
+    _DOC_FREQ.update(f=counts, n=total)
+    return counts, total
+
+
+def is_common_word(word):
+    counts, total = word_commonness()
+    return total >= 40 and counts.get(word, 0) > max(6, total * 0.04)
+
+
 def catalog_match(catalog, domains):
     """Catalog domains -> skill adlari (minimum-yeterli aktivasyon icin aday havuzu)."""
     if not domains:
@@ -838,14 +867,17 @@ def main():
             continue
         # A long compound name ("alpaca-broker-trading-orders") matching on one common word is a coincidence.
         matched = hits[0].split(":", 1)[1].replace(",", " ").split()
-        corroborated = any(str(reason).startswith("description match:") for reason in row.get("reasons") or [])
-        parts = len([part for part in re.split(r"[-_]", name) if part])
-        # A compound name matching on one common word ("meeting-notes" for "notes app") is a coincidence unless the description agrees.
-        if (parts >= 3 and len(set(matched)) < 2) or (parts == 2 and len(set(matched)) < 2 and not corroborated):
+        desc_words = {w for reason in row.get("reasons") or [] if str(reason).startswith("description match:")
+                      for w in str(reason).split(":", 1)[1].replace(",", " ").split()}
+        # The name alone is a coincidence ("meeting-notes" for a notes app, "analyze-project" for a data task): either two
+        # words of the name are in the request, or the description supports the request with a word the name does not give.
+        corroborated = bool(desc_words - set(matched))
+        if len(set(matched)) < 2 and not corroborated:
             continue
         distinctive = [word for word in hits[0].split(":", 1)[1].replace(",", " ").split()
-                       if word not in generic and (len(word) >= 5 or (len(word) >= 3 and corroborated))]
-        if distinctive:
+                       if word not in generic and not is_common_word(word)
+                       and (len(word) >= 5 or (len(word) >= 3 and corroborated))]
+        if distinctive or len(set(matched)) >= 2:
             primary.append(name)
             selection_reasons[name] = "task-relevance"
     skills["primary"] = primary[:8]

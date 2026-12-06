@@ -967,6 +967,28 @@ fn cmd_workspace(args: &Args) -> i32 {
             }
             0
         }
+        "library" => {
+            let Some(sel) = args.positionals.get(1) else {
+                warn!("usage: eos workspace library <id|path> [--off]");
+                return 2;
+            };
+            let on = !args.has("off");
+            match workspace::set_library(sel, on) {
+                Ok(entry) => {
+                    say!(
+                        "PASS: {} {} a skill library other projects may read ({})",
+                        entry.name,
+                        if on { "is now" } else { "is no longer" },
+                        entry.path
+                    );
+                    0
+                }
+                Err(e) => {
+                    warn!("BLOCKED: {e}");
+                    1
+                }
+            }
+        }
         "remove" => {
             let Some(sel) = args.positionals.get(1) else {
                 warn!("usage: eos workspace remove <id|path>");
@@ -1017,7 +1039,7 @@ fn cmd_workspace(args: &Args) -> i32 {
         }
         other => {
             warn!("unknown workspace subcommand: {other}");
-            warn!("usage: eos workspace add|list|remove|relocate");
+            warn!("usage: eos workspace add|list|remove|relocate|library");
             2
         }
     }

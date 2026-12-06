@@ -608,14 +608,18 @@ pub fn smoke(candidate: &Path) -> Result<(), String> {
     if !python.is_file() {
         return Ok(());
     }
-    let tools = candidate.join("engine").join("tools");
+    smoke_with(&python, &candidate.join("engine").join("tools"))
+}
+
+/// The probe itself: `python` imports the hook modules found in `tools`.
+fn smoke_with(python: &Path, tools: &Path) -> Result<(), String> {
     // The path travels as an argument, never inside the code string, so a quote in it cannot alter the code;
     // -B keeps the probe from writing bytecode into the candidate after its hashes were checked.
     let code = "import sys; sys.path.insert(0, sys.argv[1]); import host_guard, eos_host_hooks, nexus_event, skill_usage";
-    let mut command = std::process::Command::new(&python);
+    let mut command = std::process::Command::new(python);
     command
         .args(["-I", "-B", "-c", code])
-        .arg(&tools)
+        .arg(tools)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
@@ -1065,8 +1069,52 @@ mod preflight_tests {
         assert!(smoke(&candidate).is_ok());
     }
 
+    /// A real interpreter, or None (the test is then skipped and says so): the probe is only meaningful with one.
+    fn real_python() -> Option<PathBuf> {
+        let mut found = Vec::new();
+        if let Some(p) = std::env::var_os("EOS_TEST_PYTHON") {
+            found.push(PathBuf::from(p));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            found.push(PathBuf::from(local).join("Programs/Python/Python312/python.exe"));
+        }
+        found.push(PathBuf::from("/usr/bin/python3"));
+        found.into_iter().find(|p| p.is_file())
+    }
+
+    fn tools_with(modules: &[&str], tag: &str) -> PathBuf {
+        let tools = dir(tag);
+        fs::create_dir_all(&tools).unwrap();
+        for m in modules {
+            fs::write(tools.join(format!("{m}.py")), "").unwrap();
+        }
+        tools
+    }
+
+    const HOOKS: [&str; 4] = ["host_guard", "eos_host_hooks", "nexus_event", "skill_usage"];
+
     #[test]
-    fn an_interpreter_that_cannot_import_the_hooks_is_refused() {
+    fn a_working_interpreter_with_the_hook_modules_passes_even_if_the_path_has_a_quote() {
+        let Some(python) = real_python() else {
+            eprintln!("SKIPPED: no real python interpreter found (set EOS_TEST_PYTHON)");
+            return;
+        };
+        assert!(smoke_with(&python, &tools_with(&HOOKS, "good")).is_ok());
+        assert!(smoke_with(&python, &tools_with(&HOOKS, "O'Brien")).is_ok(), "a quote in the path broke the probe");
+    }
+
+    #[test]
+    fn a_working_interpreter_that_cannot_import_a_hook_module_is_refused() {
+        let Some(python) = real_python() else {
+            eprintln!("SKIPPED: no real python interpreter found (set EOS_TEST_PYTHON)");
+            return;
+        };
+        let err = smoke_with(&python, &tools_with(&HOOKS[..3], "missing")).unwrap_err();
+        assert!(err.contains("skill_usage") || err.to_lowercase().contains("import"), "unexpected refusal: {err}");
+    }
+
+    #[test]
+    fn a_binary_that_is_not_an_interpreter_is_refused() {
         let candidate = dir("broken");
         let python = candidate.join("runtime/python/python.exe");
         fs::create_dir_all(python.parent().unwrap()).unwrap();

@@ -330,7 +330,9 @@ def library_roots(current: str = "") -> list:
         try:
             with open(os.path.join(home, "workspaces.json"), encoding="utf-8-sig") as handle:
                 for item in json.load(handle).get("workspaces", [])[:256]:
-                    if isinstance(item, dict) and not item.get("missing") and isinstance(item.get("path"), str):
+                    # Sharing is opt-in: only a workspace the user marked as a library (`eos workspace library`).
+                    if (isinstance(item, dict) and item.get("library") is True and not item.get("missing")
+                            and isinstance(item.get("path"), str)):
                         paths.append(os.path.join(item["path"], ".agents", "skills"))
         except (OSError, ValueError, AttributeError):
             pass

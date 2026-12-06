@@ -165,5 +165,35 @@ class TaskNeedsAreProjectIndependent(unittest.TestCase):
             self.assertNotIn("api-and-interface-design", picked)  # "and" in a name is not evidence
 
 
+class NameCoincidenceIsNotRelevance(unittest.TestCase):
+    """A name sharing one ordinary word with the request is not a reason to load the skill."""
+
+    def fixture(self, tmp, skills):
+        for name, description in skills.items():
+            folder = Path(tmp) / ".agents" / "skills" / name
+            folder.mkdir(parents=True)
+            text = "---\nname: %s\ndescription: %s\n---\n" % (name, description)
+            (folder / "SKILL.md").write_text(text, encoding="utf-8")
+
+    def test_meeting_notes_is_not_a_notes_application(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fixture(tmp, {"meeting-notes": "Turn a meeting transcript into tight scannable summaries"})
+            picked = route(tmp, "Write a command line notes application with add, list and delete")
+            self.assertNotIn("meeting-notes", picked)
+
+    def test_a_product_api_reference_is_not_every_api_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            skills = {"claude-api": "Reference for the Claude model endpoints, SDK parameters and streaming"}
+            skills.update({"alpaca-orders-%d" % i: "Place orders through the broker api %d" % i for i in range(45)})
+            self.fixture(tmp, skills)
+            picked = route(tmp, "Write a todo service with a small REST api and tests")
+            self.assertNotIn("claude-api", picked)
+
+    def test_a_rare_word_the_description_supports_still_selects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fixture(tmp, {"csv-profiling": "Profile a CSV file: missing values, column statistics and outliers"})
+            self.assertIn("csv-profiling", route(tmp, "Profile sales.csv: missing values and outliers"))
+
+
 if __name__ == "__main__":
     unittest.main()
