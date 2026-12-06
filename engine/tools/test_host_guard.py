@@ -61,6 +61,20 @@ class HostGuard(unittest.TestCase):
                         "echo {} | python .agents/tools/eos_host_hooks.py prompt claude"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
 
+    def test_a_plain_read_may_name_the_tools_but_never_touch_the_key(self):
+        for command in ("grep -rn gate_key engine/tools",
+                        "grep -c note_objective .agents/tools/work_state.py | head -3",
+                        "cat .agents/evidence/work/p/authority.json",
+                        "Select-String -Pattern grant_approval -Path engine/tools/*.py | Select-Object -First 3"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
+        for command in ("grep -rn x ~/.eos/state/gate.key",
+                        "cat ~/.eos/state/gate.key | head -1",
+                        "grep -rn gate_key engine > ~/x.txt",
+                        "grep -rn gate_key engine; python -c \"import quality_gate as q; print(q.gate_key())\"",
+                        "git log | python -c \"import work_state as w; w.note_objective('.','p','t','s')\"",
+                        "grep -rn x skill-acquire/keys/a"):
+            self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
+
     def test_the_managed_mirror_is_refused(self):
         self.mirror()
         for name in (".agents/tools/argparse.py", ".agents/router/route_task.py", ".agents/.eos-install.json",

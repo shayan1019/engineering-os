@@ -413,6 +413,23 @@ AUTHORITY_FORGERY = re.compile(
     r"eos_host_hooks(?:\.py)?\s+(?:prompt|stop)|quality_gate\.signature", re.I)
 
 
+KEY_MATERIAL = re.compile(r"gate\.key|skill-acquire[/\\]+keys", re.I)
+READ_SEGMENT = re.compile(
+    r"^\s*(?:grep|rg|egrep|fgrep|findstr|wc|head|tail|ls|dir|cat|type|stat|file|"
+    r"git\s+(?:log|show|diff|status|blame|grep)|Select-String|sls|Get-Content|gc|Get-ChildItem|gci|"
+    r"Select-Object|Sort-Object|Measure-Object|Select|Sort|Measure)(?=\s|$)", re.I)
+SEGMENT_UNSAFE = re.compile(r"[;&`<>\n\r{}]|\$\(|--output|--out-file|--pre\b|--ext-diff|-OutFile|Set-Content|Out-File", re.I)
+
+
+def plain_read(command: str) -> bool:
+    """A command that only looks: read verbs joined by pipes, nothing that redirects, runs or writes. Naming a tool's
+    function in a search pattern is not calling it; the key files stay refused for every command."""
+    if SEGMENT_UNSAFE.search(command):
+        return False
+    segments = [part for part in command.split("|")]
+    return bool(segments) and all(READ_SEGMENT.match(part) for part in segments)
+
+
 def judge(host: str, payload: dict) -> None:
     tool = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input")
@@ -434,7 +451,7 @@ def judge(host: str, payload: dict) -> None:
             resource = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
             if not resource.strip():
                 raise Verdict("deny", "EOS cannot see which command this call runs")
-            if AUTHORITY_FORGERY.search(resource):
+            if AUTHORITY_FORGERY.search(resource) and (KEY_MATERIAL.search(resource) or not plain_read(resource)):
                 # the signing key and the grant writers belong to the hooks: a shell that names them is trying to
                 # read the key or mint the user's authority
                 raise Verdict("deny", "EOS keeps the grant signing key and the grant writers to its own hooks")

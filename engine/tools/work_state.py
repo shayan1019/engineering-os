@@ -553,11 +553,62 @@ def cmd_objective(args) -> int:
             print(f"{value['status']}: {value['task'][:200]}")
             print("\n".join(objective_lines(value, 40)))
         return 0
+    if args.action == "merge":
+        return _merge(args, workspace)
     handle, path, token = acquire_lock(workspace, args.project, args.session, args.session)
     try:
         return _objective(args, workspace)
     finally:
         release_lock(handle, path, token)
+
+
+def _merge(args, workspace: str) -> int:
+    """Fold a second open objective of the same workspace into this project's one. Nothing is erased: the source's
+    unfinished items become `carried`, its task, owner session and signed authority stay in `merged_from`, and its own
+    ledger is closed as abandoned with a pointer back (its append-only log is untouched)."""
+    source_project = (getattr(args, "from_project", "") or "").strip()
+    if not source_project or source_project == args.project:
+        print("BLOCKED: merge needs --from-project (a different project id)")
+        return 1
+    if not (args.reason or "").strip():
+        print("BLOCKED: merge requires --reason (why both ledgers describe the same work)")
+        return 1
+    first, second = sorted((args.project, source_project))
+    handles = []
+    try:
+        for name in (first, second):
+            handles.append(acquire_lock(workspace, name, args.session, args.session))
+        target = open_objective(workspace, args.project)
+        source = open_objective(workspace, source_project)
+        if not target or not source:
+            print("BLOCKED: both projects need an open objective")
+            return 1
+        pending = [text for _, text in pending_items(source)]
+        carried = list(target.get("carried") or [])
+        known = {item["text"] for item in target["items"]}
+        carried = [text for text in dict.fromkeys(carried + pending) if text not in known][-MAX_ITEMS:]
+        target["carried"] = carried
+        merged = list(target.get("merged_from") or [])[-50:]
+        merged.append({"project": source_project, "task": str(source.get("task", ""))[:600],
+                       "task_sha256": hashlib.sha256(str(source.get("task", "")).encode("utf-8")).hexdigest(),
+                       "session_id": source.get("session_id"), "created_at": source.get("created_at"),
+                       "authority": source.get("authority"), "items": [dict(item) for item in source["items"]],
+                       "at": utc_now(), "by": args.session, "reason": args.reason.strip()[:300]})
+        target["merged_from"] = merged
+        save_objective(workspace, args.project, target, "merge")
+        source["status"] = "abandoned"
+        source["reason"] = f"merged into {args.project}: {args.reason.strip()[:200]}"
+        source.pop("authority", None)
+        save_objective(workspace, source_project, source, "merged")
+        print(f"MERGE: {len(pending)} unfinished item(s) of {source_project} carried into {args.project}; "
+              "the source ledger is closed with a pointer, its history is kept")
+        return 0
+    except SystemExit as exc:
+        print(exc)
+        return 1
+    finally:
+        for handle, path, token in reversed(handles):
+            release_lock(handle, path, token)
 
 
 STOP_TOKENS = frozenset((
@@ -1426,6 +1477,29 @@ def selftest() -> int:
         assert "admin UI" not in load_state(root, "demo")["task"], "closed under the request's name"
         return "open"
 
+    @case("two open objectives of one workspace merge without losing history or ownership")
+    def _():
+        root = workspace()
+        step(root, 1)
+        other = "# second request\n1. alpha work\n2. beta work\n"
+        note_objective(root, "twin", other, "s1", authority=True)
+        assert open_objective(root, "twin")
+        assert objective(root, "merge", from_project="twin") == 1, "merge needs a reason"
+        assert objective(root, "merge", from_project="demo", reason="x") == 1, "not itself"
+        assert objective(root, "merge", from_project="twin", reason="same workspace and session") == 0
+        target = open_objective(root, "demo")
+        assert target and "alpha work" in target["carried"] and "beta work" in target["carried"], target
+        record = target["merged_from"][0]
+        assert record["project"] == "twin" and record["session_id"] == "s1" and record["authority"], record
+        assert len(record["items"]) == 2
+        closed = load_objective(root, "twin")
+        assert closed["status"] == "abandoned" and "merged into demo" in closed["reason"], closed
+        log = os.path.join(root, ".agents", "evidence", "work", "twin", "objective.log.jsonl")
+        with open(log, encoding="utf-8") as handle:
+            assert any('"action": "open"' in row for row in handle), "source history kept"
+        assert objective(root, "merge", from_project="twin", reason="again") == 1, "source is no longer open"
+        return "merged"
+
     @case("a single-step write still closes and opens no objective")
     def _():
         root = workspace()
@@ -1676,7 +1750,8 @@ def main() -> int:
     p.set_defaults(func=cmd_record_blocked)
 
     p = sub.add_parser("objective", parents=[common])
-    p.add_argument("action", choices=["open", "step", "show", "checkpoint", "done", "abandon", "block", "unblock", "reopen", "claim"])
+    p.add_argument("action", choices=["open", "step", "show", "checkpoint", "done", "abandon", "block", "unblock", "reopen", "claim", "merge"])
+    p.add_argument("--from-project", dest="from_project", default="")
     p.add_argument("--file", action="append", default=[])
     p.add_argument("--decision", default="")
     p.add_argument("--session", default="")
