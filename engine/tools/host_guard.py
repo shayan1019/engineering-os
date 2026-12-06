@@ -413,7 +413,7 @@ AUTHORITY_FORGERY = re.compile(
     r"eos_host_hooks(?:\.py)?\s+(?:prompt|stop)|quality_gate\.signature", re.I)
 
 
-KEY_MATERIAL = re.compile(r"\.eos[/\\]+state|gate\.key|skill-acquire[/\\]+keys|gate[^\s|]*[*?\[]|\.eos[/\\]+[^\s|]*[*?\[]", re.I)
+KEY_MATERIAL = re.compile(r"\.eos[/\\]+state|gate\.key|skill-acquire[/\\]+keys|gate[^\s|]*[*?\[]|\.eos[/\\]+(?:s[^\s|]*)?[*?\[]", re.I)
 # Strict: a few search/list verbs only. Nothing that can run a program (sort, git, file, rg --pre, pagers) and no
 # shell syntax that evaluates (parentheses, $, @, %, braces, redirects, backticks) anywhere in the text.
 READ_SEGMENT = re.compile(

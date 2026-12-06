@@ -65,6 +65,7 @@ class HostGuard(unittest.TestCase):
         for command in ("grep -rn gate_key engine/tools",
                         "grep -c note_objective .agents/tools/work_state.py | head -3",
                         "cat .agents/evidence/work/p/authority.json",
+                        "ls ~/.eos/versions/1.0/*/",
                         "grep -E \"grant_authority|gate_key\" engine/tools/work_state.py",
                         "Select-String -Pattern grant_approval -Path engine/tools/*.py | head -3"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "", command)
@@ -85,6 +86,8 @@ class HostGuard(unittest.TestCase):
                         "cat ~/.eos/state/gat[e].key",
                         "grep -ra . ~/.eos/state",
                         "ls -R ~/.eos/state",
+                        "cat ~/.eos/s*/g*",
+                        "cat ~/.eos/*/g*",
                         "grep -rn x skill-acquire/keys/a"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
 

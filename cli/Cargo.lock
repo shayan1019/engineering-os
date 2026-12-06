@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "eos"
-version = "1.0.10-rc.68"
+version = "1.0.10-rc.69"
 dependencies = [
  "serde",
  "serde_json",
