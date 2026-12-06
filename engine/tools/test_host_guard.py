@@ -80,6 +80,11 @@ class HostGuard(unittest.TestCase):
                         "cat ~/.eos/gate.k* authority.json",
                         "ls (iex 'x') authority.json",
                         "rg --pre python grant_approval .",
+                        "grep gate_key \\' | python3 x.py '",
+                        "cat ~/.eos/state/gate.k*",
+                        "cat ~/.eos/state/gat[e].key",
+                        "grep -ra . ~/.eos/state",
+                        "ls -R ~/.eos/state",
                         "grep -rn x skill-acquire/keys/a"):
             self.assertEqual(self.call("Bash", {"command": command})[0], "deny", command)
 

@@ -413,12 +413,12 @@ AUTHORITY_FORGERY = re.compile(
     r"eos_host_hooks(?:\.py)?\s+(?:prompt|stop)|quality_gate\.signature", re.I)
 
 
-KEY_MATERIAL = re.compile(r"gate\.key|skill-acquire[/\\]+keys|gate[^\s|]*[*?\[]|\.eos[/\\]+[^\s|]*[*?\[]", re.I)
+KEY_MATERIAL = re.compile(r"\.eos[/\\]+state|gate\.key|skill-acquire[/\\]+keys|gate[^\s|]*[*?\[]|\.eos[/\\]+[^\s|]*[*?\[]", re.I)
 # Strict: a few search/list verbs only. Nothing that can run a program (sort, git, file, rg --pre, pagers) and no
 # shell syntax that evaluates (parentheses, $, @, %, braces, redirects, backticks) anywhere in the text.
 READ_SEGMENT = re.compile(
     r"^\s*(?:grep|egrep|fgrep|rg|wc|head|tail|ls|dir|cat|type|Select-String|sls|Get-Content|gc)(?=\s|$)", re.I)
-SEGMENT_UNSAFE = re.compile(r"[;&`<>\n\r{}()$@%]|--pre|--host|--search-zip|--output|--out-file|--compress|"
+SEGMENT_UNSAFE = re.compile(r"[;&`<>\n\r{}()$@%\\]|--pre|--host|--search-zip|--output|--out-file|--compress|"
                             r"(?:^|\s)-[A-Za-z]*z\b|-OutFile|-Command|-Exec|Invoke-|\biex\b", re.I)
 
 
@@ -442,7 +442,7 @@ def split_pipes(command: str) -> list:
 def plain_read(command: str) -> bool:
     """A command that only looks: read verbs joined by pipes, nothing that redirects, runs or writes. Naming a tool's
     function in a search pattern is not calling it; the key files stay refused for every command."""
-    if SEGMENT_UNSAFE.search(command):
+    if SEGMENT_UNSAFE.search(command) or command.count("'") % 2 or command.count('"') % 2:
         return False
     return all(READ_SEGMENT.match(part) for part in split_pipes(command))
 
@@ -468,7 +468,7 @@ def judge(host: str, payload: dict) -> None:
             resource = " ".join(map(str, command)) if isinstance(command, list) else str(command or "")
             if not resource.strip():
                 raise Verdict("deny", "EOS cannot see which command this call runs")
-            if AUTHORITY_FORGERY.search(resource) and (KEY_MATERIAL.search(resource) or not plain_read(resource)):
+            if KEY_MATERIAL.search(resource) or (AUTHORITY_FORGERY.search(resource) and not plain_read(resource)):
                 # the signing key and the grant writers belong to the hooks: a shell that names them is trying to
                 # read the key or mint the user's authority
                 raise Verdict("deny", "EOS keeps the grant signing key and the grant writers to its own hooks")
